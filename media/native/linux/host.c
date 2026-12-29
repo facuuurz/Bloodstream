@@ -145,6 +145,7 @@ uint32_t bobs_src_image(const uint8_t *path, size_t n) { // binary PPM only
     for (size_t k = 0; i && k < (size_t)w * h; k++) { uint8_t c[3] = { 0 }; if (fread(c, 1, 3, f) != 3) break; uint8_t *d = S[i].px + k * 4; d[0] = c[2]; d[1] = c[1]; d[2] = c[0]; d[3] = 255; }
     fclose(f); if (i) S[i].state = 1; return i;
 }
+uint32_t bobs_src_pixels(const uint8_t *p, size_t n, uint32_t w, uint32_t h) { if (n < (size_t)w * h * 4) return 0; uint32_t i = alloc_src(S_STILL, w, h); if (i) { memcpy(S[i].px, p, (size_t)w * h * 4); S[i].state = 1; } return i; }
 uint32_t bobs_src_text(const uint8_t *str, size_t n, const uint8_t *font, size_t fn, uint32_t px, uint32_t rgba) {
     static FT_Library lib; FT_Face face = NULL; char *fam = cstr(font, fn), *t = cstr(str, n); if (!lib) FT_Init_FreeType(&lib);
     FcPattern *q = FcNameParse((FcChar8 *)(fam[0] ? fam : "Inter")); FcPatternAddInteger(q, FC_WEIGHT, FC_WEIGHT_DEMIBOLD); FcConfigSubstitute(NULL, q, FcMatchPattern); FcDefaultSubstitute(q); FcResult rs; FcPattern *m = FcFontMatch(NULL, q, &rs); FcChar8 *file = NULL;

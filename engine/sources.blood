@@ -13,9 +13,9 @@ pub struct Sources {
 const RETRY_NS: i64 = 2000000000
 
 /// Identifies the capture an item needs; `.None` for items without one.
-fn key_of(kind: studio.SourceKind) -> Option<str> {
+fn key_of(kind: studio.SourceKind, own: bool) -> Option<str> {
     match kind {
-        .Display { monitor, cursor } => .Some("display:$monitor:$cursor")
+        .Display { monitor, cursor } => .Some("display:$monitor:${cursor && !own}")
         .Window { title, exe, cursor } => .Some("window:$exe:$title:$cursor")
         .Webcam { device } => .Some("webcam:$device")
         .Image { path } => .Some("image:$path")
@@ -40,9 +40,9 @@ fn find_window(title: str, exe: str) -> Option<u64> needs { media.Host } {
     best
 }
 
-fn open_source(kind: studio.SourceKind) -> u32 needs { media.Host } {
+fn open_source(kind: studio.SourceKind, own: bool) -> u32 needs { media.Host } {
     match kind {
-        .Display { monitor, cursor } => media.Host.src_monitor(monitor, if cursor { 1u32 } else { 0u32 })
+        .Display { monitor, cursor } => media.Host.src_monitor(monitor, if cursor && !own { 1u32 } else { 0u32 })
         .Window { title, exe, cursor } => match find_window(title, exe) {
             .Some(id) => media.Host.src_window(id, if cursor { 1u32 } else { 0u32 })
             .None => 0u32
@@ -55,15 +55,16 @@ fn open_source(kind: studio.SourceKind) -> u32 needs { media.Host } {
     }
 }
 
+/// `own` means the program draws the pointer, so displays are captured without the system's.
 /// Opens what the scenes on screen need, keeps what any scene still uses and closes the rest.
-pub fn Sources.sync(mut s: Sources, p: studio.Project, now: i64) needs { media.Host } {
+pub fn Sources.sync(mut s: Sources, p: studio.Project, now: i64, own: bool) needs { media.Host } {
     if s.monitors.is_empty() { s.monitors = media.list(.Monitors) }
     for l in mut s.live { l.wanted = false }
     let old = std.mem.take(mut s.binds)
     for sc in p.scenes {
         let shown = sc.id == p.program || (p.studio_mode && sc.id == p.preview)
         for it in sc.items {
-            let .Some(key) = key_of(it.kind) else { continue }
+            let .Some(key) = key_of(it.kind, own) else { continue }
             let ix = s.find(key)
             if ix is .None && shown {
                 s.live.push(Live { key: key.clone() })
@@ -72,7 +73,7 @@ pub fn Sources.sync(mut s: Sources, p: studio.Project, now: i64) needs { media.H
             let .Some(i) = ix else { continue }
             s.live[i].wanted = true
             if s.live[i].tex == 0u32 && shown && now >= s.live[i].retry {
-                s.live[i].tex = open_source(it.kind)
+                s.live[i].tex = open_source(it.kind, own)
                 s.live[i].retry = now + RETRY_NS
                 if s.live[i].tex == 0u32 { s.live[i].bad = true }
             }

@@ -203,7 +203,7 @@ fn probe(l: engine.Port, o: Opts, w: u32, h: u32) -> u8 needs { std.sys.Stdio, m
 /// Drives one recording from start to finish and reports it. Exit code 0 means a file was completed.
 fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.Stdio, media.Host } {
     l.send(.Format { f: engine.Format { out_w: o.w, out_h: o.h, fps: o.fps, video_kbps: o.kbps } })
-    l.send(.Effects { fx: engine.Effects { cursor: o.fx, zoom: o.fx, keys: o.fx } })
+    l.send(.Effects { fx: engine.Effects { cursor: o.fx, zoom: o.fx, keys: o.fx, smooth: o.fx } })
     let t0 = media.Host.now()
     let started = false
     let paused = false

@@ -544,6 +544,8 @@ pub struct Settings {
     cursor_fx: bool = true
     zoom: bool = false
     keys: bool = false
+    /// Draws a larger pointer that glides instead of the system's.
+    smooth: bool = false
     /// Ctrl + Alt shortcuts work while other programs have the keyboard.
     hotkeys: bool = true
     /// Keeps the studio window out of every screen capture.
@@ -587,6 +589,7 @@ pub fn Settings.to_json(s: Settings) -> str {
     o.flag("cursor_fx", s.cursor_fx)
     o.flag("zoom", s.zoom)
     o.flag("keys", s.keys)
+    o.flag("smooth", s.smooth)
     o.flag("hotkeys", s.hotkeys)
     o.flag("cloak", s.cloak)
     o.text("service", service_name(s.service))
@@ -613,6 +616,7 @@ pub fn Settings.from_json(text: str) -> Result<Settings, StoreError> {
         cursor_fx: get_flag(root, "cursor_fx", d.cursor_fx)
         zoom: get_flag(root, "zoom", d.zoom)
         keys: get_flag(root, "keys", d.keys)
+        smooth: get_flag(root, "smooth", d.smooth)
         hotkeys: get_flag(root, "hotkeys", d.hotkeys)
         cloak: get_flag(root, "cloak", d.cloak)
         stream_url: get_text(root, "stream_url", d.stream_url)

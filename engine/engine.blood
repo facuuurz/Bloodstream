@@ -72,6 +72,12 @@ struct Engine {
     ripples: studio.Ripples
     keys: studio.KeyOverlay
     key_tex: u32 = 0
+    glide: studio.SmoothCursor
+    /// Where the drawn pointer is, as fractions of the display, and whether it is on that display at all.
+    tip: studio.Pt = studio.Pt { x: 0.5, y: 0.5 }
+    pointing: bool = false
+    pressed: f32 = 0.0
+    arrow: u32 = 0
     key_text: str = ""
     buttons: u32 = 0
     /// Replay length to go back to after the graphics device returns.
@@ -92,7 +98,7 @@ fn run_engine(
     let lost = media.Host.open(soft) != 0
     let retry: i64 = media.Host.now() + secs_ns(2u32)
     if lost { let _ = events.try_send(.Problem { text: media.last_error() }) }
-    let e = Engine { p: p.clone(), mixer: Mixer.new(), camera: studio.Camera.new(), ripples: studio.Ripples.new(), keys: studio.KeyOverlay.new() }
+    let e = Engine { p: p.clone(), mixer: Mixer.new(), camera: studio.Camera.new(), ripples: studio.Ripples.new(), keys: studio.KeyOverlay.new(), glide: studio.SmoothCursor.new() }
     let st = Status {}
     let quit = false
     let start = media.Host.now()
@@ -131,7 +137,7 @@ fn run_engine(
             if e.dirty { e.mixer.sync(e.p.channels) }
             e.dirty = false
             if media.Host.canvas(e.p.canvas_w, e.p.canvas_h) != 0 { let _ = events.try_send(.Problem { text: media.last_error() }) }
-            e.src.sync(e.p, begun)
+            e.src.sync(e.p, begun, e.fx.smooth)
         }
 
         // Audio in 1024-frame blocks against the same clock.
@@ -189,6 +195,8 @@ fn run_engine(
             media.Host.src_close(e.key_tex)
             e.key_tex = 0
             e.key_text = ""
+            media.Host.src_close(e.arrow)
+            e.arrow = 0
             media.Host.close()
             lost = media.Host.open(soft) != 0
             retry = end + secs_ns(2u32)
@@ -215,6 +223,7 @@ fn run_engine(
     e.mixer.close()
     e.src.close()
     media.Host.src_close(e.key_tex)
+    media.Host.src_close(e.arrow)
     media.Host.close()
 }
 
@@ -230,7 +239,10 @@ fn Engine.apply(mut e: Engine, c: Cmd, jobs: std.sync.Channel<Job>) -> bool need
             e.dirty = true
         }
         .Format { f } => { if !e.encoding { e.fmt = f } }
-        .Effects { fx } => { e.fx = fx }
+        .Effects { fx } => {
+            if fx.smooth != e.fx.smooth { e.dirty = true }
+            e.fx = fx
+        }
         .PreviewSize { w, h } => { e.pv_w = std.num.max(w, 16u32) & 0xFFFFFFFEu32; e.pv_h = std.num.max(h, 16u32) & 0xFFFFFFFEu32 }
         .StartFile { path, container } => {
             e.out.file = true
@@ -291,7 +303,8 @@ fn Engine.update_encoder(mut e: Engine, jobs: std.sync.Channel<Job>, events: std
 
 /// Follows the pointer, clicks and shortcuts while an effect uses them; reads no input otherwise.
 fn Engine.track_input(mut e: Engine, now: i64) needs { media.Host } {
-    if !e.fx.cursor && !e.fx.zoom && !e.fx.keys {
+    e.pointing = false
+    if !e.fx.cursor && !e.fx.zoom && !e.fx.keys && !e.fx.smooth {
         e.view = studio.View {}
         return
     }
@@ -307,13 +320,22 @@ fn Engine.track_input(mut e: Engine, now: i64) needs { media.Host } {
         let x = (i.x - m.0) / std.f32.max(m.2, 1.0)
         let y = (i.y - m.1) / std.f32.max(m.3, 1.0)
         if x >= 0.0 && x <= 1.0 && y >= 0.0 && y <= 1.0 {
+            e.pointing = true
             e.camera.pointer(x, y, now)
+            e.glide.pointer(x, y, now)
             e.ripples.pointer(x, y)
             if pressed {
                 e.camera.click(x, y, now)
                 e.ripples.press(x, y, now)
             }
         }
+    }
+    if e.fx.smooth {
+        e.tip = e.glide.step(now)
+        // The highlight stays under the arrow.
+        if e.pointing { e.ripples.pointer(e.tip.x, e.tip.y) }
+        e.pressed += ((if (i.buttons & 1u32) == 1u32 { 1.0 } else { 0.0 }) - e.pressed) * 0.35
+        if e.arrow == 0u32 { e.arrow = media.Host.src_pixels(studio.arrow_pixels(6u32), studio.ARROW_W * 6u32, studio.ARROW_H * 6u32) }
     }
     e.ripples.step(now)
     e.view = if e.fx.zoom { e.camera.step(now) } else { studio.View {} }
@@ -334,10 +356,11 @@ fn Engine.scene_layers(e: Engine, sc: studio.Scene, mut out: Vec<studio.Layer>) 
         if !it.visible { continue }
         if studio.item_layer(it, e.src.tex(it.id)) is .Some(got) {
             let ly = got
-            if it.kind is .Display { .. } {
+            if it.kind is .Display { cursor, .. } {
                 if e.fx.zoom { studio.apply_view(e.view, mut ly) }
                 out.push(ly)
                 if e.fx.cursor { e.ripples.layers(ly, mut out) }
+                if e.fx.smooth && e.pointing && cursor { if studio.arrow_layer(ly, e.arrow, e.tip.x, e.tip.y, e.pressed) is .Some(p) { out.push(p) } }
             } else { out.push(ly) }
         }
     }

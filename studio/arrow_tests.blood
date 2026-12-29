@@ -1,0 +1,20 @@
+namespace studio
+
+fn ink_at(px: [u8], x: u64, y: u64) -> (u8, u8) {
+    let i = (y * (ARROW_W * 4u32).to_u64() + x) * 4u64
+    (px[i], px[i + 3u64])
+}
+
+test "the arrow is white inside, dark at the edge and clear outside" {
+    let px = arrow_pixels(4u32)
+    assert ink_at(px, 20u64, 44u64) == (255u8, 255u8)
+    assert ink_at(px, 12u64, 40u64).0 < 90u8 && ink_at(px, 12u64, 40u64).1 == 255u8
+    assert ink_at(px, 66u64, 10u64).1 == 0u8
+}
+
+test "the arrow's tip lands on the pointer" {
+    let base = Layer { tex: 1u32, cx: 960.0, cy: 540.0, w: 1920.0, h: 1080.0 }
+    let .Some(l) = arrow_layer(base, 2u32, 0.25, 0.5, 0.0) else { assert false; return }
+    assert std.f32.abs(l.cx - l.w * (0.5 - 3.0 / 18.0) - 480.0) < 0.01
+    assert std.f32.abs(l.cy - l.h * (0.5 - 2.0 / 24.0) - 540.0) < 0.01
+}

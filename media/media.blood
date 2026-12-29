@@ -24,6 +24,7 @@ shareable extern service Host {
     fn src_media(path: [u8], looped: u32) -> u32 = "bobs_src_media"
     fn src_image(path: [u8]) -> u32 = "bobs_src_image"
     fn src_text(text: [u8], font: [u8], px: u32, rgba: u32) -> u32 = "bobs_src_text"
+    fn src_pixels(bgra: [u8], w: u32, h: u32) -> u32 = "bobs_src_pixels"
     fn src_info(id: u32, mut out: Source) -> () = "bobs_src_info"
     fn src_sound(id: u32, mut out: [f32]) -> u64 = "bobs_src_sound"
     fn src_close(id: u32) -> () = "bobs_src_close"

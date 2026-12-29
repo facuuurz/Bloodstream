@@ -10,6 +10,8 @@ static uint32_t still(const uint8_t *px, UINT w, UINT h) {
     return id;
 }
 
+uint32_t bobs_src_pixels(const uint8_t *bgra, size_t n, uint32_t w, uint32_t h) { return w && h && w <= 8192 && h <= 8192 && n >= (size_t)w * h * 4 ? still(bgra, w, h) : 0; }
+
 uint32_t bobs_src_image(const uint8_t *path, size_t n) {
     IWICImagingFactory *f = NULL; IWICBitmapDecoder *d = NULL; IWICBitmapFrameDecode *fr = NULL; IWICFormatConverter *cv = NULL; IWICBitmapScaler *sc = NULL;
     WCHAR *w = wide(path, n); UINT iw = 0, ih = 0; uint8_t *px = NULL; uint32_t id = 0;

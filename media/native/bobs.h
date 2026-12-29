@@ -50,6 +50,7 @@ uint32_t bobs_src_webcam(const uint8_t *id, size_t n);
 uint32_t bobs_src_media(const uint8_t *path, size_t n, uint32_t looped);
 uint32_t bobs_src_image(const uint8_t *path, size_t n);
 uint32_t bobs_src_text(const uint8_t *s, size_t n, const uint8_t *font, size_t fn, uint32_t px, uint32_t rgba);
+uint32_t bobs_src_pixels(const uint8_t *bgra, size_t n, uint32_t w, uint32_t h); // straight alpha
 void     bobs_src_info(uint32_t id, bobs_src *out);
 size_t   bobs_src_sound(uint32_t id, float *out, size_t cap);  // sound of a video file that is due by now; interleaved stereo 48 kHz floats
 void     bobs_src_close(uint32_t id);
