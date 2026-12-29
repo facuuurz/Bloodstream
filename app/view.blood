@@ -62,7 +62,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             v.row("mid", ui.Box { h: .Fill }) { mut v =>
                 canvas_area(a, mut v, w, h)
                 wall(mut v, "w1")
-                inspector(a, mut v)
+                inspector(a, mut v, h)
             }
             seam(mut v, "s2")
             dock(a, mut v, w)
@@ -257,50 +257,54 @@ fn marks(a: App, mut c: ui.canvas.Ctx, k: f32, ox: f32, oy: f32, pw: f32, ph: f3
 
 const HINT: [str; 6] = ["Click something on the canvas", "to move, resize or rotate it.", "", "Alt on a handle crops.", "Ctrl stops snapping.", "Shift stretches or steps angles."]
 
-fn inspector(a: App, mut v: ui.View<Msg>) {
+fn inspector(a: App, mut v: ui.View<Msg>, h: f32) {
     let st = v.style(ui.Style { bg: .Some(PANEL()), pad: ui.Insets.all(14.0) })
-    v.col("inspector", ui.Box { w: fixed(SIDE), h: .Fill, gap: 12.0, style: st }) { mut v =>
-        let inner = SIDE - 28.0
-        let .Some(it) = a.selected() else {
-            title(mut v, "t", "Nothing selected")
-            for line in HINT { v.label_styled(line, v.style(ui.Style { font: font(12.5, ui.FACE_REGULAR), color: .Some(FAINT()) })) }
-            effects(a, mut v)
-            return
-        }
-        v.row("name", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            icon(mut v, "g", glyph_of(it.kind), 16.0, BLOOD_HOT())
-            clip(mut v, "n", it.name, 156.0, 13.5, ui.FACE_SEMIBOLD, TEXT())
-            v.space()
-            icon_button(mut v, "pen", .Pen, "Rename", false, false, .Open(.Rename(.Item(it.id))))
-        }
-        let q = it.xf
-        v.text("geo", "${q.w.to_i32()} x ${q.h.to_i32()} at ${(q.cx - q.w * 0.5).to_i32()}, ${(q.cy - q.h * 0.5).to_i32()}   ${q.rot.to_i32()}°",
-            v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(12.0, ui.FACE_REGULAR) }, color: .Some(MUTED()) }))
-        if a.is_missing(it.id) {
-            let w = missing_why(it.kind)
-            v.col("gone", ui.Box { gap: 2.0 }) { mut v =>
-                say(mut v, "a", w.0, 12.5, ui.FACE_MEDIUM, AMBER())
-                if !w.1.is_empty() { say(mut v, "b", w.1, 12.5, ui.FACE_MEDIUM, AMBER()) }
-            }
-        }
-        let third = (inner - 12.0) / 3.0
-        v.row("p1", ui.Box { gap: 6.0 }) { mut v =>
-            button(mut v, "fit", "Fit", .Solid, fixed(third), .Place(.Fit))
-            button(mut v, "fill", "Fill", .Solid, fixed(third), .Place(.Fill))
-            button(mut v, "center", "Center", .Solid, fixed(third), .Align(.Center))
-        }
-        v.row("p2", ui.Box { gap: 6.0 }) { mut v =>
-            button(mut v, "region", "Region", if a.area.armed { .On } else { .Solid }, fixed(third), .Region)
-            button(mut v, "reset", "Reset", .Solid, fixed(third), .Place(.Reset))
-            button(mut v, "more", "More", .Solid, fixed(third), .Open(.Props))
-        }
-        labelled(mut v, "op", "Opacity", "${(it.opacity * 100.0 + 0.5).to_u32()}%")
-        slider(mut v, "ops", "Opacity", inner, it.opacity, 0.0, 1.0, .Opacity(1.0)) { x => .Opacity(x) }
-        let most = std.f32.max(std.f32.min(q.w, q.h) * 0.5, 1.0)
-        labelled(mut v, "ra", "Corner radius", "${std.f32.min(it.radius, most).to_u32()} px")
-        slider(mut v, "ras", "Corner radius", inner, std.f32.min(it.radius, most), 0.0, most, .Radius(0.0)) { x => .Radius(x) }
+    let b = ui.Box { w: fixed(SIDE), h: .Fill, gap: 12.0, style: st }
+    // Low windows scroll the panel; taller ones keep the effects at the bottom.
+    if h < 770.0 { v.scroll("inspector", b) { mut v => inspect(a, mut v) } } else { v.col("inspector", b) { mut v => inspect(a, mut v) } }
+}
+
+fn inspect(a: App, mut v: ui.View<Msg>) {
+    let inner = SIDE - 28.0
+    let .Some(it) = a.selected() else {
+        title(mut v, "t", "Nothing selected")
+        for line in HINT { v.label_styled(line, v.style(ui.Style { font: font(12.5, ui.FACE_REGULAR), color: .Some(FAINT()) })) }
         effects(a, mut v)
+        return
     }
+    v.row("name", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        icon(mut v, "g", glyph_of(it.kind), 16.0, BLOOD_HOT())
+        clip(mut v, "n", it.name, 156.0, 13.5, ui.FACE_SEMIBOLD, TEXT())
+        v.space()
+        icon_button(mut v, "pen", .Pen, "Rename", false, false, .Open(.Rename(.Item(it.id))))
+    }
+    let q = it.xf
+    v.text("geo", "${q.w.to_i32()} x ${q.h.to_i32()} at ${(q.cx - q.w * 0.5).to_i32()}, ${(q.cy - q.h * 0.5).to_i32()}   ${q.rot.to_i32()}°",
+        v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(12.0, ui.FACE_REGULAR) }, color: .Some(MUTED()) }))
+    if a.is_missing(it.id) {
+        let w = missing_why(it.kind)
+        v.col("gone", ui.Box { gap: 2.0 }) { mut v =>
+            say(mut v, "a", w.0, 12.5, ui.FACE_MEDIUM, AMBER())
+            if !w.1.is_empty() { say(mut v, "b", w.1, 12.5, ui.FACE_MEDIUM, AMBER()) }
+        }
+    }
+    let third = (inner - 12.0) / 3.0
+    v.row("p1", ui.Box { gap: 6.0 }) { mut v =>
+        button(mut v, "fit", "Fit", .Solid, fixed(third), .Place(.Fit))
+        button(mut v, "fill", "Fill", .Solid, fixed(third), .Place(.Fill))
+        button(mut v, "center", "Center", .Solid, fixed(third), .Align(.Center))
+    }
+    v.row("p2", ui.Box { gap: 6.0 }) { mut v =>
+        button(mut v, "region", "Region", if a.area.armed { .On } else { .Solid }, fixed(third), .Region)
+        button(mut v, "reset", "Reset", .Solid, fixed(third), .Place(.Reset))
+        button(mut v, "more", "More", .Solid, fixed(third), .Open(.Props))
+    }
+    labelled(mut v, "op", "Opacity", "${(it.opacity * 100.0 + 0.5).to_u32()}%")
+    slider(mut v, "ops", "Opacity", inner, it.opacity, 0.0, 1.0, .Opacity(1.0)) { x => .Opacity(x) }
+    let most = std.f32.max(std.f32.min(q.w, q.h) * 0.5, 1.0)
+    labelled(mut v, "ra", "Corner radius", "${std.f32.min(it.radius, most).to_u32()} px")
+    slider(mut v, "ras", "Corner radius", inner, std.f32.min(it.radius, most), 0.0, most, .Radius(0.0)) { x => .Radius(x) }
+    effects(a, mut v)
 }
 
 fn labelled(mut v: ui.View<Msg>, key: str, label: str, value: str) {
