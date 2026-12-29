@@ -4,7 +4,7 @@
 
 In `main`, not in the 0.1.0 download.
 
-- Video files play with their sound. One of two Windows test runs passed (sound and picture 20 to 60 ms apart); in the other the video did not open. Opening picture and sound one after the other should fix that, but no Windows machine was left to confirm it
+- Video files play with their sound. On Windows one of two runs passed (sound and picture 20 to 60 ms apart); in the other the video did not open. Picture and sound now open one after the other, which has not run on Windows yet. The sound thread alone passed under Wine: right pitch, within 35 ms, three loops
 - A larger pointer that glides, drawn by the program
 - Effect presets for tutorials and code demos
 - Shortcut and place in the list for each scene, another device for an audio channel, audio quality

@@ -65,7 +65,9 @@ int32_t bobs_tls_open(const uint8_t *hostname, size_t n, uint32_t port, uint32_t
     ADDRINFOW hint = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM }, *all = NULL; int32_t r = -1;
     if (GetAddrInfoW(host, svc, &hint, &all)) { fail(-1, "no address for that server"); free(host); return -1; }
     for (ADDRINFOW *a = all; a && T.s == INVALID_SOCKET; a = a->ai_next) {
-        SOCKET s = socket(a->ai_family, a->ai_socktype, a->ai_protocol); u_long on = 1; ioctlsocket(s, FIONBIO, &on);
+        SOCKET s = socket(a->ai_family, a->ai_socktype, a->ai_protocol); u_long on = 1;
+        if (s == INVALID_SOCKET) continue;
+        ioctlsocket(s, FIONBIO, &on);
         connect(s, a->ai_addr, (int)a->ai_addrlen);
         fd_set wr, ex; FD_ZERO(&wr); FD_SET(s, &wr); ex = wr; struct timeval tv = { (long)(timeout_ms / 1000), (long)(timeout_ms % 1000) * 1000 };
         if (select(0, NULL, &wr, &ex, &tv) == 1 && FD_ISSET(s, &wr)) { on = 0; ioctlsocket(s, FIONBIO, &on); T.s = s; } else closesocket(s);
