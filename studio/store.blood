@@ -113,35 +113,45 @@ priv fn write_kind(mut o: Out, kind: SourceKind) {
     o.close("}")
 }
 
+priv fn write_place(mut o: Out, xf: Transform, crop: Crop, radius: f32) {
+    o.key("transform")
+    o.open("{")
+    o.num("cx", xf.cx)
+    o.num("cy", xf.cy)
+    o.num("w", xf.w)
+    o.num("h", xf.h)
+    o.num("rot", xf.rot)
+    o.flag("flip_h", xf.flip_h)
+    o.flag("flip_v", xf.flip_v)
+    o.close("}")
+    o.key("crop")
+    o.open("{")
+    o.num("l", crop.l)
+    o.num("t", crop.t)
+    o.num("r", crop.r)
+    o.num("b", crop.b)
+    o.close("}")
+    o.num("radius", radius)
+}
+
 priv fn write_item(mut o: Out, it: Item) {
     o.next()
     o.open("{")
     o.uint("id", it.id)
     o.text("name", it.name)
     write_kind(mut o, it.kind)
-    o.key("transform")
-    o.open("{")
-    o.num("cx", it.xf.cx)
-    o.num("cy", it.xf.cy)
-    o.num("w", it.xf.w)
-    o.num("h", it.xf.h)
-    o.num("rot", it.xf.rot)
-    o.flag("flip_h", it.xf.flip_h)
-    o.flag("flip_v", it.xf.flip_v)
-    o.close("}")
-    o.key("crop")
-    o.open("{")
-    o.num("l", it.crop.l)
-    o.num("t", it.crop.t)
-    o.num("r", it.crop.r)
-    o.num("b", it.crop.b)
-    o.close("}")
+    write_place(mut o, it.xf, it.crop, it.radius)
     o.num("opacity", it.opacity)
-    o.num("radius", it.radius)
     o.flag("visible", it.visible)
     o.flag("locked", it.locked)
     o.uint("native_w", it.native_w.to_u64())
     o.uint("native_h", it.native_h.to_u64())
+    if it.other is .Some(t) {
+        o.key("other")
+        o.open("{")
+        write_place(mut o, t.xf, t.crop, t.radius)
+        o.close("}")
+    }
     o.close("}")
 }
 
@@ -293,24 +303,33 @@ priv fn read_kind(n: std.json.DocNode) -> Option<SourceKind> {
     .None
 }
 
-priv fn read_item(n: std.json.DocNode) -> Option<Item> {
-    let .Some(source) = n.get("source") else { return .None }
-    let .Some(kind) = read_kind(source) else { return .None }
-    let it = Item { id: get_id(n, "id"), name: get_text(n, "name", ""), kind }
+priv fn read_place(n: std.json.DocNode) -> Turned {
+    let t = Turned { radius: get_f32(n, "radius", 0.0) }
     if n.get("transform") is .Some(x) {
-        it.xf = Transform {
+        t.xf = Transform {
             cx: get_f32(x, "cx", 0.0), cy: get_f32(x, "cy", 0.0)
             w: get_f32(x, "w", 0.0), h: get_f32(x, "h", 0.0), rot: get_f32(x, "rot", 0.0)
             flip_h: get_flag(x, "flip_h", false), flip_v: get_flag(x, "flip_v", false)
         }
     }
     if n.get("crop") is .Some(c) {
-        it.crop = Crop {
+        t.crop = Crop {
             l: get_f32(c, "l", 0.0), t: get_f32(c, "t", 0.0), r: get_f32(c, "r", 0.0), b: get_f32(c, "b", 0.0)
         }
     }
+    t
+}
+
+priv fn read_item(n: std.json.DocNode) -> Option<Item> {
+    let .Some(source) = n.get("source") else { return .None }
+    let .Some(kind) = read_kind(source) else { return .None }
+    let it = Item { id: get_id(n, "id"), name: get_text(n, "name", ""), kind }
+    let at = read_place(n)
+    it.xf = at.xf
+    it.crop = at.crop
+    it.radius = at.radius
+    if n.get("other") is .Some(o) { it.other = .Some(read_place(o)) }
     it.opacity = get_f32(n, "opacity", 1.0)
-    it.radius = get_f32(n, "radius", 0.0)
     it.visible = get_flag(n, "visible", true)
     it.locked = get_flag(n, "locked", false)
     it.native_w = get_u32(n, "native_w", 0)
@@ -481,6 +500,7 @@ priv fn repair_item(mut it: Item) {
     it.crop = clean_crop(it.crop)
     it.opacity = clean(it.opacity, 0.0, 1.0, 1.0)
     it.radius = clean(it.radius, 0.0, MAX_COORD, 0.0)
+    if it.other is .Some(t) { it.other = .Some(Turned { xf: clean_transform(t.xf), crop: clean_crop(t.crop), radius: clean(t.radius, 0.0, MAX_COORD, 0.0) }) }
     it.native_w = std.num.min(it.native_w, MAX_NATIVE)
     it.native_h = std.num.min(it.native_h, MAX_NATIVE)
     if it.kind is .Text { size, .. } {

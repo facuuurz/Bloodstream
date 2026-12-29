@@ -266,10 +266,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .StudioMode => { let on = !a.p.studio_mode; a.p.set_studio_mode(on); a.changed("") }
         .Take => { a.p.take(); a.changed("") }
         .Vertical(on) => if a.busy() { a.say("Stop recording before changing the canvas", true) } else {
-            let short = std.num.min(a.p.canvas_w, a.p.canvas_h)
-            let long = std.num.max(a.p.canvas_w, a.p.canvas_h)
-            if on { a.p.set_canvas(short, long) } else { a.p.set_canvas(long, short) }
-            a.changed("")
+            if on != (a.p.canvas_h > a.p.canvas_w) { a.p.turn_canvas(); a.changed("") }
             a.tuned()
         }
         .Transition(k) => { let ms = a.p.transition.ms; a.p.set_transition(k, ms); a.changed("") }

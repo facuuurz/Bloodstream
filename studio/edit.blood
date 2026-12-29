@@ -546,6 +546,35 @@ pub fn Project.set_canvas(mut p: Project, w: u32, h: u32) {
     p.canvas_h = nh
 }
 
+/// Swaps width and height. Each orientation keeps its own arrangement: the first turn makes one, with pictures
+/// that covered the canvas covering it again, and the next turn brings the earlier one back.
+pub fn Project.turn_canvas(mut p: Project) {
+    let ow = p.canvas_w.to_f32()
+    let oh = p.canvas_h.to_f32()
+    let was: Vec<(u64, u64, Turned, Option<Turned>, bool)> = []
+    for s in p.scenes {
+        for it in s.items {
+            let b = bounds(it.xf)
+            let covers = it.kind is .Image { .. } | .Media { .. } && b.x0 < 1.0 && b.y0 < 1.0 && b.x1 > ow - 1.0 && b.y1 > oh - 1.0
+            was.push((s.id, it.id, Turned { xf: it.xf, crop: it.crop, radius: it.radius }, it.other, covers))
+        }
+    }
+    let w = p.canvas_w
+    p.set_canvas(p.canvas_h, w)
+    for x in was {
+        if x.4 && x.3 is .None { p.fill_canvas(x.0, x.1) }
+        let .Some(at) = p.item(x.0, x.1) else { continue }
+        if x.3 is .Some(t) {
+            if t.xf.w > 0.0 && t.xf.h > 0.0 {
+                p.scenes[at.0].items[at.1].xf = t.xf
+                p.scenes[at.0].items[at.1].crop = t.crop
+                p.scenes[at.0].items[at.1].radius = t.radius
+            }
+        }
+        p.scenes[at.0].items[at.1].other = .Some(x.2)
+    }
+}
+
 /// Clears what a layout replaces: crop, tilt, corner rounding and visibility. Flips stay (mirrored webcam).
 priv fn start_layout(mut it: Item, visible: bool) {
     it.crop = Crop {}

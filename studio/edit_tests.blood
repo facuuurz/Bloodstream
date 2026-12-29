@@ -370,3 +370,26 @@ test "random edits keep every invariant" (seed: u64, mut t: std.Tape) {
         assert broken_rule(p) == ""
     }
 }
+
+test "turning the canvas twice gives every scene back, and each orientation keeps its changes" {
+    let p = blank()
+    let s = p.program
+    let bg = p.add_item(s, .Image { path: "" }, "")
+    p.set_native_size(s, bg, 1920, 1080)
+    p.fit_to_canvas(s, bg)
+    let cam = p.add_item(s, .Webcam { device: "" }, "")
+    p.set_native_size(s, cam, 1280, 720)
+    let wide_bg = xf_of(p, bg)
+    let wide_cam = xf_of(p, cam)
+    p.turn_canvas()
+    assert p.canvas_w == 1080 && p.canvas_h == 1920
+    // The background covers the tall canvas instead of floating in it.
+    let b = bounds(xf_of(p, bg))
+    assert near(b.x0, 0.0, 1.0) && near(b.x1, 1080.0, 1.0) && near(b.y0, 0.0, 1.0) && near(b.y1, 1920.0, 1.0)
+    p.set_transform(s, cam, Transform { cx: 540.0, cy: 300.0, w: 800.0, h: 450.0 })
+    p.turn_canvas()
+    assert xf_of(p, bg) == wide_bg && xf_of(p, cam) == wide_cam
+    match from_json(to_json(p)) { .Ok(q) => { p = q.clone() }, .Err(_) => { assert false } }
+    p.turn_canvas()
+    assert xf_of(p, cam) == Transform { cx: 540.0, cy: 300.0, w: 800.0, h: 450.0 }
+}

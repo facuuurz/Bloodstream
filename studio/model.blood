@@ -34,6 +34,10 @@ pub struct Transform {
 @derive(Copy, Eq)
 pub struct Crop { l: f32 = 0.0, t: f32 = 0.0, r: f32 = 0.0, b: f32 = 0.0 }
 
+/// How an item sat on the canvas before it was turned, to put it back when the canvas turns again.
+@derive(Copy, Eq)
+pub struct Turned { xf: Transform = Transform {}, crop: Crop = Crop {}, radius: f32 = 0.0 }
+
 @derive(Eq)
 pub struct Item {
     id: u64
@@ -49,6 +53,8 @@ pub struct Item {
     /// Last known size of the source in its own pixels; 0 until the host reports it.
     native_w: u32 = 0
     native_h: u32 = 0
+    /// Its place on the canvas of the other orientation, once that has existed.
+    other: Option<Turned> = .None
 }
 
 /// `items` run from the bottom layer to the top one.
