@@ -1,8 +1,8 @@
-<p align="center"><img src="assets/cover.png" alt="Blood OBS" width="100%"></p>
+<p align="center"><img src="assets/cover.jpg" alt="Blood OBS" width="100%"></p>
 
 # Blood OBS
 
-A native recording and streaming studio for Windows, written in [Blood](https://github.com/anomalyco/blood). One 3 MB executable. No Electron, no browser inside, no runtime to install.
+A native recording and streaming studio for Windows, written in [Blood](https://github.com/anomalyco/blood). One 3.1 MB executable. No Electron, no browser inside, no runtime to install.
 
 > **Preview.** It works and is tested on every push on a Windows machine without a graphics card, sound card or camera. It has not been tried on a physical Windows 11 PC yet. See [Known limits](#known-limits).
 
@@ -19,6 +19,10 @@ A native recording and streaming studio for Windows, written in [Blood](https://
 - **Save what just happened** with a replay buffer of up to 60 seconds.
 - **Make screen videos look good**: zoom to clicks, cursor highlight, click ripples, shortcut labels.
 - **Go vertical** with a 9:16 canvas and layouts for Shorts, Reels and TikTok.
+
+| Add a source | Vertical canvas |
+|---|---|
+| ![Add a source](assets/sources.png) | ![Vertical canvas](assets/vertical.png) |
 
 ## Get it
 
