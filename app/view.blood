@@ -1,0 +1,484 @@
+/// The studio window: top bar, canvas, inspector, dock and status bar.
+namespace app
+
+const TOP: f32 = 46.0
+const DOCK: f32 = 236.0
+const FOOT: f32 = 26.0
+const SIDE: f32 = 248.0
+
+fn two(n: i64) -> str { if n < 10i64 { "0$n" } else { "$n" } }
+
+fn clock(ms: i64) -> str {
+    let s = std.num.max(ms, 0i64) / 1000i64
+    "${two(s / 3600i64)}:${two(s / 60i64 % 60i64)}:${two(s % 60i64)}"
+}
+
+fn one(x: f32) -> str {
+    let t = (std.f32.max(x, 0.0) * 10.0 + 0.5).to_u64()
+    "${t / 10u64}.${t % 10u64}"
+}
+
+fn db_text(db: f32) -> str {
+    if db <= -59.5 { return "-inf" }
+    let neg = db < -0.049
+    let t = one(std.f32.abs(db))
+    if neg { "-$t" } else { t }
+}
+
+fn glyph_of(k: studio.SourceKind) -> Glyph {
+    match k {
+        .Display { .. } => .Screen
+        .Window { .. } => .Window
+        .Webcam { .. } => .Camera
+        .Image { .. } => .Image
+        .Media { .. } => .Film
+        .Text { .. } => .Type
+        .Color { .. } => .Fill
+    }
+}
+
+/// Size of the picture inside the canvas area, in points.
+pub fn fit(aw: f32, ah: f32, cw: u32, ch: u32) -> (f32, f32) {
+    let k = std.f32.min(aw / cw.to_f32(), ah / ch.to_f32())
+    (std.f32.max(std.f32.floor(cw.to_f32() * k), 16.0), std.f32.max(std.f32.floor(ch.to_f32() * k), 16.0))
+}
+
+/// Points available for one preview picture in a window of `w` by `h`.
+pub fn picture(a: App, w: f32, h: f32) -> (f32, f32) {
+    let n: f32 = if a.p.studio_mode { 2.0 } else { 1.0 }
+    let aw = (w - SIDE - 24.0 * (n + 1.0)) / n
+    let ah = h - TOP - DOCK - FOOT - if a.p.studio_mode { 76.0 } else { 40.0 }
+    fit(std.f32.max(aw, 64.0), std.f32.max(ah, 64.0), a.p.canvas_w, a.p.canvas_h)
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(BG()) }) }) { mut v =>
+        shortcuts(a, mut v)
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            top_bar(a, mut v)
+            seam(mut v, "s1")
+            v.row("mid", ui.Box { h: .Fill }) { mut v =>
+                canvas_area(a, mut v, w, h)
+                wall(mut v, "w1")
+                inspector(a, mut v)
+            }
+            seam(mut v, "s2")
+            dock(a, mut v, w)
+            seam(mut v, "s3")
+            status_bar(a, mut v)
+        }
+        popups(a, mut v, w, h)
+        if a.toast.until > a.now { toast(a, mut v) }
+    }
+}
+
+fn seam(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { h: fixed(1.0), style: v.style(ui.Style { bg: .Some(SEAM()) }) }) }
+fn wall(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { w: fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(SEAM()) }) }) }
+
+fn shortcuts(a: App, mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'z' }, cmd, .Undo)
+    v.key(.Char { ch: 'y' }, cmd, .Redo)
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(.Char { ch: 'r' }, cmd, .Record)
+    v.key(.Char { ch: 'p' }, cmd, .Pause)
+    v.key(.Char { ch: 'b' }, cmd, .Replay)
+    v.key(.Char { ch: 'd' }, cmd, .CopyItem)
+    v.key(.Char { ch: ',' }, cmd, .Settings(.Output))
+    v.key(.F { n: 11u8 }, ui.Mods {}, .FullScreen)
+    v.key(.Escape, ui.Mods {}, if a.popup == .None { .Pick(0u64) } else { .Close })
+    if a.popup == .None {
+        v.key(.Delete, ui.Mods {}, .DropItem)
+        v.key(.Enter, cmd, .Take)
+        v.key(.Left, ui.Mods {}, .Nudge { dx: -1.0, dy: 0.0 })
+        v.key(.Right, ui.Mods {}, .Nudge { dx: 1.0, dy: 0.0 })
+        v.key(.Up, ui.Mods {}, .Nudge { dx: 0.0, dy: -1.0 })
+        v.key(.Down, ui.Mods {}, .Nudge { dx: 0.0, dy: 1.0 })
+        for d in 1..10u32 { v.key(.Char { ch: 48u32 + d }, cmd, .SceneDigit(d.to_u8())) }
+    }
+}
+
+fn top_bar(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(PANEL()), pad: ui.Insets.xy(14.0, 0.0) })
+    v.row("top", ui.Box { h: fixed(TOP), align: .Center, gap: 6.0, style: st }) { mut v =>
+        icon(mut v, "logo", .Drop, 20.0, BLOOD())
+        v.text("brand", "Blood OBS", v.style(ui.Style { font: font(14.0, ui.FACE_BOLD), color: .Some(TEXT()) }))
+        v.spacer("gap0", fixed(10.0), fixed(1.0))
+        let ps = v.style(look_style(.Plain, false, ui.Insets.xy(8.0, 5.0)).with_color(MUTED()))
+        v.button_styled("project", a.p.name, ps, .Open(.Rename(.Project)))
+        v.spacer("gap1", fixed(8.0), fixed(1.0))
+        icon_button(mut v, "undo", .Undo, "Undo", false, !a.hist.can_undo(), .Undo)
+        icon_button(mut v, "redo", .Redo, "Redo", false, !a.hist.can_redo(), .Redo)
+        v.space()
+        let tall = a.p.canvas_h > a.p.canvas_w
+        icon_button(mut v, "wide", .Wide, "Landscape canvas", !tall, false, .Vertical(false))
+        icon_button(mut v, "tall", .Tall, "Vertical canvas", tall, false, .Vertical(true))
+        button(mut v, "layouts", "Layouts", .Plain, .Hug, .Open(.Layouts))
+        v.spacer("gap2", fixed(10.0), fixed(1.0))
+        icon_button(mut v, "gear", .Gear, "Settings", false, false, .Settings(.Output))
+    }
+}
+
+fn canvas_area(a: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let (pw, ph) = picture(a, w, h)
+    v.col("canvas", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        if a.p.studio_mode {
+            v.row("pair", ui.Box { w: .Hug, gap: 24.0, align: .Center }) { mut v =>
+                v.col("pv", ui.Box { w: .Hug, gap: 7.0 }) { mut v =>
+                    say(mut v, "t", "Preview", 12.0, ui.FACE_SEMIBOLD, MUTED())
+                    stage(a, mut v, "stage", 1u64, pw, ph, true)
+                }
+                v.col("pg", ui.Box { w: .Hug, gap: 7.0 }) { mut v =>
+                    say(mut v, "t", "On air", 12.0, ui.FACE_SEMIBOLD, BLOOD_HOT())
+                    stage(a, mut v, "stage", 0u64, pw, ph, false)
+                }
+            }
+            v.row("take", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                button(mut v, "trans", transition_name(a.p.transition.kind), .Solid, fixed(118.0), .Open(.Transition))
+                button(mut v, "go", "Take", .Primary, fixed(118.0), .Take)
+            }
+        } else { stage(a, mut v, "stage", 0u64, pw, ph, true) }
+    }
+}
+
+fn transition_name(k: studio.TransitionKind) -> str {
+    match k { .Cut => "Cut", .Fade => "Fade", .SlideLeft => "Slide", .SlideUp => "Slide up", .Zoom => "Zoom" }
+}
+
+/// One live picture, with editing on top when `edit`.
+fn stage(a: App, mut v: ui.View<Msg>, key: str, slot: u64, pw: f32, ph: f32, edit: bool) {
+    let hot = slot == 0u64 && (a.io.file || a.stream.on)
+    let st = v.style(ui.Style { bg: .Some(rgb(0x000000u32)), border_w: 1.0, border: .Some(if hot { BLOOD() } else { SEAM() }), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45 })
+    v.stack(key, ui.Box { w: fixed(pw), h: fixed(ph), style: st }) { mut v =>
+        if !a.live[slot].is_none() { v.image("live", ui.Size { w: pw, h: ph }, a.live[slot]) }
+        if edit {
+            let k = pw / a.p.canvas_w.to_f32()
+            v.canvas("marks", ui.Size { w: pw, h: ph }) { mut c, _ => marks(a, mut c, k) }
+            v.on_input { move ev =>
+                let x = ev.x / k
+                let y = ev.y / k
+                let phase: Option<Phase> = match ev.kind {
+                    .Down { button, .. } => if button == .Left { .Some(.Down) } else { .None }
+                    .Move => .Some(.Move)
+                    .Up { .. } => .Some(.Up)
+                    .Cancel => .Some(.Cancel)
+                    _ => .None
+                }
+                match phase {
+                    .Some(p) => .Send(.Canvas { phase: p, x, y, px: 1.0 / k, shift: ev.mods.shift, ctrl: ev.mods.cmd, alt: ev.mods.opt })
+                    .None => .Pass
+                }
+            }
+        }
+        if a.p.scenes.len() > 0u64 && scene_empty(a) && edit {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                say(mut v, "t", "This scene is empty", 15.0, ui.FACE_SEMIBOLD, TEXT())
+                button(mut v, "add", "Add a source", .Primary, .Hug, .Open(.AddSource))
+            }
+        }
+    }
+}
+
+fn scene_empty(a: App) -> bool { if a.p.scene_view(a.scene_id()) is .Some(s) { s.items.is_empty() } else { true } }
+
+fn outline(mut c: ui.canvas.Ctx, xf: studio.Transform, k: f32, ink: ui.Color, w: f32) {
+    let q = studio.corners(xf)
+    for i in 0..4u64 {
+        let n = (i + 1u64) % 4u64
+        c.line(pt(q[i].x * k, q[i].y * k), pt(q[n].x * k, q[n].y * k), flat(w, ink))
+    }
+}
+
+/// Selection box, handles, hover outline and snap guides, in points.
+fn marks(a: App, mut c: ui.canvas.Ctx, k: f32) {
+    if a.hover != a.sel && !a.drag.on {
+        if a.p.item_view(a.scene_id(), a.hover) is .Some(it) { outline(mut c, it.xf, k, TEXT().with_alpha(0.45), 1.0) }
+    }
+    if a.selected() is .Some(it) {
+        if it.visible {
+            let ink = if it.locked { MUTED() } else { BLOOD_HOT() }
+            outline(mut c, it.xf, k, ink, 1.6)
+            if !it.locked {
+                let tol = 9.0 / k
+                let top = studio.handle_pos(it.xf, .Top, tol)
+                let rot = studio.handle_pos(it.xf, .Rotate, tol)
+                c.line(pt(top.x * k, top.y * k), pt(rot.x * k, rot.y * k), flat(1.2, ink))
+                let all: [studio.Handle; 9] = [.TopLeft, .Top, .TopRight, .Right, .BottomRight, .Bottom, .BottomLeft, .Left, .Rotate]
+                for hd in all {
+                    let p = studio.handle_pos(it.xf, hd, tol)
+                    let at = pt(p.x * k, p.y * k)
+                    let to = pt(p.x * k + 0.01, p.y * k)
+                    c.line(at, to, pen(10.0, ink))
+                    c.line(at, to, pen(6.5, rgb(0xFFFFFFu32)))
+                }
+            }
+        }
+    }
+    for i in 0..a.guide_n {
+        let g = a.guides[i]
+        c.line(pt(g.x0 * k, g.y0 * k), pt(g.x1 * k, g.y1 * k), ui.canvas.StrokeStyle { width: 1.0, ink: AMBER(), dash_period: 7.0, dash_duty: 0.6 })
+    }
+}
+
+const HINT: [str; 6] = ["Click something on the canvas", "to move, resize or rotate it.", "", "Alt on a handle crops.", "Ctrl stops snapping.", "Shift stretches or steps angles."]
+
+fn inspector(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(PANEL()), pad: ui.Insets.all(14.0) })
+    v.col("inspector", ui.Box { w: fixed(SIDE), h: .Fill, gap: 12.0, style: st }) { mut v =>
+        let inner = SIDE - 28.0
+        let .Some(it) = a.selected() else {
+            title(mut v, "t", "Nothing selected")
+            for line in HINT { v.label_styled(line, v.style(ui.Style { font: font(12.5, ui.FACE_REGULAR), color: .Some(FAINT()) })) }
+            effects(a, mut v)
+            return
+        }
+        v.row("name", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            icon(mut v, "g", glyph_of(it.kind), 16.0, BLOOD_HOT())
+            clip(mut v, "n", it.name, 156.0, 13.5, ui.FACE_SEMIBOLD, TEXT())
+            v.space()
+            icon_button(mut v, "pen", .Pen, "Rename", false, false, .Open(.Rename(.Item(it.id))))
+        }
+        let q = it.xf
+        v.text("geo", "${q.w.to_i32()} x ${q.h.to_i32()} at ${(q.cx - q.w * 0.5).to_i32()}, ${(q.cy - q.h * 0.5).to_i32()}   ${q.rot.to_i32()}°",
+            v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(12.0, ui.FACE_REGULAR) }, color: .Some(MUTED()) }))
+        let half = (inner - 6.0) / 2.0
+        v.row("p1", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, "fit", "Fit", .Solid, fixed(half), .Place(.Fit))
+            button(mut v, "fill", "Fill", .Solid, fixed(half), .Place(.Fill))
+        }
+        v.row("p2", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, "center", "Center", .Solid, fixed(half), .Align(.Center))
+            button(mut v, "reset", "Reset", .Solid, fixed(half), .Place(.Reset))
+        }
+        labelled(mut v, "op", "Opacity", "${(it.opacity * 100.0 + 0.5).to_u32()}%")
+        slider(mut v, "ops", "Opacity", inner, it.opacity, 0.0, 1.0, .Opacity(1.0)) { x => .Opacity(x) }
+        let most = std.f32.max(std.f32.min(q.w, q.h) * 0.5, 1.0)
+        labelled(mut v, "ra", "Corner radius", "${std.f32.min(it.radius, most).to_u32()} px")
+        slider(mut v, "ras", "Corner radius", inner, std.f32.min(it.radius, most), 0.0, most, .Radius(0.0)) { x => .Radius(x) }
+        effects(a, mut v)
+    }
+}
+
+fn labelled(mut v: ui.View<Msg>, key: str, label: str, value: str) {
+    v.row(key, ui.Box { align: .Center }) { mut v =>
+        say(mut v, "l", label, 12.5, ui.FACE_REGULAR, TEXT())
+        v.space()
+        say(mut v, "v", value, 12.0, ui.FACE_REGULAR, MUTED())
+    }
+}
+
+fn effects(a: App, mut v: ui.View<Msg>) {
+    v.space()
+    title(mut v, "fxt", "Screen effects")
+    v.col("fx", ui.Box { gap: 0.0 }) { mut v =>
+        toggle(mut v, "zoom", "Zoom to clicks", a.set.zoom, .Zoom(!a.set.zoom))
+        toggle(mut v, "cur", "Highlight cursor", a.set.cursor_fx, .Cursor(!a.set.cursor_fx))
+        toggle(mut v, "keys", "Show shortcuts", a.set.keys, .Keys(!a.set.keys))
+    }
+}
+
+fn dock(a: App, mut v: ui.View<Msg>, w: f32) {
+    v.row("dock", ui.Box { h: fixed(DOCK), style: v.style(ui.Style { bg: .Some(PANEL()) }) }) { mut v =>
+        scenes(a, mut v)
+        wall(mut v, "w1")
+        sources(a, mut v)
+        wall(mut v, "w2")
+        mixer(a, mut v, w - 196.0 - 268.0 - 228.0 - 3.0)
+        wall(mut v, "w3")
+        controls(a, mut v)
+    }
+}
+
+fn head(mut v: ui.View<Msg>, text: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row("head", ui.Box { h: fixed(38.0), align: .Center, gap: 2.0, style: v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
+        title(mut v, "t", text)
+        v.space()
+        body(mut v)
+    }
+}
+
+fn row_style(on: bool) -> ui.Style {
+    ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: .Some(if on { HOVER() } else { ui.Color.clear() }), hover_bg: .Some(if on { HOVER() } else { RAISED() }) }
+}
+
+fn scenes(a: App, mut v: ui.View<Msg>) {
+    v.col("scenes", ui.Box { w: fixed(196.0), h: .Fill }) { mut v =>
+        head(mut v, "Scenes") { mut v =>
+            icon_button(mut v, "add", .Plus, "Add scene", false, false, .AddScene)
+            icon_button(mut v, "copy", .Copy, "Duplicate scene", false, false, .CopyScene)
+            icon_button(mut v, "del", .Trash, "Delete scene", false, a.p.scenes.len() < 2u64, .DropScene)
+        }
+        v.scroll("list", ui.Box { h: .Fill, gap: 2.0, style: v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 8.0 } }) }) { mut v =>
+            for i in 0..a.p.scenes.len() {
+                let s = a.p.scenes[i]
+                let on = s.id == a.scene_id()
+                let air = s.id == a.p.program
+                v.row_ix(s.id, ui.Box { h: fixed(32.0), align: .Center, gap: 8.0, style: v.style(row_style(on)) }) { mut v =>
+                    v.on_click(if on { .Open(.Rename(.Scene(s.id))) } else { .PickScene(s.id) })
+                    v.rect("dot", ui.Box { w: fixed(3.0), h: fixed(14.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(if air { BLOOD() } else { ui.Color.clear() }) }) })
+                    clip(mut v, "n", s.name, 106.0, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT())
+                    v.space()
+                    if i < 9u64 { say(mut v, "k", "Ctrl ${if s.hotkey > 0u8 { s.hotkey.to_u64() } else { i + 1u64 }}", 11.0, ui.FACE_REGULAR, FAINT()) }
+                }
+            }
+        }
+    }
+}
+
+fn sources(a: App, mut v: ui.View<Msg>) {
+    v.col("sources", ui.Box { w: fixed(268.0), h: .Fill }) { mut v =>
+        let none = a.selected() is .None
+        head(mut v, "Sources") { mut v =>
+            icon_button(mut v, "add", .Plus, "Add source", false, false, .Open(.AddSource))
+            icon_button(mut v, "up", .Up, "Bring forward", false, none, .MoveItem(1i64))
+            icon_button(mut v, "down", .Down, "Send backward", false, none, .MoveItem(-1i64))
+            icon_button(mut v, "copy", .Copy, "Duplicate source", false, none, .CopyItem)
+            icon_button(mut v, "del", .Trash, "Delete source", false, none, .DropItem)
+        }
+        v.scroll("list", ui.Box { h: .Fill, gap: 2.0, style: v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 8.0 } }) }) { mut v =>
+            if a.p.scene_view(a.scene_id()) is .Some(s) {
+                let n = s.items.len()
+                for k in 0..n {
+                    let it = s.items[n - 1u64 - k]
+                    let on = it.id == a.sel
+                    v.row_ix(it.id, ui.Box { h: fixed(32.0), align: .Center, gap: 8.0, style: v.style(row_style(on)) }) { mut v =>
+                        v.on_click(.Pick(it.id))
+                        icon(mut v, "g", glyph_of(it.kind), 15.0, if on { BLOOD_HOT() } else { MUTED() })
+                        clip(mut v, "n", it.name, 146.0, 13.0, ui.FACE_REGULAR, if it.visible { TEXT() } else { FAINT() })
+                        v.space()
+                        icon_button(mut v, "eye", if it.visible { .Eye } else { .EyeOff }, "Show or hide", false, false, .Eye(it.id))
+                        icon_button(mut v, "lock", if it.locked { .Lock } else { .Unlock }, "Lock or unlock", it.locked, false, .Lock(it.id))
+                    }
+                }
+            }
+        }
+    }
+}
+
+const FLOOR: f32 = -60.0
+
+fn mixer(a: App, mut v: ui.View<Msg>, w: f32) {
+    v.col("mixer", ui.Box { h: .Fill }) { mut v =>
+        head(mut v, "Audio mixer") { mut v =>
+            icon_button(mut v, "mic", .Mic, "Add a microphone", false, false, .Open(.Mics))
+            icon_button(mut v, "spk", .Speaker, "Add desktop audio", false, false, .Open(.Speakers))
+        }
+        let inner = std.f32.max(w - 28.0, 120.0)
+        v.scroll("list", ui.Box { h: .Fill, gap: 12.0, style: v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 10.0 } }) }) { mut v =>
+            for c in a.p.channels {
+                let lv = engine.ChannelLevel {}
+                for l in a.st.levels { if l.id == c.id { lv = l } }
+                v.col_ix(c.id, ui.Box { gap: 5.0 }) { mut v =>
+                    v.row("r", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                        clip(mut v, "n", c.name, std.f32.max(inner - 190.0, 60.0), 12.5, ui.FACE_MEDIUM, TEXT())
+                        if !lv.live { say(mut v, "off", "  no device", 11.5, ui.FACE_REGULAR, FAINT()) }
+                        v.space()
+                        say(mut v, "db", "${db_text(c.db)} dB", 12.0, ui.FACE_REGULAR, MUTED())
+                        icon_button(mut v, "fx", .Tune, "Filters", c.filters.denoise || c.filters.gate || c.filters.comp, false, .Open(.Filters(c.id)))
+                        icon_button(mut v, "mute", if c.muted { .Muted } else { .Speaker }, "Mute", c.muted, false, .Mute(c.id))
+                    }
+                    meter(mut v, "m", inner, lv.level, c.muted)
+                    let id = c.id
+                    slider(mut v, "f", "Volume", inner, c.db, FLOOR, 12.0, .Fader { id, db: 0.0 }) { x => .Fader { id, db: x } }
+                }
+            }
+        }
+    }
+}
+
+fn level_x(db: f32, w: f32) -> f32 { w * clampf((db - FLOOR) / (0.0 - FLOOR), 0.0, 1.0) }
+
+/// Stereo level bars: green to -18 dB, amber to -6, red above, with peak ticks.
+fn meter(mut v: ui.View<Msg>, key: str, w: f32, l: dsp.Level, muted: bool) {
+    v.canvas(key, ui.Size { w, h: 11.0 }) { mut c, _ =>
+        let bands: [(f32, f32, ui.Color); 3] = [(FLOOR, -18.0, GREEN()), (-18.0, -6.0, AMBER()), (-6.0, 0.0, BLOOD())]
+        let rows: [(f32, f32, f32, f32); 2] = [(2.5, l.peak_l, l.rms_l, l.hold_l), (8.5, l.peak_r, l.rms_r, l.hold_r)]
+        for r in rows {
+            for b in bands {
+                let x0 = level_x(b.0, w)
+                let x1 = level_x(b.1, w) - 1.0
+                c.line(pt(x0, r.0), pt(x1, r.0), flat(4.0, b.2.with_alpha(0.13)))
+                if muted { continue }
+                let p = std.f32.min(level_x(r.1, w), x1)
+                if p > x0 { c.line(pt(x0, r.0), pt(p, r.0), flat(4.0, b.2.with_alpha(0.55))) }
+                let m = std.f32.min(level_x(r.2, w), x1)
+                if m > x0 { c.line(pt(x0, r.0), pt(m, r.0), flat(4.0, b.2)) }
+            }
+            if !muted && r.3 > FLOOR + 1.0 { c.line(pt(level_x(r.3, w) - 2.0, r.0), pt(level_x(r.3, w), r.0), flat(4.0, rgb(0xFFFFFFu32).with_alpha(0.85))) }
+        }
+    }
+}
+
+/// Tall action button with an icon: the recording controls.
+fn action(mut v: ui.View<Msg>, key: str, g: Glyph, label: str, look: Look, w: ui.Sizing, move msg: Msg) {
+    let s = look_style(look, false, ui.Insets.xy(12.0, 0.0))
+    v.row(key, ui.Box { w, h: fixed(38.0), align: .Center, gap: 9.0, style: v.style(s) }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        icon(mut v, "g", g, 15.0, s.color ?? TEXT())
+        v.text("l", label, v.style(ui.Style { font: font(13.0, ui.FACE_SEMIBOLD), color: s.color }))
+    }
+}
+
+fn controls(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(14.0) })
+    v.col("controls", ui.Box { w: fixed(228.0), h: .Fill, gap: 8.0, style: st }) { mut v =>
+        if a.io.file {
+            v.row("rec", ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v, "stop", .Rec, "Stop  ${clock(a.io.file_ms)}", .Primary, fixed(154.0), .Record)
+                v.row("pause", ui.Box { w: fixed(38.0), h: fixed(38.0), align: .Center, justify: .Center, style: v.style(look_style(if a.io.paused { .On } else { .Solid }, false, ui.Insets.all(0.0))) }) { mut v =>
+                    v.on_click(.Pause)
+                    v.describe_click_label(if a.io.paused { "Resume recording" } else { "Pause recording" })
+                    icon(mut v, "g", if a.io.paused { .Rec } else { .Pause }, 15.0, TEXT())
+                }
+            }
+        } else { action(mut v, "record", .Rec, "Start recording", .Primary, .Fill, .Record) }
+        action(mut v, "stream", .Air, stream_label(a), if a.stream.on { .On } else { .Solid }, .Fill, .Stream)
+        action(mut v, "replay", .Bolt, if a.set.replay_s == 0u32 { "Replay buffer off" } else { "Save last ${a.set.replay_s} s" }, .Solid, .Fill, .Replay)
+        action(mut v, "studio", .Swap, "Studio mode", if a.p.studio_mode { .On } else { .Solid }, .Fill, .StudioMode)
+    }
+}
+
+fn stream_label(a: App) -> str {
+    match a.stream.link {
+        .Off => "Start streaming"
+        .Connecting => "Connecting"
+        .Live => "Live  ${clock(a.stream.ms)}"
+        .Retrying => "Reconnecting"
+    }
+}
+
+fn status_bar(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(BG()), pad: ui.Insets.xy(14.0, 0.0) })
+    v.row("status", ui.Box { h: fixed(FOOT), align: .Center, gap: 18.0, style: st }) { mut v =>
+        if a.io.file {
+            v.row("rec", ui.Box { w: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+                icon(mut v, "d", .Rec, 11.0, if a.io.paused { AMBER() } else { BLOOD() })
+                say(mut v, "t", "${if a.io.paused { "Paused" } else { "Recording" }}  ${clock(a.io.file_ms)}  ${one(a.io.file_bytes.to_f32() / 1048576.0)} MB", 11.5, ui.FACE_MEDIUM, TEXT())
+            }
+        }
+        if a.stream.on { say(mut v, "air", "Stream ${a.stream.kbps} kb/s, ${a.stream.dropped} dropped", 11.5, ui.FACE_REGULAR, MUTED()) }
+        v.space()
+        let low = a.st.fps + 2u32 < a.st.target_fps
+        say(mut v, "fps", "${a.st.fps} / ${a.st.target_fps} fps", 11.5, ui.FACE_REGULAR, if low { AMBER() } else { MUTED() })
+        say(mut v, "drop", "${a.st.dropped} dropped", 11.5, ui.FACE_REGULAR, if a.st.dropped > 0u64 { AMBER() } else { MUTED() })
+        say(mut v, "cpu", "CPU ${one(a.cpu)}%", 11.5, ui.FACE_REGULAR, MUTED())
+        say(mut v, "ram", "${a.ram_mb} MB", 11.5, ui.FACE_REGULAR, MUTED())
+        say(mut v, "enc", if a.encoders.is_empty() { "No encoder" } else { encoder_label(a) }, 11.5, ui.FACE_REGULAR, MUTED())
+        say(mut v, "disk", "${one(a.disk_gb)} GB free", 11.5, ui.FACE_REGULAR, if a.disk_gb < 2.0 { AMBER() } else { MUTED() })
+    }
+}
+
+fn encoder_label(a: App) -> str {
+    for e in a.encoders { if e.name == a.set.encoder { return e.name.clone() } }
+    a.encoders[0].name.clone()
+}
+
+fn toast(a: App, mut v: ui.View<Msg>) {
+    v.col("toastw", ui.Box { h: .Fill, align: .Center, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: DOCK + FOOT + 18.0 } }) }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(if a.toast.bad { BLOOD_DEEP() } else { HOVER() }), border_w: 1.0, border: .Some(if a.toast.bad { rgb(0x7D1A2Bu32) } else { SEAM() }), radius: 8.0, pad: ui.Insets.xy(16.0, 10.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5 })
+        v.row("toast", ui.Box { w: .Hug, style: st }) { mut v => say(mut v, "t", a.toast.text, 13.0, ui.FACE_MEDIUM, TEXT()) }
+    }
+}

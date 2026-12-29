@@ -35,7 +35,7 @@ struct Opts {
     software: bool = false
 }
 
-fn number(s: str) -> u32 {
+fn number_of(s: str) -> u32 {
     let digits: [u8] = s
     let v: u32 = 0
     for c in digits { if c >= 48u8 && c <= 57u8 && v < 100000u32 { v = v * 10u32 + (c - 48u8).to_u32() } }
@@ -45,7 +45,7 @@ fn number(s: str) -> u32 {
 fn pair(s: str, sep: str) -> (u32, u32) {
     let f = s.split_views(sep.clone())
     if f.len() < 2u64 { return (0u32, 0u32) }
-    (number(f[0u64]), number(f[1u64]))
+    (number_of(f[0u64]), number_of(f[1u64]))
 }
 
 fn parse(args: [str]) -> Opts {
@@ -55,10 +55,10 @@ fn parse(args: [str]) -> Opts {
     while i < args.len() {
         let next = if i + 1u64 < args.len() { args[i + 1u64].clone() } else { "" }
         let used: u64 = 2
-        if args[i] == "--seconds" { o.seconds = number(next) }
-        else if args[i] == "--fps" { o.fps = number(next) }
-        else if args[i] == "--kbps" { o.kbps = number(next) }
-        else if args[i] == "--replay" { o.replay = number(next) }
+        if args[i] == "--seconds" { o.seconds = number_of(next) }
+        else if args[i] == "--fps" { o.fps = number_of(next) }
+        else if args[i] == "--kbps" { o.kbps = number_of(next) }
+        else if args[i] == "--replay" { o.replay = number_of(next) }
         else if args[i] == "--key" { o.key = next }
         else if args[i] == "--pause" { o.pause = .Some(pair(next, ",")) }
         else if args[i] == "--size" {
@@ -75,13 +75,13 @@ fn parse(args: [str]) -> Opts {
     o
 }
 
-fn say(s: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out("$s\n") ?? () }
+fn print(s: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out("$s\n") ?? () }
 
 fn devices() -> u8 needs { std.sys.Stdio, media.Host } {
     let _ = media.Host.open(0u32)
     let kinds: [(str, media.List); 7] = [("gpu", .Gpu), ("monitor", .Monitors), ("window", .Windows), ("webcam", .Webcams), ("microphone", .Mics), ("speaker", .Speakers), ("encoder", .Encoders)]
     for k in kinds {
-        for d in media.list(k.1) { say("${k.0}\t${d.id}\t${d.name}\t${d.w}x${d.h}\t${d.extra}") }
+        for d in media.list(k.1) { print("${k.0}\t${d.id}\t${d.name}\t${d.w}x${d.h}\t${d.extra}") }
     }
     media.Host.close()
     0u8
@@ -90,7 +90,7 @@ fn devices() -> u8 needs { std.sys.Stdio, media.Host } {
 fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, media.Host, std.tasks.Tasks } {
     if args[0] == "devices" { return devices() }
     if (args[0] != "record" && args[0] != "stream") || args.len() < 2u64 {
-        say(HELP)
+        print(HELP)
         return if args[0] == "help" { 0u8 } else { 2u8 }
     }
     let o = parse(args)
@@ -126,16 +126,16 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
                     live = true
                 }
                 .FileDone { path, ms, bytes } => {
-                    say("file\t$path\t${ms} ms\t$bytes bytes")
+                    print("file\t$path\t${ms} ms\t$bytes bytes")
                     done = true
                 }
-                .ReplaySaved { path, ms } => say("replay\t$path\t${ms} ms")
+                .ReplaySaved { path, ms } => print("replay\t$path\t${ms} ms")
                 .StreamEnded { why } => {
-                    say("stream ended\t$why")
+                    print("stream ended\t$why")
                     bad = true
                 }
                 .Problem { text } => {
-                    say("problem\t$text")
+                    print("problem\t$text")
                     bad = started && !o.air
                 }
             }
@@ -156,16 +156,16 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
             stopped = true
             if o.replay > 0u32 { l.send(.SaveReplay { path: "${o.out}.replay.mp4" }) }
             let s = l.status()
-            say("frames ${s.frames} fps ${s.fps}/${s.target_fps} lagged ${s.lagged} dropped ${s.dropped} render ${s.render_us} us encoder ${media.encoder_name()}")
+            print("frames ${s.frames} fps ${s.fps}/${s.target_fps} lagged ${s.lagged} dropped ${s.dropped} render ${s.render_us} us encoder ${media.encoder_name()}")
             if o.air {
                 let u = l.stream()
-                say("stream live ${u.link == .Live} ${u.kbps} kbps dropped ${u.dropped} retries ${u.retries}")
+                print("stream live ${u.link == .Live} ${u.kbps} kbps dropped ${u.dropped} retries ${u.retries}")
                 l.send(.StopStream)
                 done = u.link == .Live
                 bad = !done
             } else { l.send(.StopFile) }
         }
-        if at > end + 20000000000i64 { say("problem\ttimed out"); bad = true }
+        if at > end + 20000000000i64 { print("problem\ttimed out"); bad = true }
     }
     if bad { 1u8 } else { 0u8 }
 }

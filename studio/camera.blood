@@ -155,7 +155,7 @@ pub fn source_to_canvas(layer: Layer, x: f32, y: f32) -> Option<Pt> {
 /// Expanding rings at clicks and a soft disc under the pointer. Allocates nothing after `new`.
 pub struct Ripples {
     /// `0xRRGGBBAA` of the rings; their alpha also fades with age.
-    color: u32 = 0xFFD54AFF
+    color: u32 = 0xFF4B5CFFu32
     highlight: bool = true
     priv presses: [Press; 8]
     priv next: u64 = 0

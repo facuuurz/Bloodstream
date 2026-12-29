@@ -18,7 +18,8 @@ pub fn Port.stream(p: Port) -> Stream { p.stream.with { mut s => s } }
 
 /// Starts the engine, writer and uplink workers, runs `body` on the calling thread, then stops them and waits until every
 /// file is complete.
-pub fn launch<R>(p: studio.Project, software: bool, body: |Port| -> R from { body }) -> R needs { media.Host, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.tasks.Tasks } {
+@inline
+pub fn launch(p: studio.Project, software: bool, body: |Port| -> u8) -> u8 needs { media.Host, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.tasks.Tasks } {
     let cmds = std.sync.Channel.unbounded<Cmd>()
     let events = std.sync.Channel.new<Event>(256u64)
     let jobs = std.sync.Channel.unbounded<Job>()

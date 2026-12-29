@@ -1,0 +1,112 @@
+/// Colours, type and the small controls every panel shares.
+namespace app
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+fn BG() -> ui.Color { rgb(0x0C0D10u32) }
+fn PANEL() -> ui.Color { rgb(0x131519u32) }
+fn RAISED() -> ui.Color { rgb(0x1B1E24u32) }
+fn HOVER() -> ui.Color { rgb(0x252932u32) }
+fn SEAM() -> ui.Color { rgb(0x23262Eu32) }
+fn TEXT() -> ui.Color { rgb(0xECEDF0u32) }
+fn MUTED() -> ui.Color { rgb(0x8E94A0u32) }
+fn FAINT() -> ui.Color { rgb(0x5B606Bu32) }
+fn BLOOD() -> ui.Color { rgb(0xE0243Au32) }
+fn BLOOD_DEEP() -> ui.Color { rgb(0x4A0F1Au32) }
+fn BLOOD_HOT() -> ui.Color { rgb(0xFF4B5Cu32) }
+fn GREEN() -> ui.Color { rgb(0x3ECF8Eu32) }
+fn AMBER() -> ui.Color { rgb(0xF0B429u32) }
+
+fn font(pt: f32, face: u8) -> ui.Font { ui.Font.sized(pt, face) }
+
+/// A line of text; `tone` colours it.
+fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, tone: ui.Color) {
+    v.text(key, text, v.style(ui.Style { font: font(pt, face), color: .Some(tone) }))
+}
+
+fn title(mut v: ui.View<Msg>, key: str, text: str) { say(mut v, key, text, 12.0, ui.FACE_SEMIBOLD, MUTED()) }
+
+/// One line cut to `w` points, with an ellipsis when it does not fit.
+fn clip(mut v: ui.View<Msg>, key: str, text: str, w: f32, pt: f32, face: u8, tone: ui.Color) {
+    let f = font(pt, face)
+    let shown = text.clone()
+    if v.measure_text(text, f) > w {
+        let parts = letters(text)
+        while parts.len() > 1u64 {
+            parts.truncate(parts.len() - 1u64)
+            shown = ""
+            for q in parts { shown.push(q) }
+            shown.push("…")
+            if v.measure_text(shown, f) <= w { break }
+        }
+    }
+    say(mut v, key, shown, pt, face, tone)
+}
+
+fn fixed(w: f32) -> ui.Sizing { .Fixed { pt: w } }
+
+@derive(Copy, Eq) enum Look { Plain, Solid, Primary, On }
+
+fn look_style(look: Look, off: bool, pad: ui.Insets) -> ui.Style {
+    let s = ui.Style { radius: 7.0, pad, font: font(12.5, ui.FACE_MEDIUM), color: .Some(if off { FAINT() } else { TEXT() }) }
+    match look {
+        .Plain => { s.bg = .Some(ui.Color.clear()); s.hover_bg = .Some(HOVER()); s.pressed_bg = .Some(RAISED()) }
+        .Solid => { s.bg = .Some(RAISED()); s.hover_bg = .Some(HOVER()); s.pressed_bg = .Some(SEAM()); s.border_w = 1.0; s.border = .Some(SEAM()) }
+        .Primary => { s.bg = .Some(BLOOD()); s.hover_bg = .Some(BLOOD_HOT()); s.pressed_bg = .Some(rgb(0xB81B2Eu32)); s.color = .Some(rgb(0xFFFFFFu32)) }
+        .On => { s.bg = .Some(BLOOD_DEEP()); s.hover_bg = .Some(rgb(0x5C1421u32)); s.pressed_bg = .Some(BLOOD_DEEP()); s.border_w = 1.0; s.border = .Some(rgb(0x7D1A2Bu32)); s.color = .Some(rgb(0xFFD9DDu32)) }
+    }
+    s
+}
+
+/// Text button.
+fn button(mut v: ui.View<Msg>, key: str, label: str, look: Look, w: ui.Sizing, move msg: Msg) {
+    let st = v.style(ui.Style { text_align: .Some(.Center), ..look_style(look, false, ui.Insets.xy(12.0, 6.0)) })
+    v.button_box(key, label, w, fixed(30.0), st, move msg)
+}
+
+/// Square icon button. `label` is what a screen reader says.
+fn icon_button(mut v: ui.View<Msg>, key: str, glyph: Glyph, label: str, on: bool, off: bool, move msg: Msg) {
+    let st = v.style(look_style(if on { .On } else { .Plain }, off, ui.Insets.all(5.0)))
+    v.row(key, ui.Box { w: fixed(28.0), h: fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        if !off { v.on_click(move msg); v.describe_click_label(label) }
+        icon(mut v, "g", glyph, 16.0, if off { FAINT() } else if on { BLOOD_HOT() } else { TEXT() })
+    }
+}
+
+/// Labelled on/off row.
+fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { h: fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.on_click(move msg)
+        v.describe_switch(on)
+        say(mut v, "l", label, 12.5, ui.FACE_REGULAR, TEXT())
+        v.space()
+        let k = v.spring("k", if on { 1.0 } else { 0.0 }, motion.SETTLE)
+        v.canvas("c", ui.Size { w: 32.0, h: 18.0 }) { mut c, _ =>
+            let track = ui.Color.mix_srgb(HOVER(), BLOOD(), k)
+            c.line(pt(9.0, 9.0), pt(23.0, 9.0), pen(18.0, track))
+            c.line(pt(9.0 + 14.0 * k, 9.0), pt(9.01 + 14.0 * k, 9.0), pen(13.0, rgb(0xFFFFFFu32)))
+        }
+    }
+}
+
+fn clampf(x: f32, lo: f32, hi: f32) -> f32 { if x > lo { if x < hi { x } else { hi } } else { lo } }
+
+/// Horizontal slider `w` points wide. Right-click puts it back to `reset`.
+fn slider(mut v: ui.View<Msg>, key: str, label: str, w: f32, value: f32, lo: f32, hi: f32, move reset: Msg, send: |f32| -> Msg) {
+    let t = clampf((value - lo) / (hi - lo), 0.0, 1.0)
+    v.stack(key, ui.Box { w: fixed(w), h: fixed(20.0) }) { mut v =>
+        v.canvas("c", ui.Size { w, h: 20.0 }) { mut c, _ =>
+            let x = 7.0 + (w - 14.0) * t
+            c.line(pt(3.0, 10.0), pt(w - 3.0, 10.0), pen(4.0, HOVER()))
+            c.line(pt(3.0, 10.0), pt(x, 10.0), pen(4.0, BLOOD()))
+            c.line(pt(x, 10.0), pt(x + 0.01, 10.0), pen(14.0, rgb(0xF4F5F7u32)))
+        }
+        v.describe_range(value, lo, hi, true, true)
+        v.describe_label(label)
+        v.on_right_click(move reset)
+        v.on_drag { ev => if ev.kind is .Start | .Move { .Some(send(lo + (hi - lo) * clampf((ev.x - ev.rect.x - 7.0) / std.f32.max(w - 14.0, 1.0), 0.0, 1.0))) } else { .None } }
+    }
+}
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+fn pen(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND } }
+fn flat(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink } }

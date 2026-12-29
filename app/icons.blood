@@ -1,0 +1,85 @@
+/// The app's own icon set: strokes on a 16-point grid, scaled to any size.
+namespace app
+
+@derive(Copy, Eq)
+pub enum Glyph { Drop, Undo, Redo, Plus, Trash, Copy, Up, Down, Eye, EyeOff, Lock, Unlock, Screen, Window, Camera, Image, Film, Type, Fill, Mic, Speaker, Muted, Gear, Close, Pen, Rec, Pause, Bolt, Air, Folder, Swap, Tune, Ear, Layout, Tall, Wide, Rotate, Check }
+
+struct Ink { k: f32, ink: ui.Color, w: f32 }
+
+fn seg(mut c: ui.canvas.Ctx, i: Ink, x0: f32, y0: f32, x1: f32, y1: f32) { c.line(pt(x0 * i.k, y0 * i.k), pt(x1 * i.k, y1 * i.k), pen(i.w, i.ink)) }
+fn bow(mut c: ui.canvas.Ctx, i: Ink, x: f32, y: f32, r: f32, a0: f32, a1: f32) { c.arc(pt(x * i.k, y * i.k), r * i.k, a0, a1, pen(i.w, i.ink)) }
+fn dot(mut c: ui.canvas.Ctx, i: Ink, x: f32, y: f32, d: f32) { c.line(pt(x * i.k, y * i.k), pt(x * i.k + 0.01, y * i.k), pen(d * i.k, i.ink)) }
+fn frame(mut c: ui.canvas.Ctx, i: Ink, x0: f32, y0: f32, x1: f32, y1: f32) {
+    seg(mut c, i, x0, y0, x1, y0)
+    seg(mut c, i, x1, y0, x1, y1)
+    seg(mut c, i, x1, y1, x0, y1)
+    seg(mut c, i, x0, y1, x0, y0)
+}
+fn curve(mut c: ui.canvas.Ctx, i: Ink, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) {
+    c.quad_bezier(pt(x0 * i.k, y0 * i.k), pt(cx * i.k, cy * i.k), pt(x1 * i.k, y1 * i.k), pen(i.w, i.ink))
+}
+const TAU: f32 = 6.2831855
+
+fn icon(mut v: ui.View<Msg>, key: str, g: Glyph, size: f32, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ => paint_glyph(mut c, g, Ink { k: size / 16.0, ink, w: std.f32.max(size / 16.0 * 1.35, 1.2) }) }
+    v.decorative()
+}
+
+fn paint_glyph(mut c: ui.canvas.Ctx, g: Glyph, i: Ink) {
+    match g {
+        .Drop => {
+            // A filled drop: stacked strokes from the tip to the bowl.
+            curve(mut c, i, 8.0, 1.2, 12.9, 7.2, 12.6, 10.2)
+            curve(mut c, i, 8.0, 1.2, 3.1, 7.2, 3.4, 10.2)
+            dot(mut c, i, 8.0, 10.2, 9.8)
+            dot(mut c, i, 8.0, 7.4, 6.6)
+            dot(mut c, i, 8.0, 5.0, 3.8)
+            dot(mut c, i, 8.0, 3.2, 2.0)
+        }
+        .Undo => { curve(mut c, i, 3.0, 6.0, 13.5, 4.5, 12.5, 12.5); seg(mut c, i, 3.0, 6.0, 6.2, 3.0); seg(mut c, i, 3.0, 6.0, 6.2, 9.0) }
+        .Redo => { curve(mut c, i, 13.0, 6.0, 2.5, 4.5, 3.5, 12.5); seg(mut c, i, 13.0, 6.0, 9.8, 3.0); seg(mut c, i, 13.0, 6.0, 9.8, 9.0) }
+        .Plus => { seg(mut c, i, 8.0, 3.0, 8.0, 13.0); seg(mut c, i, 3.0, 8.0, 13.0, 8.0) }
+        .Trash => { seg(mut c, i, 3.0, 4.5, 13.0, 4.5); seg(mut c, i, 6.3, 2.5, 9.7, 2.5); seg(mut c, i, 4.3, 4.5, 5.0, 13.5); seg(mut c, i, 11.7, 4.5, 11.0, 13.5); seg(mut c, i, 5.0, 13.5, 11.0, 13.5) }
+        .Copy => { frame(mut c, i, 2.8, 2.8, 9.8, 9.8); seg(mut c, i, 12.8, 6.2, 12.8, 13.2); seg(mut c, i, 6.2, 13.2, 12.8, 13.2) }
+        .Up => { seg(mut c, i, 3.5, 10.0, 8.0, 5.5); seg(mut c, i, 8.0, 5.5, 12.5, 10.0) }
+        .Down => { seg(mut c, i, 3.5, 6.0, 8.0, 10.5); seg(mut c, i, 8.0, 10.5, 12.5, 6.0) }
+        .Eye => { curve(mut c, i, 1.8, 8.0, 8.0, 0.8, 14.2, 8.0); curve(mut c, i, 1.8, 8.0, 8.0, 15.2, 14.2, 8.0); dot(mut c, i, 8.0, 8.0, 3.6) }
+        .EyeOff => { curve(mut c, i, 1.8, 7.0, 8.0, 13.2, 14.2, 7.0); seg(mut c, i, 4.2, 9.4, 3.0, 11.4); seg(mut c, i, 8.0, 10.2, 8.0, 12.6); seg(mut c, i, 11.8, 9.4, 13.0, 11.4) }
+        .Lock => { frame(mut c, i, 3.8, 7.4, 12.2, 13.4); bow(mut c, i, 8.0, 6.4, 2.8, 3.1416, TAU); seg(mut c, i, 5.2, 6.4, 5.2, 7.4); seg(mut c, i, 10.8, 6.4, 10.8, 7.4) }
+        .Unlock => { frame(mut c, i, 3.8, 7.4, 12.2, 13.4); bow(mut c, i, 8.0, 5.2, 2.8, 3.1416, 5.6) ; seg(mut c, i, 5.2, 5.2, 5.2, 7.4) }
+        .Screen => { frame(mut c, i, 1.8, 3.0, 14.2, 11.0); seg(mut c, i, 5.5, 13.6, 10.5, 13.6) }
+        .Window => { frame(mut c, i, 2.0, 3.0, 14.0, 13.0); seg(mut c, i, 2.0, 6.2, 14.0, 6.2) }
+        .Camera => { bow(mut c, i, 8.0, 6.8, 4.8, 0.0, TAU); dot(mut c, i, 8.0, 6.8, 3.4); seg(mut c, i, 4.8, 14.0, 11.2, 14.0) }
+        .Image => { frame(mut c, i, 2.0, 3.0, 14.0, 13.0); seg(mut c, i, 2.6, 12.0, 6.4, 8.0); seg(mut c, i, 6.4, 8.0, 10.0, 12.0); dot(mut c, i, 10.6, 6.2, 2.0) }
+        .Film => { frame(mut c, i, 2.0, 3.0, 14.0, 13.0); seg(mut c, i, 6.6, 5.8, 6.6, 10.2); seg(mut c, i, 6.6, 5.8, 10.2, 8.0); seg(mut c, i, 6.6, 10.2, 10.2, 8.0) }
+        .Type => { seg(mut c, i, 3.4, 3.4, 12.6, 3.4); seg(mut c, i, 8.0, 3.4, 8.0, 12.8); seg(mut c, i, 6.2, 12.8, 9.8, 12.8) }
+        .Fill => { dot(mut c, i, 8.0, 8.0, 10.5) }
+        .Mic => { c.line(pt(8.0 * i.k, 4.2 * i.k), pt(8.0 * i.k, 7.4 * i.k), pen(4.6 * i.k, i.ink)); bow(mut c, i, 8.0, 7.2, 4.8, 0.0, 3.1416); seg(mut c, i, 8.0, 12.0, 8.0, 14.2) }
+        .Speaker => { seg(mut c, i, 2.6, 6.2, 5.0, 6.2); seg(mut c, i, 2.6, 9.8, 5.0, 9.8); seg(mut c, i, 2.6, 6.2, 2.6, 9.8); seg(mut c, i, 5.0, 6.2, 8.4, 3.2); seg(mut c, i, 5.0, 9.8, 8.4, 12.8); seg(mut c, i, 8.4, 3.2, 8.4, 12.8); bow(mut c, i, 8.2, 8.0, 3.2, -0.8, 0.8); bow(mut c, i, 8.2, 8.0, 5.8, -0.8, 0.8) }
+        .Muted => { seg(mut c, i, 2.6, 6.2, 5.0, 6.2); seg(mut c, i, 2.6, 9.8, 5.0, 9.8); seg(mut c, i, 2.6, 6.2, 2.6, 9.8); seg(mut c, i, 5.0, 6.2, 8.4, 3.2); seg(mut c, i, 5.0, 9.8, 8.4, 12.8); seg(mut c, i, 8.4, 3.2, 8.4, 12.8); seg(mut c, i, 10.8, 6.2, 14.2, 9.8); seg(mut c, i, 14.2, 6.2, 10.8, 9.8) }
+        .Gear => {
+            bow(mut c, i, 8.0, 8.0, 4.4, 0.0, TAU)
+            dot(mut c, i, 8.0, 8.0, 2.4)
+            for n in 0..8u64 {
+                let a = n.to_f32() * TAU / 8.0
+                let r = studio.cos_sin(a * 57.29578)
+                seg(mut c, i, 8.0 + r.0 * 5.2, 8.0 + r.1 * 5.2, 8.0 + r.0 * 6.4, 8.0 + r.1 * 6.4)
+            }
+        }
+        .Close => { seg(mut c, i, 4.0, 4.0, 12.0, 12.0); seg(mut c, i, 12.0, 4.0, 4.0, 12.0) }
+        .Pen => { seg(mut c, i, 3.0, 13.0, 4.0, 9.8); seg(mut c, i, 4.0, 9.8, 11.0, 2.8); seg(mut c, i, 11.0, 2.8, 13.2, 5.0); seg(mut c, i, 13.2, 5.0, 6.2, 12.0); seg(mut c, i, 6.2, 12.0, 3.0, 13.0) }
+        .Rec => { dot(mut c, i, 8.0, 8.0, 9.0) }
+        .Pause => { c.line(pt(5.4 * i.k, 4.0 * i.k), pt(5.4 * i.k, 12.0 * i.k), pen(2.6 * i.k, i.ink)); c.line(pt(10.6 * i.k, 4.0 * i.k), pt(10.6 * i.k, 12.0 * i.k), pen(2.6 * i.k, i.ink)) }
+        .Bolt => { bow(mut c, i, 8.0, 8.4, 5.4, -1.2, 4.2); seg(mut c, i, 8.0, 5.4, 8.0, 8.6); seg(mut c, i, 8.0, 8.6, 10.4, 9.8); seg(mut c, i, 5.2, 1.8, 5.4, 4.6); seg(mut c, i, 5.4, 4.6, 2.6, 5.0) }
+        .Air => { dot(mut c, i, 8.0, 8.0, 3.0); bow(mut c, i, 8.0, 8.0, 3.8, -0.8, 0.8); bow(mut c, i, 8.0, 8.0, 6.4, -0.8, 0.8); bow(mut c, i, 8.0, 8.0, 3.8, 2.34, 3.94); bow(mut c, i, 8.0, 8.0, 6.4, 2.34, 3.94) }
+        .Folder => { seg(mut c, i, 2.0, 4.0, 6.4, 4.0); seg(mut c, i, 6.4, 4.0, 8.0, 5.8); seg(mut c, i, 8.0, 5.8, 14.0, 5.8); seg(mut c, i, 14.0, 5.8, 14.0, 12.8); seg(mut c, i, 14.0, 12.8, 2.0, 12.8); seg(mut c, i, 2.0, 12.8, 2.0, 4.0) }
+        .Swap => { seg(mut c, i, 2.4, 5.2, 13.0, 5.2); seg(mut c, i, 13.0, 5.2, 10.4, 2.6); seg(mut c, i, 13.6, 10.8, 3.0, 10.8); seg(mut c, i, 3.0, 10.8, 5.6, 13.4) }
+        .Tune => { seg(mut c, i, 2.4, 5.0, 13.6, 5.0); seg(mut c, i, 2.4, 11.0, 13.6, 11.0); dot(mut c, i, 10.0, 5.0, 3.8); dot(mut c, i, 6.0, 11.0, 3.8) }
+        .Ear => { bow(mut c, i, 8.0, 8.6, 5.2, 3.1416, TAU); c.line(pt(3.2 * i.k, 9.6 * i.k), pt(3.2 * i.k, 12.0 * i.k), pen(2.8 * i.k, i.ink)); c.line(pt(12.8 * i.k, 9.6 * i.k), pt(12.8 * i.k, 12.0 * i.k), pen(2.8 * i.k, i.ink)) }
+        .Layout => { frame(mut c, i, 2.0, 3.0, 14.0, 13.0); seg(mut c, i, 9.0, 8.6, 14.0, 8.6); seg(mut c, i, 9.0, 8.6, 9.0, 13.0) }
+        .Tall => frame(mut c, i, 5.0, 2.4, 11.0, 13.6)
+        .Wide => frame(mut c, i, 2.0, 4.6, 14.0, 11.4)
+        .Rotate => { bow(mut c, i, 8.0, 8.4, 5.0, -0.9, 4.0); seg(mut c, i, 11.2, 4.5, 11.4, 1.6); seg(mut c, i, 11.2, 4.5, 8.4, 4.4) }
+        .Check => { seg(mut c, i, 3.4, 8.4, 6.6, 11.6); seg(mut c, i, 6.6, 11.6, 12.8, 4.8) }
+    }
+}

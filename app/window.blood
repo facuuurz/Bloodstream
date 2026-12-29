@@ -1,0 +1,268 @@
+/// The window loop: feeds the view, carries out wishes, moves preview pixels and saves the project.
+namespace app
+
+/// Folders the app uses. `BLOOD_OBS_HOME` keeps everything in one place for tests.
+struct Paths { config: str, videos: str }
+
+fn paths() -> Paths needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("BLOOD_OBS_HOME") is .Some(h) { return Paths { config: h.clone(), videos: h.clone() } }
+    if std.os.target_os() == 3u8 || std.sys.Env.var_non_empty("APPDATA") is .Some(_) {
+        let ad = std.sys.Env.var_non_empty("APPDATA") ?? "."
+        let up = std.sys.Env.var_non_empty("USERPROFILE") ?? "."
+        return Paths { config: "$ad/Blood OBS", videos: "$up/Videos" }
+    }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    Paths { config: "$home/.config/blood-obs", videos: "$home/Videos" }
+}
+
+fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+}
+
+/// Loads the last session. A damaged file is kept aside and replaced by a fresh project.
+fn load(ps: Paths) -> App needs { std.sys.Fs } {
+    let note = ""
+    let p = studio.Project.starter()
+    if read_text("${ps.config}/project.json") is .Some(t) {
+        match studio.from_json(t) {
+            .Ok(q) => { p = q.clone() }
+            .Err(e) => {
+                note = "The saved project could not be read (${e.message()}). It was kept as project.damaged.json"
+                try { std.sys.Fs.rename("${ps.config}/project.json", "${ps.config}/project.damaged.json")? } catch { std.sys.IoError { .. } => {} }
+            }
+        }
+    }
+    let set = studio.Settings.default()
+    if read_text("${ps.config}/settings.json") is .Some(t) {
+        if studio.Settings.from_json(t) is .Ok(s) { set = s.clone() }
+    }
+    if set.out_dir.is_empty() { set.out_dir = ps.videos.clone() }
+    let a = App.new(p, move set)
+    if !note.is_empty() { a.say(note, true) }
+    a
+}
+
+fn save(a: App, ps: Paths) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(ps.config)?
+        std.sys.Fs.write_atomic("${ps.config}/project.json", studio.to_json(a.p))?
+        std.sys.Fs.write_atomic("${ps.config}/settings.json", a.set.to_json())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// A new file name such as `Blood OBS 2026-12-29 14-05-09.mp4` in the recordings folder.
+fn new_file(a: App, prefix: str, ext: str) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let t = std.sys.Clock.wall()
+    let dt = std.time.local(t) catch { std.sys.IoError { .. } => std.time.utc(t) }
+    try { std.sys.Fs.make_dir_all(a.set.out_dir)? } catch { std.sys.IoError { .. } => {} }
+    "${a.set.out_dir}/$prefix ${std.time.format_civil(dt, "%Y-%m-%d %H-%M-%S")}.$ext"
+}
+
+fn key_name(a: App) -> str { match a.set.service { .Twitch => "twitch", .YouTube => "youtube", .Custom => "custom" } }
+
+fn saved_key(a: App) -> str needs { media.Host } {
+    let b: Vec<u8> = Vec.filled<u8>(512u64, 0u8)
+    let n = std.num.min(media.Host.secret_get(key_name(a), mut b), 512u64)
+    std.text.from_utf8_lossy(b.view_of()[0u64..n])
+}
+
+fn file_title(path: str) -> str {
+    let last = path.clone()
+    for part in path.split_views("/") { last = part.to_owned() }
+    let out = last.clone()
+    for part in last.split_views("\\") { out = part.to_owned() }
+    out
+}
+
+/// Opens a native dialog and returns what was picked.
+fn pick(title: str, folder: bool, exts: Vec<str>) -> Option<str> needs { ui.desktop.Host } {
+    let got = try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title.clone()), can_choose_files: !folder, can_choose_directories: folder, allowed_extensions: exts.clone() })
+    match move got {
+        .Ok(v) => match move v { .Some(list) => if list.is_empty() { .None } else { .Some(list[0].clone()) }, .None => .None }
+        .Err(_) => .None
+    }
+}
+
+fn grant(mut a: App, w: Wish, port: engine.Port) needs { media.Host, std.sys.Fs, std.sys.Clock, ui.desktop.Host } {
+    let sc = a.scene_id()
+    match w {
+        .StartRecording => {
+            if a.disk_gb > 0.0 && a.disk_gb < 0.2 { a.say("The recording disk is full", true); return }
+            a.out.push(.Format { f: a.format() })
+            a.out.push(.StartFile { path: new_file(a, "Blood OBS", if a.set.container == .Mkv { "mkv" } else { "mp4" }), container: a.set.container })
+        }
+        .SaveReplay => a.out.push(.SaveReplay { path: new_file(a, "Replay", "mp4") })
+        .StartStream => {
+            let key = if a.key.is_empty() { saved_key(a) } else { a.key.clone() }
+            a.stream.on = true
+            a.stream.link = .Connecting
+            a.out.push(.Format { f: a.format() })
+            a.out.push(.StartStream { url: a.set.stream_url.clone(), key })
+        }
+        .PickImage => if pick("Choose an image", false, ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"]) is .Some(path) {
+            let id = a.p.add_item(sc, .Image { path: path.clone() }, file_title(path))
+            a.added(id)
+        }
+        .PickMedia => if pick("Choose a video", false, ["mp4", "mov", "m4v", "mkv", "avi", "wmv"]) is .Some(path) {
+            let id = a.p.add_item(sc, .Media { path: path.clone(), looped: true }, file_title(path))
+            a.added(id)
+        }
+        .PickFolder => if pick("Choose where recordings are saved", true, []) is .Some(path) {
+            a.set.out_dir = path.clone()
+            a.dirty = true
+        }
+        .OpenFolder => {
+            try { std.sys.Fs.make_dir_all(a.set.out_dir)? } catch { std.sys.IoError { .. } => {} }
+            let _ = try ui.desktop.reveal_file(a.set.out_dir)
+        }
+        .Devices(kind) => { a.devices = media.list(kind) }
+        .SaveKey => {
+            if media.Host.secret_set(key_name(a), a.key) == 0 { a.has_key = true; a.say("Stream key saved", false) } else { a.say(media.last_error(), true) }
+            a.key = ""
+        }
+    }
+    let _ = port
+}
+
+fn hear(mut a: App, ev: engine.Event) {
+    match ev {
+        .Native { item, w, h } => {
+            for i in 0..a.p.scenes.len() {
+                let id = a.p.scenes[i].id
+                if a.p.item(id, item) is .Some(_) { a.p.set_native_size(id, item, w, h) }
+            }
+            a.sync()
+        }
+        .FileDone { path, ms, bytes } => a.say("Saved ${file_title(path)}  (${clock(ms)}, ${one(bytes.to_f32() / 1048576.0)} MB)", false)
+        .ReplaySaved { path, ms } => a.say("Saved the last ${ms / 1000i64} s as ${file_title(path)}", false)
+        .Problem { text } => a.say(text, true)
+        .StreamEnded { why } => {
+            a.out.push(.StopStream)
+            a.say("Streaming stopped: $why", true)
+        }
+    }
+}
+
+/// Preview pixels on their way from the engine to the window.
+struct Feed { seen: [u64; 2] = [0u64; 2], px: Vec<u8> = [] }
+
+/// Uploads the newest preview frame of `slot`. Returns whether there was one.
+fn Feed.pull(mut f: Feed, mut a: App, mut sh: ui.Window, slot: u64) -> bool needs { media.Host, ui.WindowHost } {
+    let need = a.pv_w.to_u64() * a.pv_h.to_u64() * 4u64
+    if need == 0u64 { return false }
+    if f.px.len() != need { f.px = Vec.filled<u8>(need, 0u8) }
+    let w: u32 = 0
+    let h: u32 = 0
+    let got = media.Host.preview_take(slot.to_u32(), f.seen[slot], mut f.px, mut w, mut h)
+    if got == f.seen[slot] || w != a.pv_w || h != a.pv_h { return false }
+    f.seen[slot] = got
+    if sh.has_cap(ui.CAP_EXTERNAL_TEX) {
+        let ext = ui.ExternalSlot { raw: slot.to_u32() + 1u32 }
+        let _ = sh.upload_external(ext, f.px, w.to_u64(), h.to_u64(), ui.PixelOrder.Bgra8)
+        a.live[slot] = ui.ImageId.external(ext)
+    } else {
+        // Hosts without live textures take RGBA images.
+        let i: u64 = 0
+        while i < need {
+            let b = f.px[i]
+            f.px[i] = f.px[i + 2u64]
+            f.px[i + 2u64] = b
+            i += 4
+        }
+        a.live[slot] = if a.live[slot].is_none() { sh.upload_image(f.px, w.to_u64(), h.to_u64()) } else { sh.replace_image(a.live[slot], f.px, w.to_u64(), h.to_u64()) }
+    }
+    true
+}
+
+const START_W: f32 = 1440.0
+const START_H: f32 = 900.0
+
+/// Opens the studio and runs until the window closes.
+fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, media.Host, ui.WindowHost, ui.desktop.Host } {
+    let ps = paths()
+    let a = load(ps)
+    let first = a.p.clone()
+    let code = engine.launch(first, false) { port => window_loop(mut a, ps, port) }
+    let _ = save(a, ps)
+    if code == 2u8 { print("Blood OBS could not open a window. It needs Direct3D 12 on Windows 10 or later.") }
+    code
+}
+
+fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.Fs, std.sys.Clock, media.Host, ui.WindowHost, ui.desktop.Host } {
+    let sh = ui.Window.open(START_W, START_H, "Blood OBS", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    let _ = sh.set_min_size(1100.0, 640.0)
+    let w = ui.Scene.open<Msg>(1024u64, START_W, START_H)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText { advance: 7.0 }
+    let feed = Feed {}
+    a.encoders = media.list(.Encoders)
+    a.has_key = !saved_key(a).is_empty()
+    a.out.push(.Format { f: a.format() })
+    a.out.push(.Replay { seconds: a.set.replay_s })
+    a.effects()
+    a.dirty = false
+    let last_ui: i64 = 0
+    let last_stats: i64 = 0
+    let last_save: i64 = 0
+    let cpu = media.Stats {}
+    let open = true
+    while open {
+        a.now = media.Host.now()
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+            sh.poll_inputs_with(4u64, mut into, mut w, mut a, text, draw, update)
+        }
+        if !open { break }
+        while port.next_event() is .Some(e) { hear(mut a, e) }
+        while !a.wishes.is_empty() {
+            let all = std.mem.take(mut a.wishes)
+            for q in all { grant(mut a, q, port) }
+        }
+        let cmds = std.mem.take(mut a.out)
+        for c in move cmds { port.send(move c) }
+
+        // The engine renders the preview at the size it is shown, in physical pixels.
+        let vp = w.draft.vp()
+        let (pw, ph) = picture(a, vp.w, vp.h)
+        let scale = if sh.window_display() is .Some(d) { clampf(d.scale, 1.0, 2.0) } else { 1.0 }
+        let tw = std.num.min((pw * scale).to_u32() & 0xFFFFFFFEu32, a.p.canvas_w)
+        let th = std.num.min((ph * scale).to_u32() & 0xFFFFFFFEu32, a.p.canvas_h)
+        if tw != a.pv_w || th != a.pv_h {
+            a.pv_w = tw
+            a.pv_h = th
+            port.send(.PreviewSize { w: tw, h: th })
+        }
+
+        let fresh = feed.pull(mut a, mut sh, 0u64)
+        if a.p.studio_mode { fresh = feed.pull(mut a, mut sh, 1u64) || fresh }
+        a.st = port.status()
+        a.io = port.output()
+        let was = a.stream
+        a.stream = port.stream()
+        if was.link == .Connecting && !a.stream.on && a.st.encoding { a.stream.on = true; a.stream.link = .Connecting }
+        if a.now - last_stats > 1000000000i64 {
+            let s = media.Stats {}
+            media.Host.stats_read(a.set.out_dir, mut s)
+            if last_stats > 0 { a.cpu = (s.cpu_ns - cpu.cpu_ns).to_f32() / (a.now - last_stats).to_f32() / std.num.max(s.cpus, 1u32).to_f32() * 100.0 }
+            a.ram_mb = (s.rss / 1048576u64).to_u32()
+            a.disk_gb = (s.disk_free / 1048576u64).to_f32() / 1024.0
+            cpu = s
+            last_stats = a.now
+        }
+        if a.dirty && a.now - last_save > 1000000000i64 {
+            if !save(a, ps) && last_save == 0 { a.say("Settings cannot be saved in ${ps.config}", true) }
+            a.dirty = false
+            last_save = a.now
+        }
+        if fresh || a.now - last_ui > 33000000i64 {
+            w.invalidate()
+            last_ui = a.now
+        }
+        let kind = w.step_host_with(a, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+    }
+    sh.close()
+    0u8
+}

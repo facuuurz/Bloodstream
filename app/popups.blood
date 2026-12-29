@@ -1,0 +1,232 @@
+/// Menus and dialogs, drawn over the window.
+namespace app
+
+/// A dimmed backdrop that closes the popup and a panel `w` wide in the middle.
+fn sheet(mut v: ui.View<Msg>, key: str, heading: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x000000u32).with_alpha(0.58)) }) }) { mut v =>
+        v.on_click(.Close)
+        let st = v.style(ui.Style { overlay: true, bg: .Some(PANEL()), border_w: 1.0, border: .Some(rgb(0x2E323Bu32)), radius: 12.0, pad: ui.Insets.all(18.0), shadow_blur: 60.0, shadow_dy: 24.0, shadow_alpha: 0.6 })
+        v.col("panel", ui.Box { w: fixed(w), gap: 12.0, style: st }) { mut v =>
+            v.on_click(.Nop)
+            v.describe_dialog()
+            v.row("head", ui.Box { align: .Center }) { mut v =>
+                say(mut v, "t", heading, 16.0, ui.FACE_SEMIBOLD, TEXT())
+                v.space()
+                icon_button(mut v, "x", .Close, "Close", false, false, .Close)
+            }
+            body(mut v)
+        }
+    }
+}
+
+/// A row in a menu: icon, name, note.
+fn choice(mut v: ui.View<Msg>, ix: u64, g: Glyph, name: str, note: str, w: f32, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(12.0, 0.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(HOVER()), pressed_bg: .Some(RAISED()) })
+    v.row_ix(ix, ui.Box { h: fixed(44.0), align: .Center, gap: 12.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "g", g, 18.0, BLOOD_HOT())
+        v.col("c", ui.Box { gap: 1.0 }) { mut v =>
+            clip(mut v, "n", name, w - 60.0, 13.5, ui.FACE_MEDIUM, TEXT())
+            if !note.is_empty() { clip(mut v, "s", note, w - 60.0, 11.5, ui.FACE_REGULAR, MUTED()) }
+        }
+    }
+}
+
+fn pick_device(a: App, mut v: ui.View<Msg>, heading: str, g: Glyph, none: str, pick: |u64| -> Msg) {
+    sheet(mut v, "pop", heading, 460.0) { mut v =>
+        if a.devices.is_empty() { say(mut v, "none", none, 13.0, ui.FACE_REGULAR, MUTED()) }
+        v.scroll("list", ui.Box { h: fixed(clampf(a.devices.len().to_f32() * 46.0, 0.0, 380.0)), gap: 2.0 }) { mut v =>
+            for i in 0..a.devices.len() {
+                let d = a.devices[i]
+                let note = if d.w > 0u32 { if a.popup == .Windows { d.extra.clone() } else { "${d.w} x ${d.h}" } } else { "" }
+                choice(mut v, i, g, d.name, note, 424.0, pick(i))
+            }
+        }
+    }
+}
+
+/// A row of mutually exclusive options.
+fn options(mut v: ui.View<Msg>, key: str, label: str, names: [str], on: u64, pick: |u64| -> Msg) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        say(mut v, "l", label, 12.5, ui.FACE_REGULAR, MUTED())
+        v.row("r", ui.Box { gap: 6.0 }) { mut v =>
+            for i in 0..names.len() {
+                let st = v.style(ui.Style { text_align: .Some(.Center), ..look_style(if i == on { .On } else { .Solid }, false, ui.Insets.xy(8.0, 6.0)) })
+                v.button_box(names[i], names[i], .Fill, fixed(30.0), st, pick(i))
+            }
+        }
+    }
+}
+
+fn at_of(all: [u32], x: u32) -> u64 {
+    for i in 0..all.len() { if all[i] == x { return i } }
+    99u64
+}
+
+fn text_input(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+    let st = v.style(ui.Style { bg: .Some(BG()), border_w: 1.0, border: .Some(rgb(0x343944u32)), radius: 7.0, color: .Some(TEXT()), font: font(13.5, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
+    v.field(key, label, value, ui.FieldSpec { style: st }, send)
+    v.on_key(.Enter, ui.Mods {}, .TextOk)
+}
+
+const FPS: [u32; 5] = [24u32, 25u32, 30u32, 50u32, 60u32]
+const HEIGHTS: [u32; 4] = [720u32, 1080u32, 1440u32, 2160u32]
+const RATES: [u32; 5] = [2500u32, 6000u32, 12000u32, 20000u32, 40000u32]
+const REPLAYS: [u32; 4] = [0u32, 15u32, 30u32, 60u32]
+
+fn popups(a: App, mut v: ui.View<Msg>, _w: f32, _h: f32) {
+    match a.popup {
+        .None => {}
+        .AddSource => sheet(mut v, "pop", "Add a source", 400.0) { mut v =>
+            v.col("l", ui.Box { gap: 2.0 }) { mut v =>
+                choice(mut v, 0u64, .Screen, "Display", "A whole monitor", 364.0, .Open(.Displays))
+                choice(mut v, 1u64, .Window, "Window", "One app, even when covered", 364.0, .Open(.Windows))
+                choice(mut v, 2u64, .Camera, "Webcam", "", 364.0, .Open(.Webcams))
+                choice(mut v, 3u64, .Image, "Image", "PNG, JPEG, BMP, GIF, TIFF", 364.0, .AskImage)
+                choice(mut v, 4u64, .Film, "Video file", "Plays in a loop, without sound", 364.0, .AskMedia)
+                choice(mut v, 5u64, .Type, "Text", "", 364.0, .AddText)
+                choice(mut v, 6u64, .Fill, "Solid color", "", 364.0, .AddColor)
+            }
+        }
+        .Displays => pick_device(a, mut v, "Choose a display", .Screen, "No display found") { i => .AddDevice(i) }
+        .Windows => pick_device(a, mut v, "Choose a window", .Window, "No open windows found") { i => .AddDevice(i) }
+        .Webcams => pick_device(a, mut v, "Choose a webcam", .Camera, "No camera is connected") { i => .AddDevice(i) }
+        .Mics => pick_device(a, mut v, "Add a microphone", .Mic, "No microphone is connected") { i => .Device { mic: true, ix: i } }
+        .Speakers => pick_device(a, mut v, "Add desktop audio", .Speaker, "No audio output is connected") { i => .Device { mic: false, ix: i } }
+        .Layouts => sheet(mut v, "pop", "Arrange this scene", 400.0) { mut v =>
+            v.col("l", ui.Box { gap: 2.0 }) { mut v =>
+                choice(mut v, 0u64, .Screen, "Screen only", "", 364.0, .Layout(.Full))
+                choice(mut v, 1u64, .Layout, "Webcam in the corner", "", 364.0, .Layout(.WebcamCorner))
+                choice(mut v, 2u64, .Swap, "Side by side", "", 364.0, .Layout(.SideBySide))
+                choice(mut v, 3u64, .Tall, "Stacked", "For Shorts, Reels and TikTok: webcam above, screen below", 364.0, .Layout(.VerticalStack))
+                choice(mut v, 4u64, .Tall, "Screen with round webcam", "For vertical video", 364.0, .Layout(.VerticalFocus))
+            }
+        }
+        .Transition => sheet(mut v, "pop", "Scene transition", 440.0) { mut v =>
+            let kinds: [studio.TransitionKind; 5] = [.Cut, .Fade, .SlideLeft, .SlideUp, .Zoom]
+            let on: u64 = 0
+            for i in 0..5u64 { if kinds[i] == a.p.transition.kind { on = i } }
+            options(mut v, "k", "Style", ["Cut", "Fade", "Slide", "Slide up", "Zoom"], on) { i => .Transition(kinds[i]) }
+            labelled(mut v, "d", "Duration", "${a.p.transition.ms} ms")
+            slider(mut v, "ms", "Duration", 404.0, a.p.transition.ms.to_f32(), 100.0, 2000.0, .TransitionMs(300u32)) { x => .TransitionMs((x / 10.0).to_u32() * 10u32) }
+        }
+        .Text => sheet(mut v, "pop", "New text", 420.0) { mut v => entry(a, mut v, "Text to show", "Add") }
+        .Rename(_) => sheet(mut v, "pop", "Rename", 420.0) { mut v => entry(a, mut v, "Name", "Rename") }
+        .Filters(id) => if a.p.channel_view(id) is .Some(c) { filters(mut v, c) }
+        .Settings => settings(a, mut v)
+    }
+}
+
+fn entry(a: App, mut v: ui.View<Msg>, label: str, ok: str) {
+    text_input(mut v, "text", label, a.draft) { move s => .Draft(move s) }
+    v.row("ok", ui.Box { gap: 8.0 }) { mut v =>
+        v.space()
+        button(mut v, "no", "Cancel", .Solid, fixed(90.0), .Close)
+        button(mut v, "yes", ok, .Primary, fixed(90.0), .TextOk)
+    }
+}
+
+fn filters(mut v: ui.View<Msg>, c: studio.Channel) {
+    let f = c.filters
+    let id = c.id
+    sheet(mut v, "pop", c.name, 420.0) { mut v =>
+        toggle(mut v, "dn", "Noise suppression", f.denoise, .Filter { id, knob: .Denoise, value: if f.denoise { 0.0 } else { 1.0 } })
+        toggle(mut v, "gt", "Noise gate", f.gate, .Filter { id, knob: .Gate, value: if f.gate { 0.0 } else { 1.0 } })
+        if f.gate {
+            labelled(mut v, "gl", "Opens at", "${f.gate_db.to_i32()} dB")
+            slider(mut v, "gs", "Gate threshold", 384.0, f.gate_db, -70.0, -10.0, .Filter { id, knob: .GateDb, value: -45.0 }) { x => .Filter { id, knob: .GateDb, value: x } }
+        }
+        toggle(mut v, "cp", "Compressor", f.comp, .Filter { id, knob: .Comp, value: if f.comp { 0.0 } else { 1.0 } })
+        if f.comp {
+            labelled(mut v, "cl", "Threshold", "${f.comp_db.to_i32()} dB")
+            slider(mut v, "cs", "Compressor threshold", 384.0, f.comp_db, -50.0, 0.0, .Filter { id, knob: .CompDb, value: -18.0 }) { x => .Filter { id, knob: .CompDb, value: x } }
+        }
+        toggle(mut v, "mo", "Listen to this channel", c.monitor, .Monitor(id))
+        v.row("rm", ui.Box {}) { mut v =>
+            button(mut v, "del", "Remove channel", .Solid, .Hug, .DropChannel(id))
+        }
+    }
+}
+
+fn settings(a: App, mut v: ui.View<Msg>) {
+    let tabs: [(Tab, str); 5] = [(.Output, "Output"), (.Video, "Video"), (.Effects, "Effects"), (.Stream, "Stream"), (.Keys, "Shortcuts")]
+    sheet(mut v, "pop", "Settings", 620.0) { mut v =>
+        v.row("tabs", ui.Box { gap: 4.0 }) { mut v =>
+            for t in tabs { button(mut v, t.1, t.1, if a.tab == t.0 { .On } else { .Plain }, .Hug, .Settings(t.0)) }
+        }
+        v.col("body", ui.Box { h: fixed(330.0), gap: 14.0, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+            if a.busy() && a.tab is .Output | .Video {
+                say(mut v, "busy", "Format changes apply once recording, streaming and the replay buffer stop.", 12.5, ui.FACE_REGULAR, AMBER())
+            }
+            match a.tab {
+                .Output => {
+                    v.row("dir", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.col("c", ui.Box { gap: 3.0 }) { mut v =>
+                            say(mut v, "l", "Recordings are saved in", 12.5, ui.FACE_REGULAR, MUTED())
+                            clip(mut v, "p", a.set.out_dir, 400.0, 13.0, ui.FACE_MEDIUM, TEXT())
+                        }
+                        button(mut v, "open", "Open", .Solid, .Hug, .OpenFolder)
+                        button(mut v, "pick", "Change", .Solid, .Hug, .AskFolder)
+                    }
+                    let kinds: [studio.Container; 3] = [.Mp4, .FragmentedMp4, .Mkv]
+                    let on: u64 = 0
+                    for i in 0..3u64 { if kinds[i] == a.set.container { on = i } }
+                    options(mut v, "ct", "File type", ["MP4", "MP4, crash-safe", "MKV"], on) { i => .SetContainer(kinds[i]) }
+                    options(mut v, "rp", "Replay buffer", ["Off", "15 s", "30 s", "60 s"], at_of(REPLAYS, a.set.replay_s)) { i => .SetReplay(REPLAYS[i]) }
+                    say(mut v, "rn", "The buffer keeps encoding in the background so the last moments can be saved.", 12.0, ui.FACE_REGULAR, FAINT())
+                }
+                .Video => {
+                    options(mut v, "h", "Resolution", ["720p", "1080p", "1440p", "4K"], at_of(HEIGHTS, std.num.min(a.set.out_w, a.set.out_h))) { i => .SetHeight(HEIGHTS[i]) }
+                    options(mut v, "f", "Frames per second", ["24", "25", "30", "50", "60"], at_of(FPS, a.set.fps)) { i => .SetFps(FPS[i]) }
+                    options(mut v, "b", "Bitrate", ["2.5 Mb/s", "6", "12", "20", "40 Mb/s"], at_of(RATES, a.set.video_kbps)) { i => .SetKbps(RATES[i]) }
+                    let names: Vec<str> = []
+                    let on: u64 = 0
+                    for i in 0..std.num.min(a.encoders.len(), 4u64) {
+                        names.push(a.encoders[i].name.clone())
+                        if a.encoders[i].name == a.set.encoder { on = i }
+                    }
+                    if !names.is_empty() { options(mut v, "e", "H.264 encoder", names, on) { i => .SetEncoder(i) } }
+                }
+                .Effects => {
+                    toggle(mut v, "zoom", "Zoom to clicks", a.set.zoom, .Zoom(!a.set.zoom))
+                    say(mut v, "zn", "The picture glides in where you click and back out when you stop.", 12.0, ui.FACE_REGULAR, FAINT())
+                    toggle(mut v, "cur", "Highlight cursor and clicks", a.set.cursor_fx, .Cursor(!a.set.cursor_fx))
+                    toggle(mut v, "keys", "Show keyboard shortcuts", a.set.keys, .Keys(!a.set.keys))
+                    say(mut v, "kn", "Only combinations with Ctrl, Alt or Win appear. Normal typing is never shown.", 12.0, ui.FACE_REGULAR, FAINT())
+                }
+                .Stream => {
+                    let on: u64 = match a.set.service { .Twitch => 0u64, .YouTube => 1u64, .Custom => 2u64 }
+                    let all: [studio.StreamService; 3] = [.Twitch, .YouTube, .Custom]
+                    options(mut v, "sv", "Service", ["Twitch", "YouTube", "Custom"], on) { i => .Service(all[i]) }
+                    say(mut v, "ul", "Server", 12.5, ui.FACE_REGULAR, MUTED())
+                    text_input(mut v, "url", "Server", a.url) { move s => .Server(move s) }
+                    say(mut v, "kl", if a.has_key { "Stream key (saved in Windows Credential Manager)" } else { "Stream key" }, 12.5, ui.FACE_REGULAR, MUTED())
+                    text_input(mut v, "key", "Stream key", masked(a)) { move s => .Key(move s) }
+                    v.row("sv2", ui.Box {}) { mut v => button(mut v, "save", "Save", .Primary, fixed(90.0), .TextOk) }
+                }
+                .Keys => for k in KEYS {
+                    v.row(k.1, ui.Box { align: .Center }) { mut v =>
+                        say(mut v, "w", k.1, 13.0, ui.FACE_REGULAR, TEXT())
+                        v.space()
+                        say(mut v, "k", k.0, 12.5, ui.FACE_MEDIUM, MUTED())
+                    }
+                }
+            }
+        }
+    }
+}
+
+const KEYS: [(str, str); 11] = [
+    ("Ctrl + R", "Start or stop recording"), ("Ctrl + P", "Pause or resume"), ("Ctrl + B", "Save the replay buffer"),
+    ("Ctrl + 1 to 9", "Switch scene"), ("Ctrl + Enter", "Take the preview on air"), ("Ctrl + Z / Ctrl + Y", "Undo and redo"),
+    ("Ctrl + D", "Duplicate the selected source"), ("Delete", "Remove the selected source"), ("Arrow keys", "Nudge the selected source by a pixel"),
+    ("F11", "Full screen"), ("Ctrl + ,", "Settings"),
+]
+
+/// The key field never shows its content.
+fn masked(a: App) -> str {
+    let n = a.key.char_count()
+    let out = ""
+    for _i in 0..n { out.push("•") }
+    out
+}

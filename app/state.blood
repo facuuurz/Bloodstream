@@ -14,7 +14,7 @@ pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, La
 @derive(Copy, Eq) pub enum FilterKnob { Denoise, Gate, GateDb, Comp, CompDb }
 @derive(Copy, Eq) pub enum Place { Fit, Fill, Stretch, Reset }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     Nop
     Open(Popup)
@@ -74,6 +74,11 @@ pub enum Msg {
     Zoom(bool)
     Keys(bool)
     Service(studio.StreamService)
+    DropChannel(u64)
+    Draft(str)
+    Server(str)
+    /// The edited stream key field, bullets included.
+    Key(str)
     FullScreen
     Quit
 }
@@ -200,7 +205,7 @@ pub fn App.selected(a: App) -> Option<view studio.Item> { a.p.item_view(a.scene_
 pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let sc = a.scene_id()
     let sel = a.sel
-    match msg {
+    match move msg {
         .Nop => {}
         .Open(p) => {
             a.popup = p
@@ -336,6 +341,10 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             a.set.stream_url = a.url.clone()
             a.dirty = true
         }
+        .DropChannel(id) => { a.popup = .None; if a.p.remove_channel(id) { a.changed("") } }
+        .Draft(t) => { a.draft = move t }
+        .Server(t) => { a.url = move t }
+        .Key(t) => { a.key = unmask(a.key, t) }
         .FullScreen => cmds.fullscreen()
         .Quit => cmds.quit()
     }
@@ -468,4 +477,34 @@ fn App.pointer(mut a: App, phase: Phase, x: f32, y: f32, px: f32, shift: bool, c
             a.hist.seal()
         }
     }
+}
+
+/// Each character of `s` as its own string.
+fn letters(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let b: [u8] = s
+    for i in 1..(b.len() + 1u64) {
+        if i == b.len() || (b[i] & 0xC0u8) != 0x80u8 {
+            out.push(s[from..i].clone())
+            from = i
+        }
+    }
+    out
+}
+
+/// Applies an edit made on a field of bullets to the hidden text: bullets keep what was there, other characters are new.
+pub fn unmask(old: str, field: str) -> str {
+    if field.is_empty() { return "" }
+    let was = letters(old)
+    let now = letters(field)
+    let lead: u64 = 0
+    while lead < now.len() && now[lead] == "•" { lead += 1 }
+    let tail: u64 = 0
+    while tail < now.len() - lead && now[now.len() - 1u64 - tail] == "•" { tail += 1 }
+    let out = ""
+    for i in 0..std.num.min(lead, was.len()) { out.push(was[i]) }
+    for i in lead..(now.len() - tail) { if now[i] != "•" { out.push(now[i]) } }
+    if tail <= was.len() { for i in (was.len() - tail)..was.len() { out.push(was[i]) } }
+    out
 }
