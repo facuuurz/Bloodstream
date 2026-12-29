@@ -97,11 +97,13 @@ def key(vk): u.keybd_event(vk, 0, 0, 0); time.sleep(.12); u.keybd_event(vk, 0, 2
 scene = lambda i: (90, dock + 1 + 38 + 16 + 34 * i)
 
 to(CW * .55, CH * .3); hold(2); still_png("shot-main")
-start("drag"); glide(*on(420, 860), 14); click(); press(True); snap(); glide(*on(960, 860), 22); hold(4); glide(*on(960, 300), 20); press(False); hold(6); stop()
+start("drag"); glide(*on(960, 545), 12); click(); press(True); snap(); glide(*on(640, 890), 26); hold(4); glide(*on(1180, 900), 22); hold(3); glide(*on(965, 880), 16); press(False); hold(8); stop()
 still_png("shot-drag")
 start("menu"); glide(330, dock + 19, 16); click(); hold(6)
 for k in range(8): glide(CW / 2 - 60, CH / 2 - 141 + 46 * k, 4)
 hold(3); stop(); still_png("shot-menu"); key(0x1B)
+start("vertical"); glide(1769, 23, 12); press(True); snap(.05); press(False); hold(20, .1); stop(); still_png("shot-vertical")
+to(1735, 23); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.1); u.mouse_event(4, 0, 0, 0, 0); time.sleep(3)
 start("scenes")
 for i in (1, 2, 0): glide(*scene(i), 8); press(True); snap(.05); press(False); hold(26, 0); hold(4)
 stop()
@@ -117,9 +119,7 @@ u.PostMessageW(h, 0x10, 0, 0); p.wait(30)
 # --- the program's own recording of the desktop, in real time, with its screen effects ---
 json.dump({**proj, "canvas_w": 1280, "canvas_h": 720, "scenes": [{"id": 1, "name": "All", "hotkey": 0, "items": [{**item(2, "Display", disp, 0, 0, 1280, 720, (1920, 1080))}]}], "channels": []}, open(os.path.join(out, "fx.json"), "w"))
 code = os.path.join(out, "main.blood"); open(code, "w").write(open(os.path.join(art, "..", "..", "..", "app", "main.blood")).read() + "\n" + open(os.path.join(art, "..", "..", "..", "engine", "cutter.blood")).read())
-note = subprocess.Popen(["notepad.exe", code]); time.sleep(4)
-n = u.FindWindowW("Notepad", None)
-if n: u.MoveWindow(WT.HWND(n), 360, 140, 1200, 760, True); u.SetForegroundWindow(WT.HWND(n))
+note = subprocess.Popen([sys.executable, os.path.join(art, "..", "editor.py"), code]); time.sleep(4)
 rec = subprocess.Popen([exe, "record", os.path.join(out, "fx.mp4"), "--project", os.path.join(out, "fx.json"), "--seconds", "12", "--fps", "30", "--kbps", "12000", "--fx"])
 time.sleep(2.5); at = [960, 900]
 def fly(x, y, s):

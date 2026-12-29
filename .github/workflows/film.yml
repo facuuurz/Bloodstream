@@ -21,6 +21,8 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction SilentlyContinue
           choco install ffmpeg -y --no-progress | Select-Object -Last 3
           pip install pillow -q
+          $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"; New-Item $k -Force | Out-Null
+          Set-ItemProperty $k SystemUsesLightTheme 0; Set-ItemProperty $k AppsUseLightTheme 0; Stop-Process -Name explorer -Force; Start-Sleep 6
           exit 0
       - run: blood build app.main -o blood-obs.exe
       - run: python -u tools/demo/film.py ./blood-obs.exe out
