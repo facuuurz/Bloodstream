@@ -19,7 +19,7 @@ public static class U {
 "@
 [U]::SetProcessDPIAware() | Out-Null
 $exe = (Resolve-Path ./blood-obs.exe).Path
-$env:BLOOD_OBS_HOME = "$env:RUNNER_TEMP\studio"; New-Item -ItemType Directory -Force $env:BLOOD_OBS_HOME | Out-Null
+$env:BLOOD_OBS_TRACE = "1"; $env:BLOOD_OBS_HOME = "$env:RUNNER_TEMP\studio"; New-Item -ItemType Directory -Force $env:BLOOD_OBS_HOME | Out-Null
 $shots = Join-Path (Get-Location) "out"
 # Start light: this machine renders in software.
 '{"schema":1,"fps":30,"out_w":1280,"out_h":720,"video_kbps":6000}' | Set-Content "$env:BLOOD_OBS_HOME\settings.json" -NoNewline
@@ -48,11 +48,13 @@ Drag 600 300 520 260; Shot "ui-4-drag"
 [System.Windows.Forms.SendKeys]::SendWait("^z"); Start-Sleep -Milliseconds 500
 Click ($W - 27) 23; Shot "ui-5-settings"
 [System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 500
-Click ($W - 114) ($dock + 14 + 19); Start-Sleep 3; Shot "ui-6-saved"
+Click ($W - 150) ($dock + 14 + 19); Start-Sleep 3; Shot "ui-6-saved"
 $q = Get-Process -Id $p.Id; "memory while open: $([int]($q.WorkingSet64 / 1MB)) MB"
 $p.CloseMainWindow() | Out-Null
 if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the studio did not close" }
 "exit code $($p.ExitCode)"
+$proj = Get-Content "$env:BLOOD_OBS_HOME\project.json" -Raw | ConvertFrom-Json; "scenes $($proj.scenes.Count)"
+if ($proj.scenes.Count -ne 2) { throw "the Add scene click was lost" }
 Get-Content "$shots\studio.log", "$shots\studio.err"
 $f = Get-ChildItem $env:BLOOD_OBS_HOME -Filter "Blood OBS*.mp4"
 if (-not $f) { throw "no recording was saved" }

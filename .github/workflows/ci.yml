@@ -9,6 +9,24 @@ concurrency:
 permissions:
   contents: write
 jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Blood 0.0.26
+        run: |
+          curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
+          echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz" | sha256sum -c
+          mkdir -p "$HOME/blood" && tar xzf blood.tar.gz -C "$HOME/blood" && rm blood.tar.gz && echo "$HOME/blood" >> "$GITHUB_PATH"
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - run: blood check
+      - name: Tests
+        run: for p in studio dsp mux rtmp; do echo "== $p"; blood test $p --engine native; done
+      - name: Judge the muxers with ffmpeg
+        run: blood build muxcheck.main -o muxcheck && python3 tools/muxcheck/verify.py ./muxcheck
   windows:
     name: Windows x64
     runs-on: windows-2025

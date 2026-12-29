@@ -43,6 +43,16 @@ static void put_flag(IUnknown *session, const GUID *iid, boolean on) {
     void *s = NULL;
     if (SUCCEEDED(IUnknown_QueryInterface(session, iid, &s))) { SLOT(s, PUT_FLAG, boolean)(s, on); RELEASE(s); }
 }
+// Windows 11 lets an app drop the yellow border only after asking for the right to do so.
+static void ask_borderless(void) {
+    static bool asked; enum { REQUEST = 6, BORDERLESS = 0 };
+    static const GUID IID_AccessStatics = { 0x743ed370, 0x06ec, 0x5040, { 0xa5, 0x8a, 0x90, 0x1f, 0x0f, 0x75, 0x70, 0x95 } };
+    if (asked) return;
+    asked = true;
+    IUnknown *f = factory(L"Windows.Graphics.Capture.GraphicsCaptureAccess", &IID_AccessStatics), *op = NULL;
+    if (f && SUCCEEDED(SLOT(f, REQUEST, INT32, IUnknown **)(f, BORDERLESS, &op))) Sleep(30); // resolves at once for desktop apps
+    RELEASE(op); RELEASE(f);
+}
 static HRESULT rt_device(IUnknown **out) {
     typedef HRESULT (WINAPI *Make)(IDXGIDevice *, IUnknown **);
     Make make = (Make)(void *)GetProcAddress(GetModuleHandleW(L"d3d11.dll"), "CreateDirect3D11DeviceFromDXGIDevice");
@@ -98,6 +108,7 @@ static bool wgc_start(Src *s, HMONITOR mon, HWND hwnd, bool cursor) {
         if (SUCCEEDED(hr)) hr = SLOT(c->pool, POOL_SESSION, void *, void **)(c->pool, c->item, (void **)&c->session);
         if (SUCCEEDED(hr)) {
             put_flag(c->session, &IID_Session2, cursor);
+            ask_borderless();
             put_flag(c->session, &IID_Session3, FALSE); // no yellow border where Windows 11 allows it
             hr = SLOT(c->session, SESSION_START)(c->session);
         }

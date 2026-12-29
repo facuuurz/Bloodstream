@@ -135,6 +135,10 @@ fn hear(mut a: App, ev: engine.Event) {
     }
 }
 
+/// Where a frame's time goes, printed once a second when `BLOOD_OBS_TRACE` is set.
+@derive(Copy)
+struct Trace { on: bool = false, at: i64 = 0, n: i64 = 0, poll: i64 = 0, pull: i64 = 0, step: i64 = 0, show: i64 = 0, events: i64 = 0 }
+
 /// Preview pixels on their way from the engine to the window.
 struct Feed { seen: [u64; 2] = [0u64; 2], px: Vec<u8> = [] }
 
@@ -174,13 +178,14 @@ fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns
     let ps = paths()
     let a = load(ps)
     let first = a.p.clone()
-    let code = engine.launch(first, false) { port => window_loop(mut a, ps, port) }
+    let trace = std.sys.Env.var_non_empty("BLOOD_OBS_TRACE") is .Some(_)
+    let code = engine.launch(first, false) { port => window_loop(mut a, ps, port, trace) }
     let _ = save(a, ps)
     if code == 2u8 { print("Blood OBS could not open a window. It needs Direct3D 12 on Windows 10 or later.") }
     code
 }
 
-fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.Fs, std.sys.Clock, media.Host, ui.WindowHost } {
+fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, media.Host, ui.WindowHost } {
     let sh = ui.Window.open(START_W, START_H, "Blood OBS", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     let _ = sh.set_min_size(1100.0, 640.0)
@@ -195,10 +200,14 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.F
     a.effects()
     a.dirty = false
     let last_ui: i64 = 0
+    // Without a GPU every pixel costs CPU time that capture needs, so the preview gets smaller and calmer.
+    let lite = false
+    let asked = false
     let last_stats: i64 = 0
     let last_save: i64 = 0
     let cpu = media.Stats {}
     let open = true
+    let tr = Trace { on: trace }
     while open {
         a.now = media.Host.now()
         open = {
@@ -206,6 +215,7 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.F
             sh.poll_inputs_with(4u64, mut into, mut w, mut a, text, draw, update)
         }
         if !open { break }
+        let t1 = media.Host.now()
         while port.next_event() is .Some(e) { hear(mut a, e) }
         while !a.wishes.is_empty() {
             let all = std.mem.take(mut a.wishes)
@@ -218,6 +228,14 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.F
         let vp = w.draft.vp()
         let (pw, ph) = picture(a, vp.w, vp.h)
         let scale = if sh.window_display() is .Some(d) { clampf(d.scale, 1.0, 2.0) } else { 1.0 }
+        if !asked && a.st.frames > 2u64 {
+            asked = true
+            for g in media.list(.Gpu) {
+                lite = g.id == "software"
+                a.gpu = g.name.clone()
+            }
+        }
+        if lite { scale *= 0.6 }
         let tw = std.num.min((pw * scale).to_u32() & 0xFFFFFFFEu32, a.p.canvas_w)
         let th = std.num.min((ph * scale).to_u32() & 0xFFFFFFFEu32, a.p.canvas_h)
         if tw != a.pv_w || th != a.pv_h {
@@ -226,8 +244,12 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.F
             port.send(.PreviewSize { w: tw, h: th })
         }
 
-        let fresh = feed.pull(mut a, mut sh, 0u64)
-        if a.p.studio_mode { fresh = feed.pull(mut a, mut sh, 1u64) || fresh }
+        let t2 = media.Host.now()
+        let fresh = false
+        if !lite || a.now - last_ui > 90000000i64 {
+            fresh = feed.pull(mut a, mut sh, 0u64)
+            if a.p.studio_mode { fresh = feed.pull(mut a, mut sh, 1u64) || fresh }
+        }
         a.st = port.status()
         a.io = port.output()
         let was = a.stream
@@ -247,13 +269,31 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.F
             a.dirty = false
             last_save = a.now
         }
-        if fresh || a.now - last_ui > 33000000i64 {
+        if fresh || a.now - last_ui > (if lite { 200000000i64 } else { 33000000i64 }) {
             w.invalidate()
             last_ui = a.now
         }
+        let t3 = media.Host.now()
         let kind = w.step_host_with(a, mut sh, draw)
-        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        let t4 = media.Host.now()
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()); tr.n += 1 }
+        if tr.on {
+            let t5 = media.Host.now()
+            tr.poll += t1 - a.now
+            tr.pull += t3 - t2
+            tr.step += t4 - t3
+            tr.show += t5 - t4
+            if t5 - tr.at > 1000000000i64 {
+                let k = std.num.max(tr.n, 1i64) * 1000i64
+                print("ui ${tr.n} frames  poll ${tr.poll / k} us  upload ${tr.pull / k} us  build ${tr.step / k} us  present ${tr.show / k} us  engine ${a.st.fps} fps ${a.st.render_us} us")
+                tr = Trace { on: true, at: t5 }
+            }
+        }
     }
+    // Finish the file first: closing a window can wait for the GPU.
+    port.send(.StopFile)
+    port.send(.Quit)
+    sh.set_visible(false)
     sh.close()
     0u8
 }

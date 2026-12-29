@@ -150,7 +150,7 @@ fn transition_name(k: studio.TransitionKind) -> str {
 /// One live picture, with editing on top when `edit`.
 fn stage(a: App, mut v: ui.View<Msg>, key: str, slot: u64, pw: f32, ph: f32, edit: bool) {
     let hot = slot == 0u64 && (a.io.file || a.stream.on)
-    let st = v.style(ui.Style { bg: .Some(rgb(0x000000u32)), border_w: 1.0, border: .Some(if hot { BLOOD() } else { SEAM() }), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45 })
+    let st = v.style(ui.Style { bg: .Some(rgb(0x000000u32)), border_w: 1.0, border: .Some(if hot { BLOOD() } else { SEAM() }) })
     v.stack(key, ui.Box { w: fixed(pw), h: fixed(ph), style: st }) { mut v =>
         if !a.live[slot].is_none() { v.image("live", ui.Size { w: pw, h: ph }, a.live[slot]) }
         if edit {
@@ -193,6 +193,8 @@ fn outline(mut c: ui.canvas.Ctx, xf: studio.Transform, k: f32, ink: ui.Color, w:
 
 /// Selection box, handles, hover outline and snap guides, in points.
 fn marks(a: App, mut c: ui.canvas.Ctx, k: f32) {
+    // Handles may leave the picture a little, never reach the panels.
+    c.set_clip(ui.Rect.new(-18.0, -18.0, a.p.canvas_w.to_f32() * k + 36.0, a.p.canvas_h.to_f32() * k + 36.0))
     if a.hover != a.sel && !a.drag.on {
         if a.p.item_view(a.scene_id(), a.hover) is .Some(it) { outline(mut c, it.xf, k, TEXT().with_alpha(0.45), 1.0) }
     }
