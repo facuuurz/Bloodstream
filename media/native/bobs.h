@@ -39,7 +39,8 @@ uint64_t bobs_preview_take(uint32_t target, uint64_t seen, uint8_t *out, size_t 
 
 // --- engine ---
 int32_t  bobs_open(uint32_t force_software);
-void     bobs_close(void);
+void     bobs_close(void);                                    // open and close may repeat
+int32_t  bobs_gpu_ok(void);                                   // 0 once the graphics driver has reset or was removed
 uint32_t bobs_src_monitor(const uint8_t *id, size_t n, uint32_t cursor); // 0 on failure
 uint32_t bobs_src_window(uint64_t hwnd, uint32_t cursor);
 uint32_t bobs_src_webcam(const uint8_t *id, size_t n);

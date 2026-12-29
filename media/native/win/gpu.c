@@ -123,6 +123,8 @@ void bobs_close(void) {
     RELEASE(G.ctx); RELEASE(G.dev);
 }
 
+int32_t bobs_gpu_ok(void) { return G.dev && ID3D11Device_GetDeviceRemovedReason(G.dev) == S_OK; }
+
 static bool target(UINT w, UINT h, DXGI_FORMAT f, ID3D11Texture2D **t, ID3D11RenderTargetView **rtv, ID3D11ShaderResourceView **srv) {
     D3D11_TEXTURE2D_DESC d = { .Width = w, .Height = h, .MipLevels = 1, .ArraySize = 1, .Format = f, .SampleDesc = { 1, 0 },
                                .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE };
@@ -131,6 +133,7 @@ static bool target(UINT w, UINT h, DXGI_FORMAT f, ID3D11Texture2D **t, ID3D11Ren
 }
 
 int32_t bobs_canvas(uint32_t w, uint32_t h) {
+    if (!G.dev) return -1;
     if (w == g_cw && h == g_ch) return 0;
     if (w < 16 || h < 16 || w > 8192 || h > 8192) return fail(-1, "canvas size %ux%u is out of range", w, h);
     free_canvas();
@@ -172,6 +175,7 @@ void draw_plane(ID3D11RenderTargetView *rtv, UINT w, UINT h, ID3D11ShaderResourc
 }
 
 int32_t bobs_compose(uint32_t t, const bobs_layer *l, size_t n) {
+    if (!G.dev) return -1;
     t &= 1;
     if (!g_canvas[t].rtv) return fail(-1, "no canvas");
     const float black[4] = { 0, 0, 0, 1 };
@@ -219,6 +223,7 @@ static void collect(View *v, bool block) {
 }
 // Scales the canvas to the preview size and reads it back without stalling: pixels arrive one or two frames later.
 void bobs_preview_post(uint32_t t, uint32_t w, uint32_t h) {
+    if (!G.dev) return;
     View *v = &g_view[t & 1];
     if (!g_canvas[t & 1].srv || w < 2 || h < 2) return;
     if (v->w != w || v->h != h) {
@@ -246,6 +251,7 @@ uint64_t bobs_preview_take(uint32_t t, uint64_t seen, uint8_t *out, size_t cap, 
 
 // --- source table ---
 uint32_t src_alloc(void) {
+    if (!G.dev) return 0;
     for (uint32_t i = 1; i <= MAX_SRC; i++) if (!g_src[i].used) { memset(&g_src[i], 0, sizeof g_src[i]); g_src[i].used = true; return i; }
     fail(-1, "too many live sources (limit %d)", MAX_SRC);
     return 0;

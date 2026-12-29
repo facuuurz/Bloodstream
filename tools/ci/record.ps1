@@ -29,6 +29,7 @@ Test-Recording "wgc-720p30.mp4" @("--seconds","5","--size","1280x720","--fps","3
 $env:BLOOD_OBS_CAPTURE = "dxgi"
 Test-Recording "dxgi-720p30.mkv" @("--seconds","5","--size","1280x720","--fps","30","--container","mkv") 1280 720 30 5
 $env:BLOOD_OBS_CAPTURE = ""
+$env:BLOOD_OBS_PROBE = "1" # the trial that hardware encoders go through
 Test-Recording "pause.mp4" @("--seconds","8","--pause","2,5","--fps","30") 1280 720 30 5
 Test-Recording "crashsafe.mp4" @("--seconds","4","--container","fmp4","--replay","15") 1280 720 30 4
 Test-Recording "1080p60.mp4" @("--seconds","4","--size","1920x1080","--fps","60","--kbps","12000") 1920 1080 60 4

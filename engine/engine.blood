@@ -74,6 +74,8 @@ struct Engine {
     key_tex: u32 = 0
     key_text: str = ""
     buttons: u32 = 0
+    /// Replay length to go back to after the graphics device returns.
+    held: u32 = 0
     view: studio.View = studio.View {}
     dirty: bool = true
 }
@@ -85,9 +87,11 @@ fn run_engine(
     cmds: std.sync.Channel<Cmd>, events: std.sync.Channel<Event>, status: std.sync.Mutex<Status>, jobs: std.sync.Channel<Job>,
     busy: std.sync.Atomic<u64>, p: studio.Project, software: bool,
 ) needs { media.Host } {
-    if media.Host.open(if software { 1u32 } else { 0u32 }) != 0 {
-        let _ = events.try_send(.Problem { text: media.last_error() })
-    }
+    let soft: u32 = if software { 1u32 } else { 0u32 }
+    // Set while the graphics device is gone; it is reopened once the writer has let go of the encoder.
+    let lost = media.Host.open(soft) != 0
+    let retry: i64 = media.Host.now() + secs_ns(2u32)
+    if lost { let _ = events.try_send(.Problem { text: media.last_error() }) }
     let e = Engine { p: p.clone(), mixer: Mixer.new(), camera: studio.Camera.new(), ripples: studio.Ripples.new(), keys: studio.KeyOverlay.new() }
     let st = Status {}
     let quit = false
@@ -166,6 +170,27 @@ fn run_engine(
             if st.fps + 1u32 == fps { st.fps = fps }
             sec_t = end
             sec_n = 0
+            if !lost && media.Host.gpu_ok() == 0 {
+                lost = true
+                retry = end
+                let cut = e.out.file || e.out.stream
+                let _ = events.try_send(.Problem { text: if cut { "The graphics driver restarted. What was recorded until now is saved." } else { "The graphics driver restarted" } })
+                if e.out.file { let _ = jobs.send(.StopFile { at: t - e.t0 }) }
+                if e.out.stream { let _ = jobs.send(.StopStream) }
+                e.held = e.out.replay
+                e.out = Outputs {}
+            }
+        }
+        if lost && !e.encoding && busy.load(.Acquire) == 0u64 && end >= retry {
+            e.src.close()
+            media.Host.src_close(e.key_tex)
+            e.key_tex = 0
+            e.key_text = ""
+            media.Host.close()
+            lost = media.Host.open(soft) != 0
+            retry = end + secs_ns(2u32)
+            e.dirty = true
+            if !lost { e.out.replay = e.held; e.held = 0 }
         }
         st.target_fps = fps
         st.frames += 1u64

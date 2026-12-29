@@ -127,6 +127,32 @@ static bool plane(UINT w, UINT h, DXGI_FORMAT f, ID3D11Texture2D **t, ID3D11Rend
     return true;
 }
 
+static HRESULT fetch(IMFTransform *m, Queue *q, const Times *times, bool video);
+static IMFSample *sample(const void *data, DWORD n, int64_t hns, int64_t dur);
+static void fresh(void) { for (Pkt *p; (p = pop(&V.out));) free(p); V.first = true; V.need = 0; V.head_n = 0; V.times.n = 0; }
+// Graphics drivers sometimes accept a format and then deliver nothing. Encodes grey frames until a packet comes out.
+static bool delivers(void) {
+    DWORD n = V.w * V.h * 3 / 2; uint8_t *px = malloc(n); int64_t end = bobs_now() + 2000000000LL;
+    if (!px) return false;
+    memset(px, 128, n);
+    for (int fed = 0; !V.out.head && bobs_now() < end;) {
+        bool moved = false; IMFMediaEvent *ev = NULL;
+        while (V.async && SUCCEEDED(IMFMediaEventGenerator_GetEvent(V.events, MF_EVENT_FLAG_NO_WAIT, &ev))) {
+            MediaEventType t = MEUnknown; IMFMediaEvent_GetType(ev, &t); RELEASE(ev); moved = true;
+            if (t == METransformNeedInput) V.need++; else if (t == METransformHaveOutput) fetch(V.mft, &V.out, &V.times, true);
+        }
+        if ((V.need > 0 || !V.async) && fed < 60) {
+            IMFSample *s = sample(px, n, fed * V.frame_hns, V.frame_hns); HRESULT hr = s ? IMFTransform_ProcessInput(V.mft, 0, s, 0) : E_OUTOFMEMORY;
+            RELEASE(s); fed++; V.need--; moved = true;
+            if (FAILED(hr)) break;
+            if (!V.async) while (SUCCEEDED(fetch(V.mft, &V.out, &V.times, true))) {}
+        }
+        if (!moved) Sleep(1);
+    }
+    free(px);
+    return V.out.head != NULL;
+}
+
 int32_t bobs_venc_open(int32_t encoder, uint32_t w, uint32_t h, uint32_t fn, uint32_t fd, uint32_t kbps, uint32_t gop) {
     locks();
     if (V.mft) return fail(-1, "the video encoder is already running");
@@ -139,6 +165,17 @@ int32_t bobs_venc_open(int32_t encoder, uint32_t w, uint32_t h, uint32_t fn, uin
         hr = configure(e[k].act, fn, fd, kbps, gop);
         if (FAILED(hr)) { drop_mft(); continue; }
         enc_name(e[k].act, V.name, sizeof V.name);
+        static char proven[200]; char now[200], force[4]; // each encoder and size proves itself once per run
+        snprintf(now, sizeof now, "%s %ux%u@%u", V.name, w, h, fn);
+        if ((e[k].hw || GetEnvironmentVariableA("BLOOD_OBS_PROBE", force, sizeof force)) && strcmp(now, proven)) {
+            bool good = delivers();
+            trace("encoder %s: %s", now, good ? "delivers" : "opened but delivered nothing");
+            drop_mft(); fresh(); IMFActivate_ShutdownObject(e[k].act);
+            if (!good) { hr = MF_E_NOT_FOUND; continue; }
+            memcpy(proven, now, sizeof proven);
+            hr = configure(e[k].act, fn, fd, kbps, gop);
+            if (FAILED(hr)) { drop_mft(); continue; }
+        }
     }
     for (UINT32 i = 0; i < n; i++) RELEASE(e[i].act);
     if (!V.mft) return fail_hr("No H.264 encoder accepted this format;", hr);

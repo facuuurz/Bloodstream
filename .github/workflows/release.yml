@@ -23,7 +23,7 @@ jobs:
           exit 0
       - run: blood build app.main -o blood-obs.exe
       - name: Package and check
-        run: pwsh -NoProfile -File tools/ci/package.ps1 ./blood-obs.exe "${{ github.ref_name }}".TrimStart("v")
+        run: pwsh -NoProfile -File tools/ci/package.ps1 ./blood-obs.exe ("${{ github.ref_name }}".TrimStart("v"))
       - name: Publish the pre-release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release create "${{ github.ref_name }}" (Get-Item out/*.zip) out/SHA256SUMS.txt --prerelease --title "Blood OBS ${{ github.ref_name }}" --notes-file CHANGELOG.md
