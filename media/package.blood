@@ -1,3 +1,4 @@
+/// Typed access to the native host in `native/`. Dependents need `allow_ffi: true` and provide `media.Host`.
 Package {
     name: "media"
     version: "0.1.0"
@@ -6,5 +7,17 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["bobs_*"]
         common: Link { include_dirs: ["native"] }
+        // Development host: X11 capture, a software compositor and FFmpeg's encoders behind the same ABI.
+        linux: Link {
+            c_sources: ["native/linux/host.c"]
+            c_flags: ["-std=gnu2x", "-O2", "-I/usr/include/freetype2"]
+            libs: ["X11", "Xext", "Xfixes", "avcodec", "avutil", "freetype", "fontconfig", "m"]
+        }
+        windows: Link {
+            c_sources: ["native/win/core.c", "native/win/gpu.c", "native/win/capture.c", "native/win/still.c", "native/win/audio.c", "native/win/reader.c", "native/win/encode.c"]
+            include_dirs: ["native/win"]
+            c_flags: ["-std=c23", "-DUNICODE", "-D_UNICODE", "-DINITGUID"]
+            libs: ["d3d11", "dxgi", "d3dcompiler", "dwmapi", "ole32", "oleaut32", "user32", "gdi32", "advapi32", "winmm", "runtimeobject", "windowscodecs", "mfplat", "mfreadwrite", "mf", "mfuuid", "propsys", "strmiids"]
+        }
     } }
 }

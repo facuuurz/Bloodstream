@@ -1,0 +1,169 @@
+// Clock, errors, enumeration, process statistics, pointer state and the credential store.
+#include "host.h"
+#include <dwmapi.h>
+#include <psapi.h>
+#include <stdarg.h>
+#include <timeapi.h>
+#include <wincred.h>
+
+static char g_err[512];
+static SRWLOCK g_err_lock = SRWLOCK_INIT;
+
+int32_t fail(int32_t code, const char *fmt, ...) {
+    AcquireSRWLockExclusive(&g_err_lock);
+    va_list ap; va_start(ap, fmt); vsnprintf(g_err, sizeof g_err, fmt, ap); va_end(ap);
+    ReleaseSRWLockExclusive(&g_err_lock);
+    return code < 0 ? code : -1;
+}
+int32_t fail_hr(const char *what, HRESULT hr) { return fail(-1, "%s failed (0x%08lX)", what, (unsigned long)hr); }
+
+size_t copy_out(const char *s, size_t n, uint8_t *out, size_t cap) {
+    if (out && cap) memcpy(out, s, n < cap ? n : cap);
+    return n;
+}
+size_t bobs_error(uint8_t *out, size_t cap) {
+    AcquireSRWLockShared(&g_err_lock);
+    size_t n = copy_out(g_err, strlen(g_err), out, cap);
+    ReleaseSRWLockShared(&g_err_lock);
+    return n;
+}
+
+WCHAR *wide(const uint8_t *s, size_t n) {
+    int k = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)s, (int)n, NULL, 0) : 0;
+    WCHAR *w = calloc((size_t)k + 1, sizeof *w);
+    if (w && k) MultiByteToWideChar(CP_UTF8, 0, (const char *)s, (int)n, w, k);
+    return w;
+}
+size_t put_utf8(const WCHAR *w, char *out, size_t cap) {
+    int k = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
+    if (k <= 0) { if (cap) out[cap - 1] = 0; k = (int)strlen(out) + 1; }
+    for (int i = 0; i < k; i++) if (out[i] == '\t' || out[i] == '\n' || out[i] == '\r') out[i] = ' ';
+    return (size_t)k - 1;
+}
+void text_add(Text *t, const char *fmt, ...) {
+    char b[2048]; va_list ap; va_start(ap, fmt); int n = vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    if (n <= 0) return;
+    if ((size_t)n >= sizeof b) n = sizeof b - 1;
+    if (t->n + (size_t)n + 1 > t->cap) {
+        size_t c = (t->cap ? t->cap * 2 : 4096) + (size_t)n; char *p = realloc(t->p, c);
+        if (!p) return;
+        t->p = p; t->cap = c;
+    }
+    memcpy(t->p + t->n, b, (size_t)n + 1); t->n += (size_t)n;
+}
+void text_addw(Text *t, const WCHAR *w) { char b[1024]; b[0] = 0; put_utf8(w, b, sizeof b); text_add(t, "%s", b); }
+
+static int64_t g_freq;
+int64_t bobs_now(void) {
+    LARGE_INTEGER c;
+    if (!g_freq) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_freq = f.QuadPart; }
+    QueryPerformanceCounter(&c);
+    return (c.QuadPart / g_freq) * 1000000000LL + (c.QuadPart % g_freq) * 1000000000LL / g_freq;
+}
+int64_t hns_now(void) { return bobs_now() / 100; }
+
+void bobs_wait_until(int64_t ns) {
+    static _Thread_local HANDLE timer;
+    static _Thread_local bool precise;
+    if (!timer) {
+        timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+        precise = timer != NULL;
+        if (!timer) { timeBeginPeriod(1); timer = CreateWaitableTimerW(NULL, FALSE, NULL); }
+    }
+    int64_t left = ns - bobs_now(), slack = precise ? 300000 : 1500000;
+    if (left > slack && timer) {
+        LARGE_INTEGER due; due.QuadPart = -((left - slack) / 100);
+        if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, (DWORD)(left / 1000000 + 20));
+    }
+    while (bobs_now() < ns) YieldProcessor();
+}
+
+static BOOL CALLBACK on_monitor(HMONITOR m, HDC dc, LPRECT r, LPARAM lp) {
+    (void)dc; (void)r;
+    MONITORINFOEXW mi; mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(m, (MONITORINFO *)&mi)) return TRUE;
+    Text *t = (Text *)lp;
+    DISPLAY_DEVICEW dd = { sizeof dd };
+    text_addw(t, mi.szDevice); text_add(t, "\t");
+    if (EnumDisplayDevicesW(mi.szDevice, 0, &dd, 0) && dd.DeviceString[0]) text_addw(t, dd.DeviceString); else text_add(t, "Display");
+    RECT b = mi.rcMonitor;
+    text_add(t, "\t%ld\t%ld\t%ld\t%ld\t%d\n", b.left, b.top, b.right - b.left, b.bottom - b.top, (mi.dwFlags & MONITORINFOF_PRIMARY) ? 1 : 0);
+    return TRUE;
+}
+
+static BOOL CALLBACK on_window(HWND w, LPARAM lp) {
+    if (!IsWindowVisible(w) || IsIconic(w)) return TRUE;
+    if (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+    DWORD cloaked = 0; DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+    if (cloaked) return TRUE;
+    WCHAR title[512]; if (!GetWindowTextW(w, title, 512) || !title[0]) return TRUE;
+    RECT r; if (!GetClientRect(w, &r) || r.right < 32 || r.bottom < 32) return TRUE;
+    WCHAR exe[MAX_PATH] = L""; DWORD pid = 0, n = MAX_PATH; GetWindowThreadProcessId(w, &pid);
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (p) { QueryFullProcessImageNameW(p, 0, exe, &n); CloseHandle(p); }
+    const WCHAR *base = wcsrchr(exe, L'\\'); base = base ? base + 1 : exe;
+    RECT o; GetWindowRect(w, &o); Text *t = (Text *)lp;
+    text_add(t, "%llu\t", (unsigned long long)(uintptr_t)w); text_addw(t, title);
+    text_add(t, "\t%ld\t%ld\t%ld\t%ld\t", o.left, o.top, r.right, r.bottom); text_addw(t, base); text_add(t, "\n");
+    return TRUE;
+}
+
+size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
+    Text t = { 0 };
+    switch (what) {
+    case BOBS_LIST_MONITORS: EnumDisplayMonitors(NULL, NULL, on_monitor, (LPARAM)&t); break;
+    case BOBS_LIST_WINDOWS: EnumWindows(on_window, (LPARAM)&t); break;
+    case BOBS_LIST_ENCODERS: list_encoders(&t); break;
+    case BOBS_LIST_GPU: text_add(&t, "%s\t%s\n", G.software ? "software" : "hardware", G.name); break;
+    default: list_media_devices(what, &t); break;
+    }
+    size_t n = copy_out(t.p ? t.p : "", t.n, out, cap);
+    free(t.p);
+    return n;
+}
+
+void bobs_stats_read(const uint8_t *dir, size_t n, bobs_stats *out) {
+    FILETIME c, e, k, u; PROCESS_MEMORY_COUNTERS m = { sizeof m }; ULARGE_INTEGER avail = { 0 };
+    memset(out, 0, sizeof *out);
+    if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u))
+        out->cpu_ns = (int64_t)(((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime)) * 100;
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m)) out->rss = m.WorkingSetSize;
+    WCHAR *w = wide(dir, n);
+    if (w && GetDiskFreeSpaceExW(w[0] ? w : NULL, &avail, NULL, NULL)) out->disk_free = avail.QuadPart;
+    free(w);
+    out->cpus = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+}
+
+void bobs_input_read(bobs_input *out) {
+    POINT p = { 0, 0 }; GetCursorPos(&p);
+    memset(out, 0, sizeof *out);
+    out->x = (float)p.x; out->y = (float)p.y;
+    for (int k = 1; k < 255; k++) if (GetAsyncKeyState(k) & 0x8000) out->keys[k >> 5] |= 1u << (k & 31);
+    out->buttons = (out->keys[0] >> 1) & 3u; // VK_LBUTTON, VK_RBUTTON
+}
+
+static WCHAR *cred_name(const uint8_t *name, size_t n) {
+    char b[256]; int k = snprintf(b, sizeof b, "Blood OBS/%.*s", (int)(n < 200 ? n : 200), (const char *)name);
+    return wide((const uint8_t *)b, (size_t)k);
+}
+int32_t bobs_secret_set(const uint8_t *name, size_t nn, const uint8_t *val, size_t vn) {
+    WCHAR *t = cred_name(name, nn), user[] = L"stream key";
+    BOOL ok;
+    if (!vn) { ok = CredDeleteW(t, CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND; }
+    else {
+        CREDENTIALW c = { .Type = CRED_TYPE_GENERIC, .TargetName = t, .CredentialBlobSize = (DWORD)vn, .CredentialBlob = (BYTE *)(uintptr_t)val,
+                          .Persist = CRED_PERSIST_LOCAL_MACHINE, .UserName = user };
+        ok = CredWriteW(&c, 0);
+    }
+    free(t);
+    return ok ? 0 : fail(-1, "Windows Credential Manager refused the change (%lu)", GetLastError());
+}
+size_t bobs_secret_get(const uint8_t *name, size_t nn, uint8_t *out, size_t cap) {
+    WCHAR *t = cred_name(name, nn); CREDENTIALW *c = NULL; size_t n = 0;
+    if (CredReadW(t, CRED_TYPE_GENERIC, 0, &c)) {
+        n = copy_out((const char *)c->CredentialBlob, c->CredentialBlobSize, out, cap);
+        SecureZeroMemory(c->CredentialBlob, c->CredentialBlobSize); CredFree(c);
+    }
+    free(t);
+    return n;
+}

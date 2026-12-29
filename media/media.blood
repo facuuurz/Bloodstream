@@ -1,1 +1,139 @@
+/// Capture, compositing, encoding and audio endpoints, typed for the engine.
+/// Which thread may call what is documented in `native/bobs.h`.
 namespace media
+
+/// Raw host calls. Prefer the functions below.
+shareable extern service Host {
+    fn now() -> i64 = "bobs_now"
+    fn wait_until(ns: i64) -> () = "bobs_wait_until"
+    fn error(mut out: [u8]) -> u64 = "bobs_error"
+    fn list(what: u32, mut out: [u8]) -> u64 = "bobs_list"
+    fn stats_read(dir: [u8], mut out: Stats) -> () = "bobs_stats_read"
+    fn input_read(mut out: Input) -> () = "bobs_input_read"
+    fn secret_set(name: [u8], value: [u8]) -> i32 = "bobs_secret_set"
+    fn secret_get(name: [u8], mut out: [u8]) -> u64 = "bobs_secret_get"
+    fn preview_take(target: u32, seen: u64, mut out: [u8], mut w: u32, mut h: u32) -> u64 = "bobs_preview_take"
+
+    fn open(force_software: u32) -> i32 = "bobs_open"
+    fn close() -> () = "bobs_close"
+    fn src_monitor(id: [u8], cursor: u32) -> u32 = "bobs_src_monitor"
+    fn src_window(hwnd: u64, cursor: u32) -> u32 = "bobs_src_window"
+    fn src_webcam(id: [u8]) -> u32 = "bobs_src_webcam"
+    fn src_media(path: [u8], looped: u32) -> u32 = "bobs_src_media"
+    fn src_image(path: [u8]) -> u32 = "bobs_src_image"
+    fn src_text(text: [u8], font: [u8], px: u32, rgba: u32) -> u32 = "bobs_src_text"
+    fn src_info(id: u32, mut out: Source) -> () = "bobs_src_info"
+    fn src_close(id: u32) -> () = "bobs_src_close"
+    fn canvas(w: u32, h: u32) -> i32 = "bobs_canvas"
+    fn pump() -> () = "bobs_pump"
+    fn compose(target: u32, layers: [studio.Layer]) -> i32 = "bobs_compose"
+    fn preview_post(target: u32, w: u32, h: u32) -> () = "bobs_preview_post"
+
+    fn ain_open(loopback: u32, id: [u8]) -> u32 = "bobs_ain_open"
+    fn ain_read(h: u32, mut out: [f32]) -> u64 = "bobs_ain_read"
+    fn ain_close(h: u32) -> () = "bobs_ain_close"
+    fn aout_open() -> i32 = "bobs_aout_open"
+    fn aout_write(pcm: [f32]) -> () = "bobs_aout_write"
+    fn aout_close() -> () = "bobs_aout_close"
+
+    fn venc_open(encoder: i32, w: u32, h: u32, fps_num: u32, fps_den: u32, kbps: u32, gop: u32) -> i32 = "bobs_venc_open"
+    fn venc_submit(pts: i64) -> i32 = "bobs_venc_submit"
+    fn venc_eos() -> () = "bobs_venc_eos"
+    fn aenc_open(kbps: u32) -> i32 = "bobs_aenc_open"
+    fn aenc_push(pcm: [f32], pts: i64) -> i32 = "bobs_aenc_push"
+    fn aenc_eos() -> () = "bobs_aenc_eos"
+    fn venc_take(mut out: [u8], mut pkt: PacketInfo, wait_ms: u32) -> i32 = "bobs_venc_take"
+    fn aenc_take(mut out: [u8], mut pkt: PacketInfo) -> i32 = "bobs_aenc_take"
+    fn venc_header(mut out: [u8]) -> u64 = "bobs_venc_header"
+    fn aenc_header(mut out: [u8]) -> u64 = "bobs_aenc_header"
+    fn venc_name(mut out: [u8]) -> u64 = "bobs_venc_name"
+    fn enc_close() -> () = "bobs_enc_close"
+}
+
+/// Pointer position in desktop pixels, mouse buttons (bit 0 left, bit 1 right) and one bit per virtual key.
+@repr(C) @derive(Copy, Eq)
+pub struct Input { x: f32 = 0.0, y: f32 = 0.0, buttons: u32 = 0, keys: [u32; 8] = [0u32; 8] }
+
+/// Process CPU time and memory, free bytes on the recording disk, logical CPU count.
+@repr(C) @derive(Copy, Eq)
+pub struct Stats { cpu_ns: i64 = 0, rss: u64 = 0, disk_free: u64 = 0, cpus: u32 = 1, pad: u32 = 0 }
+
+pub const WAITING: u32 = 0
+pub const LIVE: u32 = 1
+pub const LOST: u32 = 2
+
+@repr(C) @derive(Copy, Eq)
+pub struct Source { w: u32 = 0, h: u32 = 0, state: u32 = 0, frames: u32 = 0 }
+
+@repr(C) @derive(Copy, Eq)
+pub struct PacketInfo { pts: i64 = 0, dts: i64 = 0, size: u32 = 0, key: u32 = 0 }
+
+@derive(Copy, Eq) pub enum List { Monitors, Windows, Webcams, Mics, Speakers, Encoders, Gpu }
+
+priv fn List.code(l: List) -> u32 {
+    match l { .Monitors => 0u32, .Windows => 1u32, .Webcams => 2u32, .Mics => 3u32, .Speakers => 4u32, .Encoders => 5u32, .Gpu => 6u32 }
+}
+
+/// One row of a device list. `extra` is the window's executable, or "1" for the primary monitor.
+@derive(Eq)
+pub struct Device { id: str, name: str, x: i32 = 0, y: i32 = 0, w: u32 = 0, h: u32 = 0, extra: str = "" }
+
+/// Decimal with an optional sign; anything else is 0.
+priv fn int(s: str) -> i32 {
+    let digits: [u8] = s
+    let v: i64 = 0
+    let neg = false
+    for c in digits {
+        if c == 45u8 { neg = true } else if c >= 48u8 && c <= 57u8 && v < 100000000i64 { v = v * 10i64 + (c - 48u8).to_i64() } else { return 0 }
+    }
+    if neg { (0i64 - v).to_i32() } else { v.to_i32() }
+}
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// Why the last host call failed, in words meant for the user.
+pub fn last_error() -> str needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(512u64, 0u8)
+    let n = std.num.min(Host.error(mut buf), 512u64)
+    text_of(buf.view_of()[0u64..n])
+}
+
+/// Reads one device list. Window ids are only valid while the window exists.
+pub fn list(what: List) -> Vec<Device> needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(16384u64, 0u8)
+    let n = Host.list(what.code(), mut buf)
+    if n > buf.len() {
+        buf = Vec.filled<u8>(n + 4096u64, 0u8)
+        n = Host.list(what.code(), mut buf)
+    }
+    parse_devices(buf.view_of()[0u64..std.num.min(n, buf.len())])
+}
+
+/// Splits `id\tname\tx\ty\tw\th\textra` rows; short rows keep their defaults.
+pub fn parse_devices(b: [u8]) -> Vec<Device> {
+    let out: Vec<Device> = []
+    let all = text_of(b)
+    for line in all.split_views("\n") {
+        if line.is_empty() { continue }
+        let row = line.to_owned()
+        let f: Vec<view str> = row.split_views("\t")
+        let d = Device { id: f[0u64].to_owned(), name: "" }
+        if f.len() > 1u64 { d.name = f[1u64].to_owned() }
+        if f.len() > 5u64 {
+            d.x = int(f[2u64])
+            d.y = int(f[3u64])
+            d.w = int(f[4u64]).to_u32()
+            d.h = int(f[5u64]).to_u32()
+        }
+        if f.len() > 6u64 { d.extra = f[6u64].to_owned() }
+        out.push(move d)
+    }
+    out
+}
+
+/// Name of the encoder that actually opened.
+pub fn encoder_name() -> str needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(256u64, 0u8)
+    let n = std.num.min(Host.venc_name(mut buf), 256u64)
+    text_of(buf.view_of()[0u64..n])
+}

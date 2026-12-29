@@ -1,0 +1,12 @@
+namespace media
+
+test "device rows keep names, geometry and the trailing column" {
+    let t = "\\\\.\\DISPLAY1\tGeneric PnP\t-1920\t0\t1920\t1080\t1\nmic-7\tHeadset\n\n"
+    let d = parse_devices(t)
+    assert d.len() == 2
+    assert d[0].x == -1920
+    assert d[0].w == 1920
+    assert d[0].extra == "1"
+    assert d[1].name == "Headset"
+    assert d[1].w == 0
+}
