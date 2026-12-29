@@ -15,7 +15,7 @@ Ordered by what stands between this preview and a program to rely on.
 - HEVC and AV1
 - Sound from video files, per-application audio, more than one track per file
 - Audio offset per channel
-- Any font and color for text, scrolling text, chroma key, color correction
+- Any font and color for text, scrolling text, color correction
 - Choosing which key does what
 - Recording and streaming at different sizes or bitrates
 - Plug-ins

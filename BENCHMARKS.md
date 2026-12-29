@@ -8,9 +8,9 @@ There is no comparison with OBS Studio: both would have to run under the same co
 
 | | |
 |---|---|
-| Executable | 3.0 MB |
+| Executable | 3.1 MB (1.5 MB zipped) |
 | Installation | the executable; no runtime or other files |
-| Process start to window | 0.25 to 0.27 s |
+| Process start to window | 0.23 to 0.27 s |
 | Interface build time | 0.5 to 0.7 ms per frame |
 | Memory, window open and recording 720p | 190 to 265 MB, much of it the software renderer |
 
@@ -28,8 +28,15 @@ Five-second recordings of a moving desktop. "Late" counts moments when a frame w
 
 ## Long run
 
-90 seconds on the Linux development host: 2,699 frames at 30 fps, memory from 47.7 to 48.2 MB. No leak showed in that time.
+Ten minutes on the same Windows machine without a graphics card, recording the desktop at 720p30 to MKV with the 30-second replay buffer, cursor effects and zoom on (`tools/ci/soak.py`):
+
+| | |
+|---|---|
+| Frames recorded | 17,928 of 18,000 |
+| Dropped by the encoder | 0 |
+| Private memory | 139 to 141 MB from start to end |
+| Last picture and last sound | 600.03 s and 599.92 s |
 
 ## Not measured
 
-GPU use, hardware encoders, 1080p60 and 4K on a real PC, idle use on battery, sessions longer than 90 seconds.
+GPU use, hardware encoders, 1080p60 and 4K on a real PC, idle use on battery, sessions longer than ten minutes.

@@ -49,12 +49,23 @@ Drag 600 300 520 260; Shot "ui-4-drag"
 Click ($W - 27) 23; Shot "ui-5-settings"
 [System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 2600
 Click ($W - 150) ($dock + 14 + 19); Start-Sleep 3; Shot "ui-6-saved"
+# A picture through the Windows file dialog, then a text typed on the keyboard.
+$pic = "$env:BLOOD_OBS_HOME\foto.png"; Copy-Item assets/logo.png $pic
+Click 322 ($dock + 19); Click ($W / 2) ($Ht / 2 - 141 + 46 * 4); Start-Sleep 3; Shot "ui-7-dialog"
+[System.Windows.Forms.SendKeys]::SendWait($pic); Start-Sleep 1; [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep 4
+[U]::SetForegroundWindow($h) | Out-Null
+Click 322 ($dock + 19); Click ($W / 2) ($Ht / 2 - 141 + 46 * 6); Click ($W / 2) ($Ht / 2 - 6)
+[System.Windows.Forms.SendKeys]::SendWait("Hola"); Start-Sleep 2; [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep 3
+Shot "ui-8-added"
 $q = Get-Process -Id $p.Id; "memory while open: $([int]($q.WorkingSet64 / 1MB)) MB"
 $p.CloseMainWindow() | Out-Null
 if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the studio did not close" }
 "exit code $($p.ExitCode)"
 $proj = Get-Content "$env:BLOOD_OBS_HOME\project.json" -Raw | ConvertFrom-Json; "scenes $($proj.scenes.Count)"
 if ($proj.scenes.Count -ne 2) { throw "the Add scene click was lost" }
+$kinds = ($proj.scenes | ForEach-Object { $_.items } | ForEach-Object { $_.source.type }) -join " "; "sources $kinds"
+if ($kinds -notmatch "image") { throw "the picture chosen in the file dialog was not added" }
+if ($kinds -notmatch "text") { throw "the typed text was not added" }
 Get-Content "$shots\studio.log", "$shots\studio.err"
 $f = Get-ChildItem $env:BLOOD_OBS_HOME -Filter "Blood OBS*.mp4"
 if (-not $f) { throw "no recording was saved" }
@@ -62,4 +73,9 @@ ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_r
 $err = ffmpeg -v error -i $f[0].FullName -f null - 2>&1 | Out-String; if ($err.Trim()) { throw "decode errors: $err" }
 Copy-Item $f[0].FullName out/studio.mp4
 if (-not (Test-Path "$env:BLOOD_OBS_HOME\project.json")) { throw "the project was not saved" }
+# With "hide this window" on, a screenshot must show what is behind it.
+$set = Get-Content "$env:BLOOD_OBS_HOME\settings.json" -Raw | ConvertFrom-Json; $set.cloak = $true; $set | ConvertTo-Json | Set-Content "$env:BLOOD_OBS_HOME\settings.json" -NoNewline
+$p = Start-Process $exe -PassThru; Start-Sleep 8; Shot "ui-9-hidden"
+$h = [U]::FindWindowW([NullString]::Value, "Blood OBS"); "hidden window exists: $($h -ne [IntPtr]::Zero)"
+$p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the hidden studio did not close" }
 "studio verified"

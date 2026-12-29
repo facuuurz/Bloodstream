@@ -12,6 +12,7 @@ A native recording and streaming studio for Windows, written in [Blood](https://
 
 - **Capture** displays, windows or a region you draw. Add webcams, images, looping videos, text and colors.
 - **Arrange** by dragging: resize, crop, rotate, flip, round the corners, snap to guides, undo everything.
+- **Remove green or blue screens** behind a webcam, picture or video.
 - **Switch scenes** with cut, fade, slide or zoom. Studio mode shows the next scene before it goes on air.
 - **Mix audio** with noise suppression, gate, compressor, limiter and live meters.
 - **Record** H.264 and AAC to MP4, MKV or an MP4 that survives a crash. Pause and resume.
