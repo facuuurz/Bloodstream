@@ -31,7 +31,7 @@ github.com/facuuurz/Blood-OBS
 
 I gave an AI one day to build an OBS alternative in Blood, a language that hasn't reached 1.0.
 
-It wrote the editor, the compositor, the MP4 muxer, the RTMP client and the tests. The video below is the real app.
+It wrote the editor, the compositor, the MP4 muxer, the RTMP client and the tests. The video is the real app.
 
 Early preview, open source, Windows, 3.1 MB.
 
