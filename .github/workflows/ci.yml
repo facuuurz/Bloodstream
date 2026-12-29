@@ -64,6 +64,10 @@ jobs:
       - name: Use the studio window
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/studio.ps1
+      - name: Package
+        run: pwsh -NoProfile -File tools/ci/package.ps1 ./blood-obs.exe 0.1.0
+      - uses: actions/upload-artifact@v4
+        with: { name: Blood-OBS-windows-x64, path: "out/*.zip", retention-days: 30 }
       - if: always()
         uses: ./.github/actions/publish-results
         with: { path: out, name: windows }

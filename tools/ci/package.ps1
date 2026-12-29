@@ -1,0 +1,15 @@
+# Packs an executable into out/Blood-OBS-<version>-windows-x64.zip and records with the unpacked copy.
+param([string]$Exe, [string]$Version)
+$ErrorActionPreference = "Stop"
+$n = "Blood-OBS-$Version-windows-x64"; New-Item -ItemType Directory -Force "pkg/$n", out | Out-Null
+Copy-Item $Exe "pkg/$n/Blood OBS.exe"; Copy-Item README.md, CHANGELOG.md, TESTING.md, THIRD_PARTY_NOTICES.md "pkg/$n"
+Compress-Archive "pkg/$n" "out/$n.zip" -CompressionLevel Optimal -Force
+"$((Get-FileHash "out/$n.zip").Hash.ToLower())  $n.zip" | Set-Content out/SHA256SUMS.txt
+"exe bytes $((Get-Item $Exe).Length)  zip bytes $((Get-Item "out/$n.zip").Length)"
+"needs: " + ((dumpbin /nologo /dependents $Exe | Select-String "^\s+(\S+\.dll)\s*$" | ForEach-Object { $_.Matches[0].Groups[1].Value }) -join " ")
+Expand-Archive "out/$n.zip" check -Force; $run = "check/$n/Blood OBS.exe"
+& $run record check/smoke.mp4 --seconds 4
+if ($LASTEXITCODE) { throw "the packaged program could not record" }
+ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames,duration -of compact check/smoke.mp4
+$e = ffmpeg -v error -i check/smoke.mp4 -f null - 2>&1 | Out-String; if ($e.Trim()) { throw $e }
+"package verified"

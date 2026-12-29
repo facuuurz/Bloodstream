@@ -1,4 +1,5 @@
 name: Release
+# To publish: git tag v0.1.0 && git push origin v0.1.0
 # Builds a tagged version, checks that the packaged program records, and attaches it to a pre-release.
 # The repository is private, so the release is too.
 on:
@@ -20,26 +21,9 @@ jobs:
           dism /online /enable-feature /featurename:ServerMediaFoundation /all /norestart | Select-Object -Last 2
           choco install ffmpeg -y --no-progress | Select-Object -Last 3
           exit 0
-      - name: Build and package
-        run: |
-          $v = "${{ github.ref_name }}".TrimStart("v"); $n = "Blood-OBS-$v-windows-x64"; New-Item -ItemType Directory -Force "pkg/$n", out | Out-Null
-          blood build app.main -o "pkg/$n/Blood OBS.exe"
-          if (-not (Test-Path "pkg/$n/Blood OBS.exe")) { throw "build failed" }
-          Copy-Item README.md, CHANGELOG.md, THIRD_PARTY_NOTICES.md "pkg/$n"
-          Compress-Archive "pkg/$n" "out/$n.zip" -CompressionLevel Optimal
-          "$((Get-FileHash "out/$n.zip").Hash.ToLower())  $n.zip" | Set-Content "out/SHA256SUMS.txt"
-          "exe bytes $((Get-Item "pkg/$n/Blood OBS.exe").Length)  zip bytes $((Get-Item "out/$n.zip").Length)"
-          dumpbin /nologo /dependents "pkg/$n/Blood OBS.exe" | Select-String "\.dll"
-          "NAME=$n" >> $env:GITHUB_ENV
-      - name: Record with the packaged program
-        run: |
-          Expand-Archive "out/$env:NAME.zip" check; $exe = "check/$env:NAME/Blood OBS.exe"
-          & $exe record check/smoke.mp4 --seconds 4
-          if ($LASTEXITCODE) { exit 1 }
-          ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames,duration -of compact check/smoke.mp4
-          $e = ffmpeg -v error -i check/smoke.mp4 -f null - 2>&1 | Out-String; if ($e.Trim()) { throw $e }
+      - run: blood build app.main -o blood-obs.exe
+      - name: Package and check
+        run: pwsh -NoProfile -File tools/ci/package.ps1 ./blood-obs.exe "${{ github.ref_name }}".TrimStart("v")
       - name: Publish the pre-release
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "${{ github.ref_name }}" "out/$env:NAME.zip" out/SHA256SUMS.txt --prerelease --title "Blood OBS ${{ github.ref_name }}" --notes-file CHANGELOG.md
-      - uses: ./.github/actions/publish-results
-        with: { path: out, name: release }
+        run: gh release create "${{ github.ref_name }}" (Get-Item out/*.zip) out/SHA256SUMS.txt --prerelease --title "Blood OBS ${{ github.ref_name }}" --notes-file CHANGELOG.md

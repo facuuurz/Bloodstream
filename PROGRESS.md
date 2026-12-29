@@ -10,7 +10,7 @@ Deadline: 29 Dec 2026, 15:00 ART. Freeze 14:15, release work 14:40. Work stopped
 | RTMP, RTMPS, reconnection | Done; local servers only |
 | Hardware encoders, webcam, several monitors | Written, never seen on hardware |
 | Documentation | Done |
-| Release workflow (`v*` tags) | In progress |
+| Release archive | Built and checked by every CI run. The development session cannot push tags, so the owner publishes with `git tag v0.1.0 && git push origin v0.1.0` |
 | Cover, screenshots, demo clips, X drafts | Next |
 | Launch video in the style of the owner's seven references | Last |
 
