@@ -198,13 +198,14 @@ int32_t bobs_compose(uint32_t t, const bobs_layer *l, size_t n) {
         if ((!solid && !s) || l->w <= 0 || l->h <= 0) continue;
         float hw = l->w / 2, hh = l->h / 2, ex = fabsf(l->cos) * hw + fabsf(l->sin) * hh + 1, ey = fabsf(l->sin) * hw + fabsf(l->cos) * hh + 1, rad = fminf(l->radius, fminf(hw, hh));
         int x0 = (int)clampf(floorf(l->cx - ex), 0, g_cw), x1 = (int)clampf(ceilf(l->cx + ex), 0, g_cw), y0 = (int)clampf(floorf(l->cy - ey), 0, g_ch), y1 = (int)clampf(ceilf(l->cy + ey), 0, g_ch);
-        bool fast = s && s->opaque && l->sin == 0 && l->cos == 1 && l->a >= 1 && rad <= 0 && !(l->flags & BOBS_RING); uint32_t tint[4] = { (uint32_t)(l->b * 256), (uint32_t)(l->g * 256), (uint32_t)(l->r * 256), 256 };
+        int key = !s ? 0 : l->flags & BOBS_KEY_GREEN ? 1 : l->flags & BOBS_KEY_BLUE ? 2 : 0; bool fast = s && !key && s->opaque && l->sin == 0 && l->cos == 1 && l->a >= 1 && rad <= 0 && !(l->flags & BOBS_RING); uint32_t tint[4] = { (uint32_t)(l->b * 256), (uint32_t)(l->g * 256), (uint32_t)(l->r * 256), 256 };
         for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
             float px = x + 0.5f - l->cx, py = y + 0.5f - l->cy, qx = px * l->cos + py * l->sin, qy = -px * l->sin + py * l->cos, cov = 1;
             if (fast) { if (fabsf(qx) > hw || fabsf(qy) > hh) continue; }
             else { float dx = fabsf(qx) - hw + rad, dy = fabsf(qy) - hh + rad, sd = hypotf(fmaxf(dx, 0), fmaxf(dy, 0)) + fminf(fmaxf(dx, dy), 0) - rad; cov = clampf(0.5f - sd, 0, 1); if (l->flags & BOBS_RING) cov *= clampf(sd + fmaxf(l->stroke, 0.5f) + 0.5f, 0, 1); if (cov <= 0) continue; }
             uint8_t c[4] = { 255, 255, 255, 255 };
             if (s) { float u = l->u0 + (l->u1 - l->u0) * (qx / l->w + 0.5f), v = l->v0 + (l->v1 - l->v0) * (qy / l->h + 0.5f); int sx = (int)clampf(u * s->w, 0, s->w - 1), sy = (int)clampf(v * s->h, 0, s->h - 1); memcpy(c, s->px + ((size_t)sy * s->w + (size_t)sx) * 4, 4); if (s->opaque) c[3] = 255; }
+            if (key) { int kc = key == 2 ? 0 : 1, m = c[2] > c[key == 2 ? 1 : 0] ? c[2] : c[key == 2 ? 1 : 0]; float z = 0.42f - 0.40f * l->stroke, q = clampf(((c[kc] - m) / 255.0f - z) / 0.16f, 0, 1); c[3] = (uint8_t)(c[3] * (1 - q * q * (3 - 2 * q))); if (c[kc] > m) c[kc] = (uint8_t)m; }
             uint8_t *d = cv + ((size_t)y * g_cw + (size_t)x) * 4; uint32_t a = (uint32_t)(c[3] * l->a * cov * 256 / 255);
             for (int k = 0; k < 3; k++) d[k] = (uint8_t)(((c[k] * tint[k] >> 8) * a + d[k] * (256 - a)) >> 8);
         }

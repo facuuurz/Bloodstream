@@ -10,7 +10,7 @@ Src g_src[MAX_SRC + 1];
 typedef struct Cb { float box[4], rot[4], uv[4], col[4], prm[4], out[4]; } Cb;
 
 static const char HLSL[] =
-"cbuffer C : register(b0) { float4 box, rot, uv, col, prm, o; };\n" // box cx cy w h; rot cos sin target; prm radius stroke shrink opaque; o solid plane
+"cbuffer C : register(b0) { float4 box, rot, uv, col, prm, o; };\n" // box cx cy w h; rot cos sin target; prm radius stroke shrink opaque; o solid plane key strength
 "Texture2D t : register(t0); SamplerState s : register(s0);\n"
 "struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 q : TEXCOORD1; };\n"
 "V vs(uint i : SV_VertexID) { V v; float2 c = float2(i & 1, i >> 1); float pad = 1 - o.y;\n"
@@ -25,6 +25,8 @@ static const char HLSL[] =
 "  float cov = saturate(0.5 - sd); if (prm.y > 0) cov *= saturate(sd + prm.y + 0.5);\n"
 "  float2 lo = min(uv.xy, uv.zw), hi = max(uv.xy, uv.zw);\n"
 "  float4 c = o.x > 0 ? float4(1, 1, 1, 1) : tap(clamp(v.uv, lo, hi)); if (prm.w > 0) c.a = 1;\n"
+"  if (o.z > 0) { float k = o.z > 1.5 ? c.b : c.g, m = o.z > 1.5 ? max(c.r, c.g) : max(c.r, c.b), e = k - m, z = lerp(0.42, 0.02, o.w);\n"
+"    c.a *= 1 - smoothstep(z, z + 0.16, e); if (o.z > 1.5) c.b = min(c.b, m); else c.g = min(c.g, m); }\n" // what is left loses its colored edge
 "  c *= col; float a = c.a * cov; return float4(c.rgb * a, a); }\n"
 "float4 copy(V v) : SV_Target { return float4(tap(v.uv).rgb, 1); }\n"
 "float3 rgb(V v) { return tap(v.uv).rgb; }\n"
@@ -188,9 +190,10 @@ int32_t bobs_compose(uint32_t t, const bobs_layer *l, size_t n) {
         if (!(l->w > 0) || !(l->h > 0)) continue;
         float du = s ? (l->u1 - l->u0) * (float)s->w / l->w : 0, dv = s ? (l->v1 - l->v0) * (float)s->h / l->h : 0;
         bool shrink = du > 2.05f || du < -2.05f || dv > 2.05f || dv < -2.05f; // bilinear alone covers 2:1
-        bool plain = s && s->opaque && l->radius <= 0 && l->sin == 0 && l->a >= 1 && l->r >= 1 && l->g >= 1 && l->b >= 1 && !shrink; // the usual full-frame capture: no blending, no edge maths
+        float key = !s ? 0 : l->flags & BOBS_KEY_GREEN ? 1.0f : l->flags & BOBS_KEY_BLUE ? 2.0f : 0;
+        bool plain = s && s->opaque && l->radius <= 0 && l->sin == 0 && l->a >= 1 && l->r >= 1 && l->g >= 1 && l->b >= 1 && !shrink && !key; // the usual full-frame capture: no blending, no edge maths
         Cb c = { { l->cx, l->cy, l->w, l->h }, { l->cos, l->sin, (float)g_cw, (float)g_ch }, { l->u0, l->v0, l->u1, l->v1 }, { l->r, l->g, l->b, l->a },
-                 { l->radius, (l->flags & BOBS_RING) ? (l->stroke > 0.5f ? l->stroke : 0.5f) : 0, shrink ? 1.0f : 0.0f, s && s->opaque ? 1.0f : 0.0f }, { solid ? 1.0f : 0.0f, plain ? 1.0f : 0.0f } };
+                 { l->radius, (l->flags & BOBS_RING) ? (l->stroke > 0.5f ? l->stroke : 0.5f) : 0, shrink ? 1.0f : 0.0f, s && s->opaque ? 1.0f : 0.0f }, { solid ? 1.0f : 0.0f, plain ? 1.0f : 0.0f, key, l->stroke } };
         if (plain != was_plain) {
             ID3D11DeviceContext_PSSetShader(G.ctx, plain ? g_plane[0] : g_ps, NULL, 0);
             ID3D11DeviceContext_OMSetBlendState(G.ctx, plain ? g_noblend : g_blend, NULL, 0xffffffffu);

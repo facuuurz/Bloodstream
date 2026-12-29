@@ -5,6 +5,9 @@ namespace studio
 pub const LAYER_SOLID: u32 = 1
 /// Ring outline of `stroke` pixels instead of a filled shape.
 pub const LAYER_RING: u32 = 2
+/// Green or blue parts of the texture become transparent; `stroke` is how eagerly, 0 to 1.
+pub const LAYER_KEY_GREEN: u32 = 4
+pub const LAYER_KEY_BLUE: u32 = 8
 
 /// One textured or solid rounded rectangle, drawn bottom to top.
 /// `cx, cy, w, h` are canvas pixels; `cos, sin` rotate clockwise; `u0..v1` pick the cropped part of the texture

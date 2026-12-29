@@ -28,7 +28,8 @@ pub fn item_layer(it: Item, tex: u32) -> Option<Layer> {
     let (t, b) = (it.crop.t, 1.0 - it.crop.b)
     let (u0, u1) = if xf.flip_h { (r, l) } else { (l, r) }
     let (v0, v1) = if xf.flip_v { (b, t) } else { (t, b) }
-    .Some(Layer { tex, u0, v0, u1, v1, ..base })
+    let flags = match it.key { .Off => 0u32, .Green => LAYER_KEY_GREEN, .Blue => LAYER_KEY_BLUE }
+    .Some(Layer { tex, flags, u0, v0, u1, v1, stroke: if it.key == .Off { 0.0 } else { it.key_amount }, ..base })
 }
 
 /// Appends the scene's draw list, bottom layer first. `tex_of` maps an item id to its texture, 0 for none.
@@ -61,7 +62,7 @@ priv fn placed(l: Layer, dx: f32, dy: f32, k: f32, ax: f32, ay: f32, alpha: f32)
         w: l.w * k
         h: l.h * k
         radius: l.radius * k
-        stroke: l.stroke * k
+        stroke: if l.flags == LAYER_RING { l.stroke * k } else { l.stroke }
         a: l.a * alpha
         ..l
     }

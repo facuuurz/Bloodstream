@@ -14,7 +14,7 @@ typedef struct bobs_layer {
     uint32_t tex, flags;
     float cx, cy, w, h, cos, sin, u0, v0, u1, v1, r, g, b, a, radius, stroke;
 } bobs_layer;
-enum { BOBS_SOLID = 1, BOBS_RING = 2 };
+enum { BOBS_SOLID = 1, BOBS_RING = 2, BOBS_KEY_GREEN = 4, BOBS_KEY_BLUE = 8 }; // keys: stroke is the strength, 0..1
 
 enum { BOBS_LIST_MONITORS = 0, BOBS_LIST_WINDOWS, BOBS_LIST_WEBCAMS, BOBS_LIST_MICS, BOBS_LIST_SPEAKERS, BOBS_LIST_ENCODERS, BOBS_LIST_GPU };
 

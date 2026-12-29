@@ -7,7 +7,8 @@ import json, os, subprocess, sys
 exe, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 os.makedirs(out, exist_ok=True)
 run = lambda *a: subprocess.run(a, check=True, capture_output=True).stdout
-img, vid = os.path.join(out, "magenta é.png"), os.path.join(out, "clip.mp4")
+still = "png" if os.name == "nt" else "ppm" # the Linux development host reads only PPM
+img, vid = os.path.join(out, "magenta é." + still), os.path.join(out, "clip.mp4")
 run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0xFF00FF:s=400x300", "-frames:v", "1", img)
 # Two seconds of yellow then two of cyan: shows that the file plays, not just its first frame.
 run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0xFFFF00:s=640x360:r=30:d=2", "-f", "lavfi", "-i", "color=0x00FFFF:s=640x360:r=30:d=2",
@@ -25,6 +26,11 @@ add("backdrop", {"type": "color", "color": "#202020FF"}, 0, 0, W, H, (0, 0), Non
 add("color", {"type": "color", "color": "#00FF00FF"}, 40, 40, 300, 200, (0, 0), (0, 255, 0))
 add("half opacity", {"type": "color", "color": "#FF0000FF"}, 360, 40, 200, 200, (0, 0), (144, 16, 16), opacity=0.5)
 add("image", {"type": "image", "path": img}, 580, 40, 300, 225, (400, 300), (255, 0, 255))
+# A green picture with a magenta square: green has to vanish, the square has to stay.
+keyed = os.path.join(out, "keyed." + still)
+run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0x20C840:s=400x200", "-vf", "drawbox=x=200:w=200:color=0xE040E0:t=fill", "-frames:v", "1", keyed)
+add("green gone", {"type": "image", "path": keyed}, 40, 500, 200, 200, (400, 200), (32, 32, 32), key="green", crop={"l": 0, "t": 0, "r": .5, "b": 0})
+add("square stays", {"type": "image", "path": keyed}, 260, 500, 200, 200, (400, 200), (224, 64, 224), key="green", crop={"l": .5, "t": 0, "r": 0, "b": 0})
 add("video", {"type": "media", "path": vid, "looped": True}, 900, 40, 320, 180, (640, 360), "changes")
 add("text", {"type": "text", "text": "Blood ñ 你好", "font": "Segoe UI", "size": 96, "color": "#FFFFFFFF"}, 40, 300, 500, 110, (0, 0), "ink")
 if "--window" in sys.argv:

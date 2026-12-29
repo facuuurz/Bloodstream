@@ -39,3 +39,16 @@ test "global shortcuts fire once per press and ignore AltGr" {
     assert h.poll(vks_down([0xA2u32, 0xA5u32, 0x32u32])) is .None
     assert h.poll(vks_down([0xA2u32, 0x50u32])) is .None
 }
+
+test "a chroma key reaches the draw list and survives saving" {
+    let p = Project.starter()
+    let sc = p.edited_scene()
+    let id = p.add_item(sc, .Webcam { device: "" }, "Camera")
+    p.set_native_size(sc, id, 1280u32, 720u32)
+    p.set_key(sc, id, .Green, 7.0)
+    match from_json(to_json(p)) { .Ok(q) => { p = q.clone() }, .Err(_) => { assert false } }
+    let .Some(it) = p.item_view(sc, id) else { assert false; return }
+    assert it.key == .Green && it.key_amount == 1.0
+    let .Some(l) = item_layer(it, 5u32) else { assert false; return }
+    assert l.flags == LAYER_KEY_GREEN && l.stroke == 1.0
+}

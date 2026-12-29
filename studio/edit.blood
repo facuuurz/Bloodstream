@@ -330,6 +330,13 @@ pub fn Project.set_opacity(mut p: Project, scene: u64, item: u64, opacity: f32) 
     if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].opacity = clean(opacity, 0.0, 1.0, 1.0) }
 }
 
+pub fn Project.set_key(mut p: Project, scene: u64, item: u64, key: Key, amount: f32) {
+    if p.item(scene, item) is .Some(at) {
+        p.scenes[at.0].items[at.1].key = key
+        p.scenes[at.0].items[at.1].key_amount = clean(amount, 0.0, 1.0, 0.5)
+    }
+}
+
 pub fn Project.set_radius(mut p: Project, scene: u64, item: u64, radius: f32) {
     if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].radius = clean(radius, 0.0, MAX_COORD, 0.0) }
 }

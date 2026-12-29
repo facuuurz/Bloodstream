@@ -38,6 +38,9 @@ pub struct Crop { l: f32 = 0.0, t: f32 = 0.0, r: f32 = 0.0, b: f32 = 0.0 }
 @derive(Copy, Eq)
 pub struct Turned { xf: Transform = Transform {}, crop: Crop = Crop {}, radius: f32 = 0.0 }
 
+/// Background color to remove from a source.
+@derive(Copy, Eq) pub enum Key { Off, Green, Blue }
+
 @derive(Eq)
 pub struct Item {
     id: u64
@@ -48,6 +51,9 @@ pub struct Item {
     opacity: f32 = 1.0
     /// Corner radius in canvas pixels; half the short side makes a circle.
     radius: f32 = 0.0
+    key: Key = .Off
+    /// How much is removed, 0 to 1.
+    key_amount: f32 = 0.5
     visible: bool = true
     locked: bool = false
     /// Last known size of the source in its own pixels; 0 until the host reports it.
