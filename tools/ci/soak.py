@@ -3,7 +3,7 @@ import os, subprocess, sys, time
 
 exe, out, secs = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3])
 os.makedirs(out, exist_ok=True); rec = os.path.join(out, "soak.mkv")
-p = subprocess.Popen([exe, "record", rec, "--container", "mkv", "--seconds", str(secs), "--replay", "30", "--fx", "--fps", "30"], stdout=subprocess.PIPE, text=True)
+p = subprocess.Popen([exe, "record", rec, "--container", "mkv", "--seconds", str(secs), "--replay", "30", "--fx", "--fps", "30", *sys.argv[4:]], stdout=subprocess.PIPE, text=True)
 def rss():
     if os.name == "nt": return int(subprocess.run(["powershell", "-NoProfile", "-c", f"(Get-Process -Id {p.pid}).PrivateMemorySize64"], capture_output=True, text=True).stdout or 0) / 1048576
     return int(open(f"/proc/{p.pid}/statm").read().split()[1]) * 4096 / 1048576
