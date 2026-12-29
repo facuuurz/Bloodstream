@@ -1,40 +1,60 @@
 # Architecture
 
-Blood OBS is one native process. Everything that decides something is Blood; C only wraps the operating
-system calls Blood cannot make itself (COM-based capture, GPU, codec and audio APIs).
+Blood OBS is one native process. Everything that decides something is Blood; C only wraps the operating system
+calls Blood cannot make itself (COM-based capture, GPU, codec, audio and TLS APIs).
 
 ```
- UI thread (Blood, pkg/ui)                     Engine thread (Blood)                     C host (media/native)
-┌──────────────────────────┐  EngineCmd   ┌──────────────────────────────┐  extern   ┌─────────────────────┐
-│ app/   window, panels,   │ ───────────▶ │ app/engine                   │ ────────▶ │ D3D11 compositor    │
-│ canvas editor, settings  │              │  tick → audio → compose →    │           │ WGC / DXGI capture  │
-│ studio/ project model,   │ ◀─────────── │  encode → mux → file / RTMP  │ ◀──────── │ MF H.264 + AAC      │
-│ undo, snapping, JSON     │    Status    │  replay ring, transitions    │  packets  │ WASAPI, WIC, GDI    │
-└──────────────────────────┘              └──────────────────────────────┘           └─────────────────────┘
+ UI thread (Blood, pkg/ui)         Engine worker (Blood)            C host (media/native)
+┌─────────────────────────┐ Cmd  ┌──────────────────────────┐ FFI ┌───────────────────────┐
+│ app/    window, panels, │ ───▶ │ engine/  every frame:    │ ──▶ │ D3D11 compositor      │
+│ canvas, menus, settings │      │ sources, audio, layers,  │     │ WGC / DXGI capture    │
+│ studio/ project, undo,  │ ◀─── │ compose, submit          │ ◀── │ Media Foundation      │
+│ snapping, JSON          │status└──────────────────────────┘     │ WASAPI, WIC, GDI, TLS │
+└─────────────────────────┘      ┌──────────────────────────┐     └───────────────────────┘
+                                 │ Writer worker: packets → │ ──▶ file, replay buffer
+                                 │ mux/                     │
+                                 └────────────┬─────────────┘
+                                 ┌────────────▼─────────────┐
+                                 │ Uplink worker: rtmp/     │ ──▶ server, reconnects
+                                 └──────────────────────────┘
 ```
 
-| Package | Language | Host access | Job |
+| Package | Language | May touch | Job |
 |---|---|---|---|
-| `studio` | Blood | none | Project model, scene/source edits, undo, snapping, hit tests, transitions, draw lists, JSON persistence, camera zoom |
-| `mux` | Blood | none | MP4, Matroska and FLV writers, H.264/AAC bitstream parsing |
-| `rtmp` | Blood | none | RTMP protocol state machine (bytes in, bytes out) |
-| `dsp` | Blood | none | Gain, gate, compressor, limiter, noise suppression, mixing, meters |
-| `media` | Blood + C | FFI | Typed wrapper over `media/native/bobs.h` |
-| `app` | Blood | files, clock, network, tasks | Engine loop, UI, command line, wiring |
+| `studio` | Blood | nothing | Project model, edits, undo, snapping, hit tests, transitions, draw lists, saved files, camera zoom, shortcuts |
+| `mux` | Blood | nothing | MP4, fragmented MP4, Matroska and FLV writers, H.264 and AAC parsing |
+| `rtmp` | Blood | nothing | RTMP client as a state machine: bytes in, bytes out |
+| `dsp` | Blood | nothing | Gain, gate, compressor, limiter, noise suppression, mixing, meters |
+| `media` | Blood and C | the host | Typed wrapper over `media/native/bobs.h` |
+| `engine` | Blood | files, network, clock | The three workers |
+| `app` | Blood | the above and the window | Interface, saving, command line |
 
-Pure packages declare `caps: []`: the compiler refuses any file, network or clock access in them, so every
-rule in the editor, muxers and audio chain is tested without a GPU or a desktop.
+The pure packages declare no capabilities, so the compiler refuses any file, network or clock access in them.
+Every rule in the editor, containers and audio chain is tested without a GPU or a desktop.
 
-## Units and conventions
+## Rules
 
-- Time is `i64` nanoseconds on the engine clock; media timestamps start at 0 when a recording starts.
-- Audio is interleaved stereo `f32` at 48 kHz. The encoder takes 1024-frame blocks.
-- Video frames are BGRA on the canvas, converted to NV12 (BT.709 limited range) for the encoder.
-- Geometry is `f32` canvas pixels, y down, angles in degrees clockwise. A layer stores its centre and size.
-- Encoded H.264 leaves the host as Annex B; `mux` converts it to length-prefixed AVCC.
+- Time is `i64` nanoseconds on one clock. Media timestamps start at 0 when a recording starts; pauses are cut out of both streams at the same instant (`engine/cutter.blood`).
+- Audio is interleaved stereo `f32` at 48 kHz in blocks of 1,024 frames.
+- Video is BGRA on the canvas and NV12 (BT.709, limited range) for the encoder.
+- Geometry is `f32` canvas pixels, y down, clockwise degrees. An item stores its centre and size.
+- Encoded H.264 leaves the host as Annex B; `mux` converts it.
+- `app/state.blood` is pure. Edits leave commands for the engine in `out` and requests to the outside in `wishes`; the window loop carries both out.
 
 ## Threads
 
-Only the engine thread touches the GPU compositor, capture sessions and audio endpoints. The UI thread owns
-the project, sends copies of what changed, and reads a status snapshot plus the preview pixels. Encoding has
-its own worker so a slow encoder drops frames (and counts them) instead of stalling the preview.
+The engine worker alone touches the compositor, captures and audio inputs. The interface owns the project, sends
+copies of what changed and reads a status snapshot and preview pixels. A slow disk delays only the writer, a slow
+network only the uplink. When the encoder falls behind, the engine drops the frame and counts it.
+
+## Failure
+
+- A recording interrupted by a crash or power cut stays playable in MKV and crash-safe MP4. Classic MP4 needs its index written at the end.
+- A lost source (unplugged camera, closed window, locked desktop) is retried every two seconds.
+- A lost connection is retried up to 20 times while recording continues.
+- A damaged project file is kept aside and replaced by a new project.
+
+## Secrets
+
+Stream keys go to Windows Credential Manager. They are never written to the project, settings or logs. RTMPS uses the
+operating system's TLS and checks the certificate and host name.

@@ -1,0 +1,18 @@
+# Changelog
+
+## 0.1.0 (2026-12-29), first preview
+
+First working version, written in one day. Treat it as a preview: see "Known limits" in the README.
+
+- Capture of displays, windows and screen regions, with or without the mouse pointer
+- Sources: display, window, region, webcam, image, video file, text, solid color
+- Move, resize, crop, rotate, flip, round corners, opacity, align, snap guides, lock, hide, reorder, duplicate
+- Scenes with cut, fade, slide and zoom transitions; studio mode with preview and on-air pictures
+- Scene collections, undo and redo, automatic saving, recovery from damaged files
+- Audio mixer: levels, faders, mute, noise suppression, noise gate, compressor, limiter, monitoring
+- Recording to MP4, crash-safe MP4 and MKV with pause and resume; H.264 and AAC through Media Foundation
+- Streaming over RTMP and RTMPS with reconnection; keys stay in Windows Credential Manager
+- Replay buffer of 15, 30 or 60 seconds
+- Screen effects: zoom to clicks, cursor highlight, click ripples, shortcut labels
+- Vertical 9:16 canvas and layouts
+- Global shortcuts (Ctrl + Alt) and a command line for scripted recordings

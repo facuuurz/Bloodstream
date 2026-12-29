@@ -12,5 +12,5 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "motion", source: .Blood }
     ]
-    windows: Windows { icon: "blood-obs.ico", product: "Blood OBS", description: "Blood OBS studio", company: "Blood OBS", copyright: "MIT licensed" }
+    windows: Windows { icon: "blood-obs.ico", product: "Blood OBS", description: "Blood OBS studio", company: "Blood OBS", copyright: "2026 facuuurz" }
 }
