@@ -29,7 +29,7 @@ Watch the [30-second launch video](launch/blood-obs-launch.mp4) or a [step-by-st
 
 ## Get it
 
-Download the zip from [Releases](../../releases), unpack it and run `Blood OBS.exe`. It needs Windows 10 (1903) or later on x64. The program is not signed, so SmartScreen will ask before the first run.
+Download [Blood-OBS-0.1.0-windows-x64.zip](release/Blood-OBS-0.1.0-windows-x64.zip), unpack it and run `Blood OBS.exe`. It needs Windows 10 (1903) or later on x64. The program is not signed, so SmartScreen will ask before the first run.
 
 To build it yourself, see [BUILD.md](BUILD.md).
 
@@ -55,7 +55,7 @@ To build it yourself, see [BUILD.md](BUILD.md).
 
 ## How it is built
 
-About 8,800 lines of Blood hold the editor, engine, audio chain, containers, RTMP client and interface. About 1,700 lines of C call the Windows APIs Blood cannot reach yet: capture, Direct3D 11, Media Foundation, WASAPI. [ARCHITECTURE.md](ARCHITECTURE.md) explains the split.
+About 9,300 lines of Blood hold the editor, engine, audio chain, containers, RTMP client and interface. About 1,800 lines of C call the Windows APIs Blood cannot reach yet: capture, Direct3D 11, Media Foundation, WASAPI. [ARCHITECTURE.md](ARCHITECTURE.md) explains the split.
 
 ## Known limits
 

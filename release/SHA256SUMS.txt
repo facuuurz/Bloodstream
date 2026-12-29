@@ -1,0 +1,2 @@
+ee89574a2ccba89f628f620bc6b1b060b00cade638ac75d60bccec26fc199d3e  Blood-OBS-0.1.0-windows-x64.zip
+ab50aba271a9f5f28b299465521cc541799db53a3d6c58ff5fbc75137dce4cb5  Blood OBS.exe

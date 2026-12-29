@@ -15,4 +15,11 @@ Deadline: 29 Dec 2026, 15:00 ART. Freeze 14:15, release work 14:40. Work stopped
 | Cover, screenshots, X drafts | Done (`assets/`, `launch/`) |
 | Launch video in the style of the owner's seven references | Done (`launch/`) |
 
+Next, once GitHub Actions has minutes again:
+
+1. Run the CI workflow by hand on `main`. It has not run on Windows since `95c820c`.
+2. If it is green, build the archive from that commit, replace `release/` and move "Unreleased" in the changelog to a version.
+3. Publish it: `git tag v0.1.1 && git push origin v0.1.1` starts the release workflow.
+4. Delete the leftover branches `ci/*` and `ci-results/film`, `ci-results/probe`.
+
 To resume: read this file and `git log`, run `blood check`, take the first item that is not done.
