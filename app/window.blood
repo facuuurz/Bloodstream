@@ -368,7 +368,8 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
             cpu = s
             last_stats = a.now
             // An MP4 needs room for its index at the end, so stop while there is some left.
-            if a.io.file && s.disk_free < DISK_FLOOR {
+            // Zero means the folder could not be asked, for example after choosing another one while recording.
+            if a.io.file && s.disk_free > 0u64 && s.disk_free < DISK_FLOOR {
                 a.out.push(.StopFile)
                 a.say("The disk is almost full. The recording was stopped and saved.", true)
             }

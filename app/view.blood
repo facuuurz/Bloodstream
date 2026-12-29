@@ -514,7 +514,11 @@ fn status_bar(a: App, mut v: ui.View<Msg>) {
         say(mut v, "cpu", "CPU ${one(a.cpu)}%", 11.5, ui.FACE_REGULAR, MUTED())
         say(mut v, "ram", "${a.ram_mb} MB", 11.5, ui.FACE_REGULAR, MUTED())
         say(mut v, "enc", if a.encoders.is_empty() { "No encoder" } else { encoder_label(a) }, 11.5, ui.FACE_REGULAR, MUTED())
-        say(mut v, "disk", "${one(a.disk_gb)} GB free", 11.5, ui.FACE_REGULAR, if a.disk_gb < 2.0 { AMBER() } else { MUTED() })
+        if a.disk_gb > 0.0 {
+            say(mut v, "disk", "${one(a.disk_gb)} GB free", 11.5, ui.FACE_REGULAR, if a.disk_gb < 2.0 { AMBER() } else { MUTED() })
+        } else {
+            say(mut v, "disk", "Recordings folder not found", 11.5, ui.FACE_REGULAR, AMBER())
+        }
     }
 }
 
