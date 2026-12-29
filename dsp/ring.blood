@@ -1,0 +1,64 @@
+namespace dsp
+
+/// A stereo FIFO of fixed capacity that forgets its oldest frames when full.
+pub struct Ring {
+    priv buf: Vec<f32>
+    /// Capacity in frames.
+    priv size: u64
+    /// Oldest frame.
+    priv first: u64
+    priv count: u64
+    priv dropped: u64
+}
+
+/// Room for `frames` stereo frames, at least one.
+pub fn Ring.new(frames: u64) -> Ring {
+    let size = std.num.max(frames, 1)
+    Ring { buf: Vec.filled(2 * size, 0.0), size, first: 0, count: 0, dropped: 0 }
+}
+
+/// Frames waiting.
+pub fn Ring.len_frames(r: Ring) -> u64 { r.count }
+
+/// Frames lost to overflow so far.
+pub fn Ring.dropped_frames(r: Ring) -> u64 { r.dropped }
+
+/// Appends interleaved stereo, dropping the oldest frames if there is no room.
+pub fn Ring.push(mut r: Ring, pcm: [f32]) {
+    let frames = pcm.len() / 2
+    let kept = std.num.min(frames, r.size)
+    let excess = r.count + frames - std.num.min(r.count + frames, r.size)
+    r.dropped += excess
+    ring_skip(mut r, std.num.min(excess, r.count))
+    let from = 2 * (frames - kept)
+    let at = (r.first + r.count) % r.size
+    let head = std.num.min(kept, r.size - at)
+    let _ = std.slice.copy_from(mut r.buf[2 * at..2 * (at + head)], pcm[from..from + 2 * head])
+    let _ = std.slice.copy_from(mut r.buf[0..2 * (kept - head)], pcm[from + 2 * head..2 * frames])
+    r.count += kept
+}
+
+/// Moves the oldest frames into `out` and returns how many floats that filled.
+pub fn Ring.pop(mut r: Ring, mut out: [f32]) -> u64 {
+    let frames = std.num.min(out.len() / 2, r.count)
+    let head = std.num.min(frames, r.size - r.first)
+    let _ = std.slice.copy_from(mut out[0..2 * head], r.buf[2 * r.first..2 * (r.first + head)])
+    let _ = std.slice.copy_from(mut out[2 * head..2 * frames], r.buf[0..2 * (frames - head)])
+    ring_skip(mut r, frames)
+    2 * frames
+}
+
+/// Discards the oldest `frames`, which must be there.
+priv fn ring_skip(mut r: Ring, frames: u64) {
+    r.count -= frames
+    r.first = (r.first + frames) % r.size
+}
+
+/// Takes the oldest frame of a ring that has one.
+@inline
+priv fn ring_take(mut r: Ring) -> (f32, f32) {
+    let at = 2 * r.first
+    r.first = if r.first + 1 == r.size { 0 } else { r.first + 1 }
+    r.count -= 1
+    (r.buf[at], r.buf[at + 1])
+}

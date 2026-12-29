@@ -1,0 +1,256 @@
+namespace studio
+
+const MS: i64 = 1000000
+
+test "a click zooms in, holds, and eases back out" {
+    let c = Camera.new()
+    assert c.step(0) == View {}
+    c.click(0.3, 0.6, 100 * MS)
+    let early = c.step(200 * MS)
+    assert early.zoom > 1.0 && early.zoom < ZOOM_IN
+    let held = c.step(2500 * MS)
+    assert near(held.zoom, ZOOM_IN, 0.01)
+    assert near(held.cx, 0.3, 0.01) && near(held.cy, 0.6, 0.01)
+    assert c.step(3000 * MS).zoom < held.zoom - 0.05
+    let out = c.step(6000 * MS)
+    assert near(out.zoom, 1.0, 0.001)
+    assert near(out.cx, 0.5, 0.001)
+}
+
+test "another click extends the hold" {
+    let c = Camera.new()
+    c.click(0.5, 0.5, 0)
+    c.click(0.5, 0.5, 2000 * MS)
+    assert near(c.step(4400 * MS).zoom, ZOOM_IN, 0.01)
+    assert c.step(5500 * MS).zoom < 1.2
+}
+
+test "zooming never overshoots" {
+    let c = Camera.new()
+    c.click(0.5, 0.5, 0)
+    let last: f32 = 1.0
+    for i in 1i64..240 {
+        let z = c.step(i * 10 * MS).zoom
+        assert z >= last - 0.00001 && z <= ZOOM_IN + 0.0001
+        last = z
+    }
+}
+
+test "the pointer moves freely in the still zone and pulls the view beyond it" {
+    let c = Camera.new()
+    c.click(0.5, 0.5, 0)
+    c.pointer(0.55, 0.5, 1000 * MS)
+    assert near(c.step(2000 * MS).cx, 0.5, 0.001)
+    c.pointer(0.8, 0.5, 2000 * MS)
+    let v = c.step(2499 * MS)
+    assert v.cx > 0.6
+    assert v.cx + 0.5 / v.zoom >= 0.8
+}
+
+test "the pointer does nothing without a zoom" {
+    let c = Camera.new()
+    c.pointer(0.9, 0.9, 0)
+    assert c.step(1000 * MS) == View {}
+}
+
+test "the result does not depend on the frame rate" {
+    let slow = Camera.new()
+    let fast = Camera.new()
+    slow.click(0.2, 0.7, 0)
+    fast.click(0.2, 0.7, 0)
+    for i in 1i64..=300 {
+        let v = fast.step(i * 10 * MS)
+        if i % 50 != 0 { continue }
+        let w = slow.step(i * 10 * MS)
+        assert near(v.zoom, w.zoom, 0.001) && near(v.cx, w.cx, 0.001) && near(v.cy, w.cy, 0.001)
+    }
+}
+
+test "the view is always inside the picture" (seed: u64, mut t: std.Tape) {
+    let c = Camera.new()
+    let now: i64 = 0
+    for _ in 0..500 {
+        now = now + t.int_span(-50, 700) * MS
+        let x = wild_f32(mut t, -0.5, 1.5)
+        let y = wild_f32(mut t, -0.5, 1.5)
+        match t.pick(3) {
+            0 => c.click(x, y, now)
+            1 => c.pointer(x, y, now)
+            _ => {}
+        }
+        let v = c.step(now)
+        let half = 0.5 / v.zoom
+        assert v.zoom >= 1.0 && v.zoom <= ZOOM_IN + 0.01
+        assert v.cx - half >= -0.00001 && v.cx + half <= 1.00001
+        assert v.cy - half >= -0.00001 && v.cy + half <= 1.00001
+    }
+}
+
+test "apply_view narrows the texture and respects crop and flip" {
+    let l = Layer { tex: 1, w: 100.0, h: 100.0 }
+    apply_view(View { zoom: 2.0, cx: 0.75, cy: 0.5 }, mut l)
+    assert l.u0 == 0.5 && l.u1 == 1.0 && l.v0 == 0.25 && l.v1 == 0.75
+    let f = Layer { tex: 1, u0: 0.8, u1: 0.4 }
+    apply_view(View { zoom: 2.0, cx: 0.1, cy: 0.5 }, mut f)
+    assert near(f.u0, 0.6, 0.0001) && near(f.u1, 0.4, 0.0001)
+    let same = Layer { tex: 1, u0: 0.1, u1: 0.9 }
+    let before = same
+    apply_view(View {}, mut same)
+    assert near(same.u0, before.u0, 0.00001) && near(same.u1, before.u1, 0.00001)
+}
+
+test "source points map through zoom, flip and rotation" {
+    let l = Layer { tex: 1, cx: 100.0, cy: 100.0, w: 200.0, h: 100.0, u0: 1.0, u1: 0.5 }
+    assert source_to_canvas(l, 1.0, 0.5) == .Some(Pt { x: 0.0, y: 100.0 })
+    assert source_to_canvas(l, 0.25, 0.5) == .None
+    let r = Layer { cx: 100.0, cy: 100.0, w: 200.0, h: 100.0, cos: 0.0, sin: 1.0 }
+    assert source_to_canvas(r, 1.0, 0.5) == .Some(Pt { x: 100.0, y: 200.0 })
+}
+
+test "a ripple grows, fades and ends" {
+    let base = Layer { tex: 1, cx: 960.0, cy: 540.0, w: 1920.0, h: 1080.0 }
+    let r = Ripples.new()
+    r.highlight = false
+    r.press(0.5, 0.5, 0)
+    let last = Layer { a: 2.0 }
+    for i in 0i64..5 {
+        r.step(i * 100 * MS)
+        let out: Vec<Layer> = []
+        r.layers(base, mut out)
+        assert out.len() == 1
+        assert out[0].flags == LAYER_RING
+        assert out[0].cx == 960.0 && out[0].cy == 540.0
+        assert out[0].w > last.w && out[0].a < last.a && out[0].radius == out[0].w / 2.0
+        last = out[0]
+    }
+    r.step(600 * MS)
+    let out: Vec<Layer> = []
+    r.layers(base, mut out)
+    assert out.is_empty()
+}
+
+test "the highlight follows the pointer and the zoom" {
+    let base = Layer { tex: 1, cx: 960.0, cy: 540.0, w: 1920.0, h: 1080.0 }
+    let r = Ripples.new()
+    let out: Vec<Layer> = []
+    r.layers(base, mut out)
+    assert out.is_empty()
+    r.pointer(0.25, 0.5)
+    r.step(0)
+    r.layers(base, mut out)
+    assert out[0].flags == LAYER_SOLID && out[0].cx == 480.0
+    apply_view(View { zoom: 2.0, cx: 0.25, cy: 0.5 }, mut base)
+    r.layers(base, mut out)
+    assert out[1].cx == 960.0 && near(out[1].w, out[0].w * 2.0, 0.01)
+    r.pointer(0.9, 0.5)
+    r.layers(base, mut out)
+    assert out.len() == 2
+}
+
+test "more presses than slots replace the oldest" {
+    let base = Layer { tex: 1, cx: 50.0, cy: 50.0, w: 100.0, h: 100.0 }
+    let r = Ripples.new()
+    for i in 0i64..20 { r.press(0.5, 0.5, i * MS) }
+    r.step(20 * MS)
+    let out: Vec<Layer> = []
+    r.layers(base, mut out)
+    assert out.len() == 9
+}
+
+test "smooth cursor starts at once, trails, and arrives" {
+    let s = SmoothCursor.new()
+    s.pointer(10.0, 20.0, 5 * MS)
+    assert s.step(5 * MS) == Pt { x: 10.0, y: 20.0 }
+    s.pointer(110.0, 20.0, 10 * MS)
+    let mid = s.step(40 * MS)
+    assert mid.x > 15.0 && mid.x < 105.0 && mid.y == 20.0
+    assert near(s.step(1000 * MS).x, 110.0, 0.01)
+    s.pointer(std.f32.NAN, 0.0, 1100 * MS)
+    assert near(s.step(1200 * MS).x, 110.0, 0.01)
+}
+
+test "smooth cursor does not depend on the frame rate" {
+    let a = SmoothCursor.new()
+    let b = SmoothCursor.new()
+    a.pointer(0.0, 0.0, 0)
+    b.pointer(0.0, 0.0, 0)
+    a.pointer(100.0, 50.0, MS)
+    b.pointer(100.0, 50.0, MS)
+    for i in 1i64..=10 { let _ = a.step(i * 8 * MS) }
+    let x = a.step(81 * MS).x
+    assert near(x, b.step(81 * MS).x, 0.01)
+}
+
+fn held(vks: Vec<u32>) -> [u32; 8] {
+    let k: [u32; 8] = [0u32; 8]
+    for vk in vks { let w = (vk / 32).to_u64(); k[w] = k[w] | (1u32 << (vk % 32)) }
+    k
+}
+
+const CTRL: u32 = 0xA2
+const RCTRL: u32 = 0xA3
+const ALT: u32 = 0xA4
+const ALTGR: u32 = 0xA5
+const SHIFT: u32 = 0xA0
+const WIN: u32 = 0x5B
+
+test "a shortcut shows for a moment" {
+    let k = KeyOverlay.new()
+    k.update(held([CTRL, 0x11]), 0)
+    assert k.label(0) == ""
+    k.update(held([CTRL, 0x11, SHIFT, 0x10]), 10 * MS)
+    k.update(held([CTRL, 0x11, SHIFT, 0x10, 0x50]), 20 * MS)
+    assert k.label(20 * MS) == "Ctrl + Shift + P"
+    assert k.alpha(20 * MS) == 1.0
+    k.update(held([]), 100 * MS)
+    assert k.label(1400 * MS) == "Ctrl + Shift + P"
+    assert k.alpha(1400 * MS) < 1.0
+    assert k.label(1521 * MS) == ""
+}
+
+test "holding a shortcut does not repeat it" {
+    let k = KeyOverlay.new()
+    for i in 0i64..300 { k.update(held([WIN, 0x44]), i * 10 * MS) }
+    assert k.label(1000 * MS) == "Win + D"
+    assert k.label(2000 * MS) == ""
+}
+
+test "labels name modifiers and special keys" {
+    let cases: Vec<(Vec<u32>, str)> = [
+        ([ALT, 0x09], "Alt + Tab"), ([CTRL, ALT, 0x2E], "Ctrl + Alt + Delete"), ([CTRL, 0x74], "Ctrl + F5")
+        ([WIN, SHIFT, 0x53], "Win + Shift + S"), ([RCTRL, 0xBB], "Ctrl + ="), ([CTRL, 0x61], "Ctrl + Num 1")
+    ]
+    for c in cases {
+        let k = KeyOverlay.new()
+        k.update(held(c.0.clone()), 0)
+        assert k.label(0) == c.1
+    }
+}
+
+test "typed text never shows, so passwords stay private" {
+    let k = KeyOverlay.new()
+    let now: i64 = 0
+    for vk in 8u32..256 {
+        if vk == 0x11 || vk == 0x12 || vk == WIN || vk == 0x5C || (vk >= CTRL && vk <= ALTGR) { continue }
+        for mods in [held([]), held([SHIFT, 0x10]), held([CTRL, ALTGR, 0x11, 0x12]), held([CTRL, ALTGR, SHIFT])] {
+            let keys = mods
+            let w = (vk / 32).to_u64()
+            k.update(keys, now)
+            keys[w] = keys[w] | (1u32 << (vk % 32))
+            k.update(keys, now + MS)
+            assert k.label(now + MS) == ""
+            now = now + 10 * MS
+        }
+    }
+}
+
+test "alt codes and keys held before the modifier never show" {
+    let k = KeyOverlay.new()
+    k.update(held([ALT]), 0)
+    k.update(held([ALT, 0x61]), MS)
+    k.update(held([ALT, 0x66]), 2 * MS)
+    assert k.label(2 * MS) == ""
+    k.update(held([0x50]), 3 * MS)
+    k.update(held([0x50, CTRL]), 4 * MS)
+    assert k.label(4 * MS) == ""
+}

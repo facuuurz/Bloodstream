@@ -1,0 +1,37 @@
+namespace mux
+
+// AMF0, the value encoding of FLV script tags and RTMP commands.
+
+pub fn amf_number(mut out: Vec<u8>, x: f64) {
+    out.push_byte(0)
+    out.push_u64_be(x.to_bits())
+}
+
+pub fn amf_bool(mut out: Vec<u8>, on: bool) {
+    out.push_byte(1)
+    out.push_byte(if on { 1 } else { 0 })
+}
+
+/// A string of up to 65535 bytes; anything longer uses the long string type.
+pub fn amf_string(mut out: Vec<u8>, s: str) {
+    if s.len() > 0xffff {
+        out.push_byte(12)
+        out.push_u32_be(s.len().to_u32())
+    } else {
+        out.push_byte(2)
+        out.push_u16_be(s.len().to_u16())
+    }
+    out.push_str(s)
+}
+
+pub fn amf_null(mut out: Vec<u8>) { out.push_byte(5) }
+
+/// Opens an object. Follow with `amf_key` + value pairs and `amf_object_end`.
+pub fn amf_object(mut out: Vec<u8>) { out.push_byte(3) }
+
+pub fn amf_key(mut out: Vec<u8>, key: str) {
+    out.push_u16_be(key.len().to_u16())
+    out.push_str(key)
+}
+
+pub fn amf_object_end(mut out: Vec<u8>) { out.push_bytes([0u8, 0, 9]) }

@@ -1,0 +1,175 @@
+/// Random projects and edits shared by the property tests.
+namespace studio
+
+fn any_f32(mut t: std.Tape, lo: f32, hi: f32) -> f32 {
+    lo + (hi - lo) * t.pick(1000001).to_f32() / 1000000.0
+}
+
+/// Mostly sensible numbers, sometimes hostile ones.
+fn wild_f32(mut t: std.Tape, lo: f32, hi: f32) -> f32 {
+    match t.pick(12) {
+        0 => std.f32.NAN
+        1 => std.f32.INFINITY
+        2 => std.f32.NEG_INFINITY
+        3 => -1.0e30
+        _ => any_f32(mut t, lo, hi)
+    }
+}
+
+fn any_name(mut t: std.Tape) -> str {
+    match t.pick(7) {
+        0 => ""
+        1 => "Scene"
+        2 => "Scene 2"
+        3 => "  \"quoted\" \\ caf\u{e9} \n "
+        4 => std.text.repeat("long \u{1F3A5} name ", 20)
+        _ => t.utf8(12)
+    }
+}
+
+fn any_kind(mut t: std.Tape) -> SourceKind {
+    match t.pick(7) {
+        0 => .Display { monitor: "\\\\.\\DISPLAY1", cursor: t.bool() }
+        1 => .Window { title: t.utf8(20), exe: "a.exe", cursor: t.bool() }
+        2 => .Webcam { device: t.ascii(10) }
+        3 => .Image { path: "C:\\pics\\a.png" }
+        4 => .Media { path: t.utf8(10), looped: t.bool() }
+        5 => .Text { text: t.utf8(30), font: "Segoe UI", size: t.draw<u32>(), rgba: t.draw<u32>() }
+        _ => .Color { rgba: t.draw<u32>() }
+    }
+}
+
+fn any_transform(mut t: std.Tape) -> Transform {
+    Transform {
+        cx: any_f32(mut t, -500.0, 2500.0), cy: any_f32(mut t, -500.0, 1500.0)
+        w: any_f32(mut t, 20.0, 2000.0), h: any_f32(mut t, 20.0, 2000.0), rot: any_f32(mut t, 0.0, 360.0)
+        flip_h: t.bool(), flip_v: t.bool()
+    }
+}
+
+fn wild_transform(mut t: std.Tape) -> Transform {
+    Transform {
+        cx: wild_f32(mut t, -500.0, 2500.0), cy: wild_f32(mut t, -500.0, 1500.0)
+        w: wild_f32(mut t, -20.0, 2000.0), h: wild_f32(mut t, -20.0, 2000.0), rot: wild_f32(mut t, -900.0, 900.0)
+        flip_h: t.bool(), flip_v: t.bool()
+    }
+}
+
+/// An existing scene id, or now and then one that does not exist.
+fn some_scene(p: Project, mut t: std.Tape) -> u64 {
+    if t.pick(15) == 0 { 999999 } else { p.scenes[t.pick(p.scenes.len())].id }
+}
+
+fn some_item(p: Project, scene: u64, mut t: std.Tape) -> u64 {
+    let .Some(s) = p.scene_view(scene) else { return 1 }
+    if s.items.is_empty() { 0 } else { s.items[t.pick(s.items.len())].id }
+}
+
+fn some_channel(p: Project, mut t: std.Tape) -> u64 {
+    if p.channels.is_empty() { 0 } else { p.channels[t.pick(p.channels.len())].id }
+}
+
+fn random_edit(mut p: Project, mut t: std.Tape) {
+    let s = some_scene(p, mut t)
+    let i = some_item(p, s, mut t)
+    let c = some_channel(p, mut t)
+    match t.pick(40) {
+        0 => { let _ = p.add_scene(any_name(mut t)) }
+        1 => p.rename_scene(s, any_name(mut t))
+        2 => { if p.scenes.len() < 8 { let _ = p.duplicate_scene(s) } }
+        3 | 4 => { let _ = p.remove_scene(s) }
+        5 => p.move_scene(s, t.int_span(-3, 3))
+        6 => p.set_hotkey(s, t.draw<u8>() % 12)
+        7 => p.select_scene(s)
+        8 => p.take()
+        9 => p.set_studio_mode(t.bool())
+        10 => p.set_transition(.SlideUp, t.draw<u32>())
+        11 | 12 | 13 | 14 => { let _ = p.add_item(s, any_kind(mut t), any_name(mut t)) }
+        15 => { let _ = p.duplicate_item(s, i) }
+        16 => { let _ = p.remove_item(s, i) }
+        17 => p.move_item(s, i, t.int_span(-3, 3))
+        18 => p.rename_item(s, i, any_name(mut t))
+        19 => p.set_visible(s, i, t.bool())
+        20 => p.set_locked(s, i, t.bool())
+        21 => p.set_opacity(s, i, wild_f32(mut t, -1.0, 2.0))
+        22 => p.set_radius(s, i, wild_f32(mut t, -10.0, 300.0))
+        23 => {
+            let l = wild_f32(mut t, -0.2, 1.2)
+            let r = wild_f32(mut t, -0.2, 1.2)
+            p.set_crop(s, i, Crop { l, t: l, r, b: r })
+        }
+        24 | 25 => p.set_transform(s, i, wild_transform(mut t))
+        26 => p.set_kind(s, i, any_kind(mut t))
+        27 | 28 | 29 => p.set_native_size(s, i, t.pick(5000).to_u32(), t.pick(5000).to_u32())
+        30 => {
+            let all: [Align; 7] = [.Left, .HCenter, .Right, .Top, .VCenter, .Bottom, .Center]
+            p.align(s, i, all[t.pick(7)])
+        }
+        31 => p.fit_to_canvas(s, i)
+        32 => p.fill_canvas(s, i)
+        33 => p.stretch_to_canvas(s, i)
+        34 => p.reset_transform(s, i)
+        35 => p.set_canvas(t.pick(20000).to_u32(), t.pick(20000).to_u32())
+        36 => {
+            let all: [Layout; 5] = [.Full, .WebcamCorner, .SideBySide, .VerticalStack, .VerticalFocus]
+            let _ = p.apply_layout(s, all[t.pick(5)])
+        }
+        37 => { let _ = p.add_channel(any_name(mut t), if t.bool() { .Mic } else { .Desktop }, "dev") }
+        38 => { if t.bool() { let _ = p.remove_channel(c) } else { p.rename_channel(c, any_name(mut t)) } }
+        _ => {
+            p.set_channel_db(c, wild_f32(mut t, -80.0, 30.0))
+            p.set_channel_muted(c, t.bool())
+            p.set_channel_monitor(c, t.bool())
+            p.set_channel_filters(c, Filters { gate: t.bool(), gate_db: wild_f32(mut t, -200.0, 50.0) })
+            p.set_channel_device(c, t.utf8(8))
+        }
+    }
+}
+
+fn random_project(mut t: std.Tape, edits: u64) -> Project {
+    let p = Project.starter()
+    for _ in 0..edits { random_edit(mut p, mut t) }
+    p
+}
+
+fn in_range(x: f32, lo: f32, hi: f32) -> bool { x >= lo && x <= hi }
+
+/// The first broken rule of a project, `""` when it is valid.
+fn broken_rule(p: Project) -> str {
+    if p.scenes.is_empty() { return "no scene" }
+    if p.scene(p.program).is_none() { return "program names no scene" }
+    if p.scene(p.preview).is_none() { return "preview names no scene" }
+    if !p.studio_mode && p.program != p.preview { return "preview differs without studio mode" }
+    if p.canvas_w % 2 == 1 || p.canvas_h % 2 == 1 || p.canvas_w < 16 || p.canvas_h < 16 { return "canvas" }
+    let ids = Set.new<u64>()
+    let names = Set.new<str>()
+    let keys = Set.new<u8>()
+    for s in p.scenes {
+        if s.id == 0 || s.id >= p.next_id || !ids.insert(s.id) { return "scene id" }
+        if s.name.is_empty() || !names.insert(s.name.clone()) { return "scene name '${s.name}'" }
+        if s.hotkey > 9 || (s.hotkey > 0 && !keys.insert(s.hotkey)) { return "hotkey" }
+        let item_names = Set.new<str>()
+        for it in s.items {
+            if it.id == 0 || it.id >= p.next_id || !ids.insert(it.id) { return "item id" }
+            if it.name.is_empty() || !item_names.insert(it.name.clone()) { return "item name '${it.name}'" }
+            let x = it.xf
+            if !in_range(x.cx, -MAX_COORD, MAX_COORD) || !in_range(x.cy, -MAX_COORD, MAX_COORD) { return "centre" }
+            if !in_range(x.w, 0.0, MAX_COORD) || !in_range(x.h, 0.0, MAX_COORD) { return "size" }
+            if !(x.rot >= 0.0 && x.rot < 360.0) { return "angle" }
+            let c = it.crop
+            if !(c.l >= 0.0 && c.t >= 0.0 && c.r >= 0.0 && c.b >= 0.0 && c.l + c.r < 1.0 && c.t + c.b < 1.0) {
+                return "crop"
+            }
+            if !in_range(it.opacity, 0.0, 1.0) || !in_range(it.radius, 0.0, MAX_COORD) { return "look" }
+        }
+    }
+    let channel_names = Set.new<str>()
+    for c in p.channels {
+        if c.id == 0 || c.id >= p.next_id || !ids.insert(c.id) { return "channel id" }
+        if c.name.is_empty() || !channel_names.insert(c.name.clone()) { return "channel name" }
+        if !in_range(c.db, MIN_DB, MAX_DB) || !in_range(c.filters.gate_db, -90.0, 0.0) { return "channel level" }
+    }
+    ""
+}
+
+fn near(a: f32, b: f32, tol: f32) -> bool { std.f32.abs(a - b) <= tol }

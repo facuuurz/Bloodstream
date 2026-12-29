@@ -6,6 +6,9 @@
 #include <timeapi.h>
 #include <wincred.h>
 
+// The engine, writer and uplink each hold a worker for the whole run, so the pool needs more slots than small CPUs have.
+__attribute__((constructor)) static void pool_floor(void) { if (!getenv("BLOOD_THREADS")) _putenv_s("BLOOD_THREADS", "8"); }
+
 static char g_err[512];
 static SRWLOCK g_err_lock = SRWLOCK_INIT;
 

@@ -1,0 +1,121 @@
+namespace mux
+
+priv const NAL_SPS: u8 = 7
+priv const NAL_PPS: u8 = 8
+priv const NAL_AUD: u8 = 9
+
+/// The next NAL unit at or after `at` as a `(from, to)` byte range without its start code or trailing
+/// zeros. Moves `at` past it, so calling again walks the stream without allocating.
+pub fn next_nal(data: [u8], mut at: u64) -> Option<(u64, u64)> {
+    let end = data.len()
+    while at < end {
+        let code = std.bytes.find(data, at, end, b"\x00\x00\x01")
+        if code == end {
+            at = end
+            return .None
+        }
+        let from = code + 3
+        let next = std.bytes.find(data, from, end, b"\x00\x00\x01")
+        let to = next
+        while to > from && data[to - 1] == 0 { to -= 1 }
+        at = next
+        if to > from { return .Some((from, to)) }
+    }
+    .None
+}
+
+/// Every NAL unit of an Annex B stream as `(from, to)` byte ranges. Accepts 3 and 4 byte start codes.
+pub fn split_annexb(data: [u8]) -> Vec<(u64, u64)> {
+    let nals: Vec<(u64, u64)> = []
+    let at = 0u64
+    while next_nal(data, mut at) is .Some(range) { nals.push(range) }
+    nals
+}
+
+/// Describes a stream from encoder headers in Annex B form. `.None` without both an SPS and a PPS.
+pub fn VideoInfo.from_annexb(header: [u8], width: u32, height: u32, fps_num: u32, fps_den: u32) -> Option<mux.VideoInfo> {
+    let sps: Vec<u8> = []
+    let pps: Vec<u8> = []
+    let at = 0u64
+    while next_nal(header, mut at) is .Some((from, to)) {
+        let kind = header[from] & 31
+        if kind == NAL_SPS && sps.is_empty() && to - from >= 4 {
+            sps.push_bytes(header[from..to])
+        } else if kind == NAL_PPS && pps.is_empty() {
+            pps.push_bytes(header[from..to])
+        }
+    }
+    if sps.is_empty() || pps.is_empty() { return .None }
+    .Some(VideoInfo { width, height, fps_num, fps_den, sps, pps })
+}
+
+/// Rewrites one Annex B access unit as 4-byte length-prefixed NAL units in `out`, replacing what `out` held.
+/// SPS, PPS and access unit delimiters are dropped: containers carry the parameter sets once, up front.
+pub fn annexb_to_avcc(data: [u8], mut out: Vec<u8>) {
+    out.clear()
+    out.reserve_u8(data.len() + 16)
+    let at = 0u64
+    while next_nal(data, mut at) is .Some((from, to)) {
+        let kind = data[from] & 31
+        if kind != NAL_SPS && kind != NAL_PPS && kind != NAL_AUD {
+            out.push_u32_be((to - from).to_u32())
+            out.push_bytes(data[from..to])
+        }
+    }
+}
+
+/// The AVCDecoderConfigurationRecord (`avcC` body) used by MP4, Matroska and FLV alike.
+pub fn avcc_record(v: mux.VideoInfo) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(v.sps.len() + v.pps.len() + 16)
+    let profile = v.sps[1]
+    out.push_bytes([1u8, profile, v.sps[2], v.sps[3], 0xff, 0xe1])
+    out.push_u16_be(v.sps.len().to_u16())
+    out.push_bytes(v.sps)
+    out.push_byte(1)
+    out.push_u16_be(v.pps.len().to_u16())
+    out.push_bytes(v.pps)
+    if profile != 66 && profile != 77 && profile != 88 {
+        let format = SpsFormat.read(v.sps)
+        out.push_bytes([0xfcu8 | format.chroma, 0xf8u8 | format.luma_depth, 0xf8u8 | format.chroma_depth, 0])
+    }
+    out
+}
+
+/// The SPS fields that only high profiles carry. Depths are bits above 8.
+priv struct SpsFormat { chroma: u8, luma_depth: u8, chroma_depth: u8 }
+
+priv fn SpsFormat.read(sps: [u8]) -> SpsFormat {
+    let bits = SpsBits { at: 32, end: sps.len() * 8 }
+    let _sps_id = bits.golomb(sps)
+    let chroma = bits.golomb(sps)
+    if chroma == 3 { let _separate_planes = bits.bit(sps) }
+    let luma_depth = bits.golomb(sps)
+    let chroma_depth = bits.golomb(sps)
+    SpsFormat {
+        chroma: (chroma & 3).to_u8()
+        luma_depth: (luma_depth & 7).to_u8()
+        chroma_depth: (chroma_depth & 7).to_u8()
+    }
+}
+
+/// Bit cursor over a NAL unit. Skips emulation prevention bytes and reads zeros past the end.
+priv struct SpsBits { at: u64, end: u64 }
+
+priv fn SpsBits.bit(mut b: SpsBits, nal: [u8]) -> u64 {
+    if b.at % 8 == 0 {
+        let byte = b.at / 8
+        if b.at < b.end && byte >= 2 && nal[byte] == 3 && nal[byte - 1] == 0 && nal[byte - 2] == 0 { b.at += 8 }
+    }
+    if b.at >= b.end { return 0 }
+    let bit = (nal[b.at / 8] >> (7 - b.at % 8).to_u8()) & 1
+    b.at += 1
+    bit.to_u64()
+}
+
+priv fn SpsBits.golomb(mut b: SpsBits, nal: [u8]) -> u64 {
+    let zeros = 0u64
+    while zeros < 32 && b.at < b.end && b.bit(nal) == 0 { zeros += 1 }
+    let value = 1u64
+    for _ in 0..zeros { value = (value << 1) | b.bit(nal) }
+    value - 1
+}

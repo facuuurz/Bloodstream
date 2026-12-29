@@ -1,0 +1,44 @@
+namespace dsp
+
+/// Direct evaluation of bin `k` of `re + i im`.
+priv fn reference_bin(re: [f32], im: [f32], k: u64) -> (f64, f64) {
+    let n = re.len()
+    let sum_r: f64 = 0.0
+    let sum_i: f64 = 0.0
+    for t in 0..n {
+        let angle = -std.f64.TAU * ((k * t) % n).to_f64() / n.to_f64()
+        let (s, c) = std.f64.sin_cos(angle)
+        sum_r += re[t].to_f64() * c - im[t].to_f64() * s
+        sum_i += re[t].to_f64() * s + im[t].to_f64() * c
+    }
+    (sum_r, sum_i)
+}
+
+test "forward transform matches the direct sum and the inverse undoes it" {
+    for size in [16u64, 64, 1024] {
+        let fft = fft_new(size)
+        let rng = TestNoise { state: size }
+        let re = Vec.filled(size, 0.0f32)
+        let im = Vec.filled(size, 0.0f32)
+        for i in 0..size {
+            re[i] = rng.next_sample()
+            im[i] = rng.next_sample()
+        }
+        let was_re = re.clone()
+        let was_im = im.clone()
+        fft_forward(fft, mut re, mut im)
+        let stride = std.num.max(size / 64, 1)
+        for i in 0..std.num.min(size, 64) {
+            let k = i * stride + (i % stride)
+            let (want_r, want_i) = reference_bin(was_re, was_im, k)
+            let at = fft.slot[k].to_u64()
+            assert (re[at].to_f64() - want_r).abs() < 1.0e-4
+            assert (im[at].to_f64() - want_i).abs() < 1.0e-4
+        }
+        fft_inverse(fft, mut re, mut im)
+        for i in 0..size {
+            assert (re[i] / size.to_f32() - was_re[i]).abs() < 1.0e-6
+            assert (im[i] / size.to_f32() - was_im[i]).abs() < 1.0e-6
+        }
+    }
+}

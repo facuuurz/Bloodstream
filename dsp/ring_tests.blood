@@ -1,0 +1,180 @@
+/// Ring and clocked reader.
+namespace dsp
+
+/// Frames `from..from + frames` of a stream whose left channel counts frames and right is negated.
+priv fn counted(from: u64, frames: u64) -> Vec<f32> {
+    let pcm = Vec.filled(2 * frames, 0.0f32)
+    for f in 0..frames {
+        pcm[2 * f] = (from + f).to_f32()
+        pcm[2 * f + 1] = -(from + f).to_f32()
+    }
+    pcm
+}
+
+test "ring returns what was pushed, in order, across the wrap" {
+    let r = Ring.new(1000)
+    let pushed: u64 = 0
+    let popped: u64 = 0
+    for turn in 0u64..200 {
+        r.push(counted(pushed, 37 + turn % 300))
+        pushed += 37 + turn % 300
+        let out = Vec.filled(2 * (50 + turn % 311), 0.0f32)
+        let got = r.pop(mut out) / 2
+        assert out[0..2 * got] == counted(popped, got).view_of()
+        popped += got
+        assert r.len_frames() == pushed - popped
+    }
+    assert r.dropped_frames() == 0
+}
+
+test "ring drops the oldest frames when full and counts them" {
+    let r = Ring.new(100)
+    r.push(counted(0, 80))
+    r.push(counted(80, 50))
+    assert r.len_frames() == 100 && r.dropped_frames() == 30
+    let out = Vec.filled(20, 0.0f32)
+    assert r.pop(mut out) == 20
+    assert out == counted(30, 10)
+    r.push(counted(130, 350))
+    assert r.len_frames() == 100 && r.dropped_frames() == 30 + 340
+    let rest = Vec.filled(400, 0.0f32)
+    assert r.pop(mut rest) == 200
+    assert rest[0..200] == counted(380, 100).view_of()
+    assert r.pop(mut rest) == 0
+}
+
+/// Plays `seconds` of a 440 Hz tone from a device whose clock is off by `ppm`, pushing 10 ms blocks
+/// and pulling 1024-frame ones, and checks every block on the way.
+priv fn follow_drift(ppm: f64, seconds: u64) needs { std.r#test.Asserts } {
+    let c = Clocked.new(2048)
+    let rate = 48000.0 * (1.0 + ppm * 1.0e-6)
+    let push = Vec.filled(960, 0.0f32)
+    let out = Vec.filled(2048, 0.0f32)
+    let pushed: u64 = 0
+    let pulled: u64 = 0
+    let started = false
+    let last: f32 = 0.0
+    let most: f32 = 0.0
+    let settled: u64 = 0
+    let fill_sum: f64 = 0.0
+    let speed_sum: f64 = 0.0
+    // A resonator is a much cheaper sine than calling one for every simulated frame.
+    let turn = 2.0 * std.f64.cos(std.f64.TAU * 440.0 / 48000.0)
+    let s1: f64 = 0.0
+    let s2: f64 = -0.5 * std.f64.sin(std.f64.TAU * 440.0 / 48000.0)
+    while pulled < seconds * 48000 {
+        while (pushed + 480).to_f64() / rate <= pulled.to_f64() / 48000.0 {
+            for f in 0..480 {
+                push[2 * f] = s1.to_f32()
+                push[2 * f + 1] = s1.to_f32()
+                let next = turn * s1 - s2
+                s2 = s1
+                s1 = next
+            }
+            c.push(push)
+            pushed += 480
+        }
+        let real = c.pull(mut out)
+        assert real || !started
+        started = started || real
+        for f in 0..1024 {
+            most = std.f32.max(most, (out[2 * f] - last).abs())
+            last = out[2 * f]
+        }
+        assert (c.speed() - 1.0).abs() <= 0.005
+        if pulled > 30 * 48000 {
+            settled += 1
+            fill_sum += c.fill_frames().to_f64()
+            speed_sum += c.speed()
+            assert near(peak_of(out), 0.5, 0.002)
+        }
+        pulled += 1024
+    }
+    assert started && c.underruns() == 0 && c.skipped_frames() == 0
+    assert (speed_sum / settled.to_f64() - (1.0 + ppm * 1.0e-6)).abs() < 5.0e-6
+    // Measured after each pull, so one pull below the target, give or take the correction itself.
+    assert (fill_sum / settled.to_f64() - 1024.0).abs() < 60.0
+    // The tone's own steepest step is 0.0288.
+    assert most < 0.0295
+}
+
+test "clocked follows a clock 200 ppm fast for three minutes" { follow_drift(200.0, 180) }
+
+test "clocked follows a clock 200 ppm slow for three minutes" { follow_drift(-200.0, 180) }
+
+test "clocked passes audio through unchanged at matching speed" {
+    let c = Clocked.new(960)
+    let pcm = tone(1000.0, 0.5, 960)
+    c.push(pcm)
+    let out = Vec.filled(960, 0.0f32)
+    assert c.pull(mut out)
+    // After the fade in, the window starts on the second frame.
+    for f in 240..480 { assert near(out[2 * f], pcm[2 * (f + 1)], 0.002) }
+    assert out[0].abs() < 0.001
+}
+
+test "clocked waits for the target, fades out when dry and recovers" {
+    let c = Clocked.new(1500)
+    let out = constant(9.0, 480)
+    c.push(constant(0.5, 1000))
+    assert !c.pull(mut out)
+    assert peak_of(out) == 0.0 && c.underruns() == 0
+
+    c.push(constant(0.5, 500))
+    let heard: Vec<f32> = []
+    for turn in 0..12 {
+        silence(mut out)
+        let real = c.pull(mut out)
+        assert real == (turn < 3 || turn > 8)
+        for x in out { heard.push(x) }
+        if turn == 8 { c.push(constant(0.5, 2000)) }
+    }
+    assert c.underruns() == 1
+    assert near(peak_of(heard), 0.5, 1.0e-6)
+    assert peak_of(heard[2 * 480 * 5..2 * 480 * 9]) == 0.0
+    assert near(heard[2 * 480 * 11], 0.5, 1.0e-6)
+    assert max_step(heard) < 0.5 * 1.6 / 240.0
+}
+
+test "clocked skips a long backlog without a click" {
+    let c = Clocked.new(1024)
+    c.push(constant(0.4, 1504))
+    let out = Vec.filled(960, 0.0f32)
+    assert c.pull(mut out)
+    c.push(constant(-0.4, 80000))
+    let after = Vec.filled(960, 0.0f32)
+    assert c.pull(mut after)
+    assert c.fill_frames() <= 1024 && c.skipped_frames() > 70000
+    assert near(after[0], 0.4, 0.01) && near(after[958], -0.4, 1.0e-6)
+    assert max_step(after) < 0.8 * 1.6 / 240.0
+    assert c.underruns() == 0
+}
+
+test "clocked keeps working when the target is too small for the pull size" {
+    let c = Clocked.new(64)
+    let out = Vec.filled(2048, 0.0f32)
+    let owed: u64 = 0
+    let dry: u64 = 0
+    for turn in 0u64..500 {
+        owed += 1024
+        while owed >= 480 {
+            c.push(constant(0.3, 480))
+            owed -= 480
+        }
+        if !c.pull(mut out) { dry += 1 }
+    }
+    assert dry <= 2 && c.underruns() == 0
+}
+
+test "clocked never passes on samples that are not finite" {
+    let c = Clocked.new(1504)
+    let pcm = constant(0.5, 4000)
+    pcm[500] = std.f32.NAN
+    pcm[701] = std.f32.INFINITY
+    c.push(pcm)
+    let out = Vec.filled(2048, 0.0f32)
+    for _ in 0u64..5 {
+        let _ = c.pull(mut out)
+        for x in out { assert x.abs() <= 0.6 }
+    }
+}

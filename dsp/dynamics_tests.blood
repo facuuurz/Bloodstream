@@ -1,0 +1,210 @@
+/// Gain, gate, compressor and limiter.
+namespace dsp
+
+test "gain settles on the fader level and leaves unity untouched" {
+    let g = Gain.new(0.0)
+    let pcm = tone(997.0, 0.7, 2000)
+    let was = pcm.clone()
+    g.process(mut pcm)
+    assert pcm == was
+    g.set(-6.0, false)
+    g.process(mut pcm)
+    assert near(pcm[3901] / was[3901], 0.501_187, 1.0e-4)
+    assert Gain.new(12.0).current == db_to_lin(12.0)
+}
+
+test "gain ramps for exactly 10 ms without a click, in any block size" {
+    let g = Gain.new(0.0)
+    let whole = constant(0.8, 1000)
+    g.set(0.0, true)
+    g.process(mut whole)
+    assert whole[2 * 478] > 0.0
+    assert whole[2 * 479] == 0.0
+    assert near(whole[2 * 239], 0.4, 1.0e-4)
+    assert max_step(whole) < 0.8 / 480.0 + 1.0e-6
+
+    let split = Gain.new(0.0)
+    let parts = constant(0.8, 1000)
+    let at: u64 = 0
+    let turn: u64 = 0
+    while at < 1000 {
+        // Setting the same value for every block must not restart the ramp.
+        split.set(0.0, true)
+        let n = std.num.min(block_len(turn), 1000 - at)
+        split.process(mut parts[2 * at..2 * (at + n)])
+        at += n
+        turn += 1
+    }
+    assert parts == whole
+
+    g.set(0.0, false)
+    let back = constant(0.8, 1000)
+    g.process(mut back)
+    assert back[1998] == 0.8 && max_step(back) < 0.8 / 480.0 + 1.0e-6
+}
+
+test "gate opens in 5 ms, holds 150 ms and closes over 150 ms" {
+    let g = Gate.new()
+    g.configure(-40.0)
+    let quiet = constant(db_to_lin(-41.0), 4800)
+    g.process(mut quiet)
+    assert peak_of(quiet) == 0.0
+
+    let loud = constant(0.5, 480)
+    g.process(mut loud)
+    assert near(loud[2 * 119], 0.25, 1.0e-4)
+    assert loud[2 * 238] < 0.5
+    assert near(loud[2 * 240], 0.5, 1.0e-6)
+    assert max_step(loud) < 0.5 / 240.0 + 1.0e-6
+
+    // Between the thresholds an open gate stays open.
+    let between = db_to_lin(-45.0)
+    let lingering = constant(between, 48000)
+    g.process(mut lingering)
+    assert lingering[95998] == between
+
+    let below = db_to_lin(-47.0)
+    let fading = constant(below, 15000)
+    g.process(mut fading)
+    assert fading[2 * 7199] == below
+    assert near(fading[2 * (7200 + 3600)], below * 0.5, below * 0.001)
+    assert fading[2 * 14390] > 0.0
+    assert fading[2 * 14410] == 0.0
+}
+
+test "gate follows the louder channel" {
+    let g = Gate.new()
+    let pcm = constant(0.0001, 1000)
+    for f in 0..1000 { pcm[2 * f + 1] = 0.5 }
+    g.process(mut pcm)
+    assert near(pcm[1998], 0.0001, 1.0e-7)
+}
+
+/// Level of a settled 1 kHz tone after compression, relative to the level going in.
+priv fn settled_gain_db(mut c: Compressor, level_db: f32) -> f32 {
+    let pcm = tone(1000.0, db_to_lin(level_db), 48000)
+    c.process(mut pcm)
+    lin_to_db(peak_of(pcm[86400..96000])) - level_db
+}
+
+test "compressor follows its static curve" {
+    let c = Compressor.new()
+    c.configure(-20.0, 4.0)
+    // Half of the 15 dB a full-scale signal loses.
+    let makeup: f32 = 7.5
+    assert near(settled_gain_db(mut c, -40.0), makeup, 0.05)
+    assert c.reduction_db() == 0.0
+    assert near(settled_gain_db(mut c, 0.0), makeup - 15.0, 0.15)
+    assert near(c.reduction_db(), 15.0, 0.15)
+    assert near(settled_gain_db(mut c, -10.0), makeup - 7.5, 0.15)
+    // Middle of the knee: slope * (W / 2)^2 / (2 W).
+    assert near(settled_gain_db(mut c, -20.0), makeup - 0.5625, 0.1)
+    c.configure(-20.0, 1.0)
+    assert near(settled_gain_db(mut c, 0.0), 0.0, 0.05)
+}
+
+test "compressor attack is 6 ms and release 80 ms" {
+    let c = Compressor.new()
+    c.configure(-20.0, 4.0)
+    let loud = constant(1.0, 288)
+    c.process(mut loud)
+    assert near(c.reduction_db(), 15.0 * 0.632, 0.05)
+    let more = constant(1.0, 4800)
+    c.process(mut more)
+    assert near(c.reduction_db(), 15.0, 0.01)
+    let quiet = constant(0.001, 3840)
+    c.process(mut quiet)
+    // The attack smoothing adds its own 6 ms: (80 e^-1 - 6 e^(-80/6)) / 74.
+    assert near(c.reduction_db(), 15.0 * 0.3977, 0.05)
+}
+
+test "compressor turns both channels down together" {
+    let c = Compressor.new()
+    let pcm = constant(0.05, 9600)
+    for f in 0..9600 { pcm[2 * f] = 0.9 }
+    c.process(mut pcm)
+    assert c.reduction_db() > 5.0
+    assert near(pcm[19198] / pcm[19199], 18.0, 0.001)
+}
+
+test "limiter passes quiet audio bit for bit after 72 frames" {
+    let l = Limiter.new()
+    let pcm = tone(440.0, 0.89, 4000)
+    let was = pcm.clone()
+    l.process(mut pcm)
+    let lag = l.latency_frames()
+    assert lag == 72
+    assert pcm[2 * lag..8000] == was[0..8000 - 2 * lag]
+    assert peak_of(pcm[0..2 * lag]) == 0.0
+}
+
+test "limiter never exceeds the ceiling" (seed: u64) {
+    let l = Limiter.new()
+    let rng = TestNoise { state: seed * 7919 + 1 }
+    let heard: f32 = 0.0
+    for turn in 0..40 {
+        let n = block_len(turn)
+        let pcm = Vec.filled(2 * n, 0.0f32)
+        for i in 0..2 * n {
+            let x = rng.next_sample()
+            let odds = rng.next_sample().abs()
+            pcm[i] = if odds < 0.002 {
+                x * std.f32.MAX
+            } else if odds < 0.01 {
+                x * 1000.0
+            } else if turn % 3 == 0 {
+                x * 4.0
+            } else {
+                x * 0.3
+            }
+        }
+        l.process(mut pcm)
+        for x in pcm { assert x.abs() <= CEILING }
+        heard = std.f32.max(heard, peak_of(pcm))
+    }
+    assert heard > 0.5
+}
+
+test "limiter turns down before a peak and recovers after it, smoothly" {
+    let l = Limiter.new()
+    let pcm = constant(0.5, 80000)
+    pcm[20000] = 5.0
+    pcm[20001] = 5.0
+    l.process(mut pcm)
+    let at: u64 = 20000 + 144
+    assert near(pcm[at], CEILING, 1.0e-4)
+    // Apart from the peak itself there is no jump, only a ramp over the look-ahead.
+    assert max_step(pcm[2000..at]) < 0.5 / 73.0 + 1.0e-4
+    assert max_step(pcm[at + 2..160000]) < 0.5 / 73.0 + 1.0e-4
+    assert near(pcm[at - 2], 0.5 * CEILING / 5.0, 0.008)
+    assert pcm[at - 146] == 0.5
+    // 80 ms later 1/e of the reduction is left, less what the averaging adds.
+    let recovered = 1.0 - pcm[at + 2 * 3840] / 0.5
+    assert near(recovered, 0.822 * 0.368, 0.01)
+    assert pcm[159998] == 0.5
+}
+
+test "limiter silences samples that are not finite and carries on" {
+    let l = Limiter.new()
+    let pcm = constant(0.25, 1000)
+    pcm[200] = std.f32.NAN
+    pcm[301] = std.f32.INFINITY
+    pcm[402] = std.f32.NEG_INFINITY
+    l.process(mut pcm)
+    assert pcm[200 + 144] == 0.0 && pcm[301 + 144] == 0.0 && pcm[402 + 144] == 0.0
+    assert pcm[201 + 144] == 0.25 && pcm[1998] == 0.25
+}
+
+test "limiter turns peaks down rather than clipping them" (seed: u64) {
+    let l = Limiter.new()
+    let rng = TestNoise { state: seed + 100 }
+    let pcm = Vec.filled(2 * 20000, 0.0f32)
+    for f in 0..20000 {
+        let boost: f32 = if rng.next_sample().abs() < 0.01 { 30.0 } else { 1.5 }
+        pcm[2 * f] = boost * rng.next_sample()
+        pcm[2 * f + 1] = 0.5 * pcm[2 * f]
+    }
+    l.process(mut pcm)
+    // Clipping would only touch the louder channel and break the ratio.
+    for f in 0..20000 { assert near(pcm[2 * f + 1], 0.5 * pcm[2 * f], 1.0e-6) }
+}

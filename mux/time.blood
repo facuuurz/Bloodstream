@@ -1,0 +1,26 @@
+namespace mux
+
+priv const NS_PER_SECOND: i64 = 1_000_000_000
+
+/// Nanoseconds to `scale` units per second, rounded to nearest. Exact for days of any 32-bit scale.
+priv fn ticks(ns: i64, scale: u32) -> i64 {
+    let seconds = floor_div(ns, NS_PER_SECOND)
+    let rest = ns - seconds * NS_PER_SECOND
+    seconds * scale.to_i64() + (rest * scale.to_i64() + NS_PER_SECOND / 2) / NS_PER_SECOND
+}
+
+/// Nanoseconds to whole milliseconds, rounded to nearest: the clock of FLV, RTMP and Matroska.
+pub fn ms(ns: i64) -> i64 { ticks(ns, 1000) }
+
+/// A track timescale in which every frame of a constant `num/den` rate lasts a whole number of ticks.
+priv fn video_timescale(num: u32, den: u32) -> u32 {
+    if num == 0 || den == 0 || 90_000u64 * den.to_u64() % num.to_u64() == 0 { return 90_000 }
+    let scale = num
+    while scale < 10_000 { scale *= 2 }
+    scale
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}

@@ -38,6 +38,7 @@ shareable extern service Host {
 
     fn venc_open(encoder: i32, w: u32, h: u32, fps_num: u32, fps_den: u32, kbps: u32, gop: u32) -> i32 = "bobs_venc_open"
     fn venc_submit(pts: i64) -> i32 = "bobs_venc_submit"
+    fn venc_key() -> () = "bobs_venc_key"
     fn venc_eos() -> () = "bobs_venc_eos"
     fn aenc_open(kbps: u32) -> i32 = "bobs_aenc_open"
     fn aenc_push(pcm: [f32], pts: i64) -> i32 = "bobs_aenc_push"
@@ -136,4 +137,15 @@ pub fn encoder_name() -> str needs { Host } {
     let buf: Vec<u8> = Vec.filled<u8>(256u64, 0u8)
     let n = std.num.min(Host.venc_name(mut buf), 256u64)
     text_of(buf.view_of()[0u64..n])
+}
+
+/// Window handle from a `List.Windows` row id.
+pub fn window_id(id: str) -> u64 {
+    let digits: [u8] = id
+    let v: u64 = 0
+    for c in digits {
+        if c < 48u8 || c > 57u8 || v > 1000000000000000000u64 { return 0u64 }
+        v = v * 10u64 + (c - 48u8).to_u64()
+    }
+    v
 }

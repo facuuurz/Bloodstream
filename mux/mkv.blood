@@ -1,0 +1,281 @@
+namespace mux
+
+/// Longest cluster, in milliseconds. Block times are 16-bit offsets, so this also keeps them in range.
+priv const CLUSTER_MS: i64 = 2000
+/// Room for the SeekHead that is filled in when the file is finished.
+priv const SEEK_HEAD_SIZE: u64 = 80
+priv const VIDEO_TRACK: u8 = 1
+priv const AUDIO_TRACK: u8 = 2
+/// An 8-byte element size of all ones: "until the next element of this level".
+priv const UNKNOWN_SIZE: u64 = 0x01ff_ffff_ffff_ffff
+
+/// Writes Matroska. A file cut off at any point still plays; `finish` adds sizes, duration and cues.
+/// Every call appends to `out`; the caller writes `out` to the end of the file and clears it.
+pub struct MkvWriter {
+    priv video_info: Option<VideoInfo>
+    priv audio_info: Option<AudioInfo>
+    /// File length once everything handed out so far is written.
+    priv pos: u64
+    /// Offset of the first byte inside the Segment; element positions count from here.
+    priv segment: u64
+    priv info_at: u64
+    priv duration_at: u64
+    priv tracks_at: u64
+    priv clusters: Vec<Cluster>
+    priv cues: Vec<Cue>
+    priv end_ns: i64
+}
+
+/// `at` is the offset of the Cluster element, `time` its timestamp in milliseconds.
+@derive(Copy) priv struct Cluster { at: u64, time: i64 }
+
+@derive(Copy) priv struct Cue { time: u64, track: u8, cluster: u64 }
+
+/// A writer for the given tracks. Packets of a track that was not declared are ignored.
+pub fn MkvWriter.new(v: Option<mux.VideoInfo>, a: Option<mux.AudioInfo>) -> mux.MkvWriter {
+    MkvWriter {
+        video_info: v.clone()
+        audio_info: a.clone()
+        pos: 0
+        segment: 0
+        info_at: 0
+        duration_at: 0
+        tracks_at: 0
+        clusters: []
+        cues: []
+        end_ns: 0
+    }
+}
+
+/// Writes everything that precedes the first packet.
+pub fn MkvWriter.start(mut w: mux.MkvWriter, mut out: Vec<u8>) {
+    let base = out.len()
+    let header = open_element(mut out, 0x1a45_dfa3)
+    uint_element(mut out, 0x4286, 1)
+    uint_element(mut out, 0x42f7, 1)
+    uint_element(mut out, 0x42f2, 4)
+    uint_element(mut out, 0x42f3, 8)
+    string_element(mut out, 0x4282, "matroska")
+    uint_element(mut out, 0x4287, 4)
+    uint_element(mut out, 0x4285, 2)
+    close_element(mut out, header)
+
+    push_id(mut out, 0x1853_8067)
+    out.push_u64_be(UNKNOWN_SIZE)
+    let segment = out.len()
+    w.segment = w.pos + segment - base
+    void_element(mut out, SEEK_HEAD_SIZE)
+
+    w.info_at = w.pos + out.len() - base
+    let info = open_element(mut out, 0x1549_a966)
+    uint_element(mut out, 0x2a_d7b1, 1_000_000)
+    string_element(mut out, 0x4d80, "Blood OBS")
+    string_element(mut out, 0x5741, "Blood OBS")
+    w.duration_at = w.pos + out.len() - base
+    void_element(mut out, 11)
+    close_element(mut out, info)
+
+    w.tracks_at = w.pos + out.len() - base
+    let tracks = open_element(mut out, 0x1654_ae6b)
+    if w.video_info is .Some(v) { video_entry(v, mut out) }
+    if w.audio_info is .Some(a) { audio_entry(a, mut out) }
+    close_element(mut out, tracks)
+    w.pos += out.len() - base
+}
+
+/// Adds one packet. Packets of each track must come in decode order.
+pub fn MkvWriter.packet(mut w: mux.MkvWriter, p: mux.Packet, mut out: Vec<u8>) {
+    let video = p.track is .Video
+    if video && w.video_info.is_none() || !video && w.audio_info.is_none() { return }
+    let base = out.len()
+    let time = ms(p.pts)
+    let key_video = video && p.key
+    if w.needs_cluster(time, key_video) {
+        let start = std.num.max(time, 0)
+        let cluster = w.pos
+        w.clusters.push(Cluster { at: cluster, time: start })
+        push_id(mut out, 0x1f43_b675)
+        out.push_u64_be(UNKNOWN_SIZE)
+        uint_element(mut out, 0xe7, start.to_u64())
+        if key_video || w.video_info.is_none() {
+            let track = if video { VIDEO_TRACK } else { AUDIO_TRACK }
+            w.cues.push(Cue { time: start.to_u64(), track, cluster: cluster - w.segment })
+        }
+    }
+    let offset = time - w.clusters[w.clusters.len() - 1].time
+    push_id(mut out, 0xa3)
+    push_size(mut out, p.data.len() + 4)
+    out.push_byte(0x80 | (if video { VIDEO_TRACK } else { AUDIO_TRACK }))
+    out.push_u16_be(offset.to_u16())
+    out.push_byte(if p.key || !video { 0x80 } else { 0 })
+    out.push_bytes(p.data)
+    w.end_ns = std.num.max(w.end_ns, p.pts + p.dur)
+    w.pos += out.len() - base
+}
+
+priv fn MkvWriter.needs_cluster(w: MkvWriter, time: i64, key_video: bool) -> bool {
+    let n = w.clusters.len()
+    if n == 0 || key_video { return true }
+    let offset = time - w.clusters[n - 1].time
+    offset >= CLUSTER_MS || offset < 0 - CLUSTER_MS
+}
+
+/// Completes the file. Append `out` first, then apply `patches`.
+pub fn MkvWriter.finish(mut w: mux.MkvWriter, mut out: Vec<u8>, mut patches: Vec<mux.Patch>) {
+    let base = out.len()
+    let cues_at = w.pos
+    let n = w.clusters.len()
+    for i in 0..n {
+        let body = w.clusters[i].at + 12
+        let end = if i + 1 < n { w.clusters[i + 1].at } else { cues_at }
+        patches.push(size_patch(w.clusters[i].at + 4, end - body))
+    }
+    if !w.cues.is_empty() {
+        let cues = open_element(mut out, 0x1c53_bb6b)
+        for cue in w.cues {
+            let point = open_element(mut out, 0xbb)
+            uint_element(mut out, 0xb3, cue.time)
+            let position = open_element(mut out, 0xb7)
+            uint_element(mut out, 0xf7, cue.track.to_u64())
+            uint_element(mut out, 0xf1, cue.cluster)
+            close_element(mut out, position)
+            close_element(mut out, point)
+        }
+        close_element(mut out, cues)
+    }
+    w.pos += out.len() - base
+    patches.push(size_patch(w.segment - 8, w.pos - w.segment))
+
+    let duration: Vec<u8> = []
+    float_element(mut duration, 0x4489, w.end_ns.to_f64() / 1_000_000.0)
+    patches.push(Patch { at: w.duration_at, data: duration })
+
+    let seek: Vec<u8> = []
+    let head = open_element(mut seek, 0x114d_9b74)
+    seek_entry(mut seek, 0x1549_a966, w.info_at - w.segment)
+    seek_entry(mut seek, 0x1654_ae6b, w.tracks_at - w.segment)
+    if !w.cues.is_empty() { seek_entry(mut seek, 0x1c53_bb6b, cues_at - w.segment) }
+    close_element(mut seek, head)
+    void_element(mut seek, SEEK_HEAD_SIZE - seek.len())
+    patches.push(Patch { at: w.segment, data: seek })
+}
+
+priv fn size_patch(at: u64, size: u64) -> Patch {
+    let data: Vec<u8> = []
+    data.push_u64_be(size | 1u64 << 56)
+    Patch { at, data }
+}
+
+priv fn seek_entry(mut out: Vec<u8>, id: u32, at: u64) {
+    let seek = open_element(mut out, 0x4dbb)
+    push_id(mut out, 0x53ab)
+    push_size(mut out, 4)
+    out.push_u32_be(id)
+    uint_element(mut out, 0x53ac, at)
+    close_element(mut out, seek)
+}
+
+priv fn video_entry(v: VideoInfo, mut out: Vec<u8>) {
+    let entry = open_element(mut out, 0xae)
+    uint_element(mut out, 0xd7, VIDEO_TRACK.to_u64())
+    uint_element(mut out, 0x73c5, VIDEO_TRACK.to_u64())
+    uint_element(mut out, 0x83, 1)
+    uint_element(mut out, 0x9c, 0)
+    string_element(mut out, 0x22_b59c, "und")
+    string_element(mut out, 0x86, "V_MPEG4/ISO/AVC")
+    if v.fps_num > 0 {
+        uint_element(mut out, 0x23_e383, 1_000_000_000u64 * v.fps_den.to_u64() / v.fps_num.to_u64())
+    }
+    let avcc = open_element(mut out, 0x63a2)
+    out.push_bytes(avcc_record(v))
+    close_element(mut out, avcc)
+    let video = open_element(mut out, 0xe0)
+    uint_element(mut out, 0xb0, v.width.to_u64())
+    uint_element(mut out, 0xba, v.height.to_u64())
+    uint_element(mut out, 0x9a, 2)
+    // BT.709 matrix, transfer and primaries, limited range.
+    let colour = open_element(mut out, 0x55b0)
+    uint_element(mut out, 0x55b1, 1)
+    uint_element(mut out, 0x55b9, 1)
+    uint_element(mut out, 0x55ba, 1)
+    uint_element(mut out, 0x55bb, 1)
+    close_element(mut out, colour)
+    close_element(mut out, video)
+    close_element(mut out, entry)
+}
+
+priv fn audio_entry(a: AudioInfo, mut out: Vec<u8>) {
+    let entry = open_element(mut out, 0xae)
+    uint_element(mut out, 0xd7, AUDIO_TRACK.to_u64())
+    uint_element(mut out, 0x73c5, AUDIO_TRACK.to_u64())
+    uint_element(mut out, 0x83, 2)
+    uint_element(mut out, 0x9c, 0)
+    string_element(mut out, 0x22_b59c, "und")
+    string_element(mut out, 0x86, "A_AAC")
+    if a.rate > 0 { uint_element(mut out, 0x23_e383, 1024u64 * 1_000_000_000 / a.rate.to_u64()) }
+    let config = open_element(mut out, 0x63a2)
+    out.push_bytes(a.asc)
+    close_element(mut out, config)
+    let audio = open_element(mut out, 0xe1)
+    float_element(mut out, 0xb5, a.rate.to_f64())
+    uint_element(mut out, 0x9f, a.channels.to_u64())
+    close_element(mut out, audio)
+    close_element(mut out, entry)
+}
+
+// EBML
+
+/// Element IDs keep their length marker, so the leading zero bytes are the ones to leave out.
+priv fn push_id(mut out: Vec<u8>, id: u32) {
+    if id > 0xff_ffff { out.push_byte((id >> 24).to_u8()) }
+    if id > 0xffff { out.push_byte((id >> 16).to_u8()) }
+    if id > 0xff { out.push_byte((id >> 8).to_u8()) }
+    out.push_byte(id.to_u8())
+}
+
+/// The shortest size field. A value of all ones is reserved, so it takes one more byte.
+priv fn push_size(mut out: Vec<u8>, size: u64) {
+    let width = 1u64
+    while size >= (1u64 << (7 * width)) - 1 { width += 1 }
+    let marked = size | 1u64 << (7 * width)
+    for i in 0..width { out.push_byte((marked >> (8 * (width - 1 - i))).to_u8()) }
+}
+
+/// Opens a small element whose size is filled in by `close_element`.
+priv fn open_element(mut out: Vec<u8>, id: u32) -> u64 {
+    push_id(mut out, id)
+    let at = out.len()
+    out.push_u32_be(0)
+    at
+}
+
+priv fn close_element(mut out: Vec<u8>, at: u64) {
+    out.put_u32_be(at, (out.len() - at - 4).to_u32() | 0x1000_0000)
+}
+
+priv fn uint_element(mut out: Vec<u8>, id: u32, x: u64) {
+    push_id(mut out, id)
+    let width = 1u64
+    while width < 8 && x >> (8 * width) != 0 { width += 1 }
+    push_size(mut out, width)
+    for i in 0..width { out.push_byte((x >> (8 * (width - 1 - i))).to_u8()) }
+}
+
+priv fn float_element(mut out: Vec<u8>, id: u32, x: f64) {
+    push_id(mut out, id)
+    push_size(mut out, 8)
+    out.push_u64_be(x.to_bits())
+}
+
+priv fn string_element(mut out: Vec<u8>, id: u32, s: str) {
+    push_id(mut out, id)
+    push_size(mut out, s.len())
+    out.push_str(s)
+}
+
+/// Padding that takes exactly `total` bytes, at least 2 and fewer than 129.
+priv fn void_element(mut out: Vec<u8>, total: u64) {
+    push_id(mut out, 0xec)
+    push_size(mut out, total - 2)
+    push_zeros(mut out, total - 2)
+}

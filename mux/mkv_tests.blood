@@ -1,0 +1,162 @@
+namespace mux
+
+/// One element: its ID, where its body starts and its size. An unknown size is `.None`.
+priv struct Element { id: u32, body: u64, size: Option<u64> }
+
+priv fn element_at(d: [u8], at: u64) -> Element {
+    let id_width = d[at].leading_zeros().to_u64() + 1
+    let id = 0u32
+    for i in 0..id_width { id = id << 8 | d[at + i].to_u32() }
+    let from = at + id_width
+    let width = d[from].leading_zeros().to_u64() + 1
+    let size = 0u64
+    for i in 0..width { size = size << 8 | d[from + i].to_u64() }
+    let mask = (1u64 << (7 * width)) - 1
+    let value = size & mask
+    Element { id, body: from + width, size: if value == mask { .None } else { .Some(value) } }
+}
+
+priv fn uint_at(d: [u8], from: u64, size: u64) -> u64 {
+    let x = 0u64
+    for i in 0..size { x = x << 8 | d[from + i].to_u64() }
+    x
+}
+
+/// Bodies of the children called `id` between `from` and `to`. Clusters of unknown size are stepped into.
+priv fn children(d: [u8], from: u64, to: u64, id: u32) -> Vec<(u64, u64)> {
+    let found: Vec<(u64, u64)> = []
+    let at = from
+    while at < to {
+        let e = element_at(d, at)
+        let end = if e.size is .Some(size) { e.body + size } else { e.body }
+        if e.id == id { found.push((e.body, end)) }
+        at = end
+    }
+    found
+}
+
+/// The body range of the Segment.
+priv fn segment(d: [u8]) -> (u64, u64) {
+    let header = element_at(d, 0)
+    let e = element_at(d, header.body + (header.size ?? 0))
+    assert e.id == 0x1853_8067
+    (e.body, if e.size is .Some(size) { e.body + size } else { d.len() })
+}
+
+priv const CLUSTER: u32 = 0x1f43_b675
+
+priv fn mkv_file(mut w: MkvWriter, packets: [Packet]) -> Vec<u8> {
+    let file: Vec<u8> = []
+    w.start(mut file)
+    for p in packets { w.packet(p, mut file) }
+    let patches: Vec<Patch> = []
+    w.finish(mut file, mut patches)
+    for patch in patches {
+        for i in 0..patch.data.len() { file[patch.at + i] = patch.data[i] }
+    }
+    file
+}
+
+test "sizes take the fewest bytes and avoid the reserved all-ones value" {
+    let out: Vec<u8> = []
+    push_size(mut out, 0)
+    push_size(mut out, 126)
+    push_size(mut out, 127)
+    push_size(mut out, 16_382)
+    push_size(mut out, 16_383)
+    assert std.bytes.eq(out, b"\x80\xfe\x40\x7f\x7f\xfe\x20\x3f\xff")
+}
+
+test "a finished file has true sizes, a duration and cues that point at clusters" {
+    let packets: Vec<Packet> = []
+    for i in 0..90i64 { packets.push(frame(i * FRAME, i * FRAME, i % 45 == 0, 20)) }
+    let w = MkvWriter.new(.Some(video()), .None)
+    let file = mkv_file(mut w, packets)
+    let (from, to) = segment(file)
+    assert to == file.len()
+    let clusters = children(file, from, to, CLUSTER)
+    assert clusters.len() == 2
+    assert children(file, clusters[0].0, clusters[0].1, 0xa3).len() == 45
+    let (info, info_end) = children(file, from, to, 0x1549_a966)[0]
+    let (at, _) = children(file, info, info_end, 0x4489)[0]
+    let duration = std.f64.from_bits(std.bytes.load_u64_be(file, at))
+    assert duration > 2999.9 && duration < 3000.1
+
+    let (cues, cues_end) = children(file, from, to, 0x1c53_bb6b)[0]
+    let points = children(file, cues, cues_end, 0xbb)
+    assert points.len() == 2
+    let (time, time_end) = children(file, points[1].0, points[1].1, 0xb3)[0]
+    assert uint_at(file, time, time_end - time) == 1500
+    let (position, position_end) = children(file, points[1].0, points[1].1, 0xb7)[0]
+    let (cluster, cluster_end) = children(file, position, position_end, 0xf1)[0]
+    assert from + uint_at(file, cluster, cluster_end - cluster) + 12 == clusters[1].0
+}
+
+test "the seek head leads to the info, the tracks and the cues" {
+    let w = MkvWriter.new(.Some(video()), .Some(audio()))
+    let file = mkv_file(mut w, [frame(0, 0, true, 5), sound(0)])
+    let (from, to) = segment(file)
+    let (head, head_end) = children(file, from, to, 0x114d_9b74)[0]
+    let ids: Vec<u32> = []
+    for (seek, seek_end) in children(file, head, head_end, 0x4dbb) {
+        let (id, _) = children(file, seek, seek_end, 0x53ab)[0]
+        let (at, at_end) = children(file, seek, seek_end, 0x53ac)[0]
+        ids.push(std.bytes.load_u32_be(file, id))
+        assert element_at(file, from + uint_at(file, at, at_end - at)).id == std.bytes.load_u32_be(file, id)
+    }
+    assert ids == [0x1549_a966u32, 0x1654_ae6b, 0x1c53_bb6b]
+}
+
+test "an unfinished file holds only unknown sizes, so a cut leaves it readable" {
+    let w = MkvWriter.new(.Some(video()), .None)
+    let out: Vec<u8> = []
+    w.start(mut out)
+    w.packet(frame(0, 0, true, 5), mut out)
+    w.packet(frame(FRAME, FRAME, false, 5), mut out)
+    let header = element_at(out, 0)
+    let top = element_at(out, header.body + (header.size ?? 0))
+    assert top.size.is_none()
+    let clusters = children(out, top.body, out.len(), CLUSTER)
+    assert clusters.len() == 1
+    assert clusters[0].0 == clusters[0].1
+    // A placeholder must not claim a duration or cues that are not there.
+    assert children(out, top.body, out.len(), 0x114d_9b74).len() == 0
+    let (info, info_end) = children(out, top.body, out.len(), 0x1549_a966)[0]
+    assert children(out, info, info_end, 0x4489).len() == 0
+}
+
+test "clusters start at key frames and never run past two seconds" {
+    let packets: Vec<Packet> = []
+    for i in 0..150i64 { packets.push(frame(i * FRAME, i * FRAME, i == 0 || i == 30, 20)) }
+    let w = MkvWriter.new(.Some(video()), .None)
+    let file = mkv_file(mut w, packets)
+    let (from, to) = segment(file)
+    let times: Vec<u64> = []
+    for (at, end) in children(file, from, to, CLUSTER) {
+        let (time, time_end) = children(file, at, end, 0xe7)[0]
+        times.push(uint_at(file, time, time_end - time))
+    }
+    assert times == [0u64, 1000, 3000]
+}
+
+test "blocks carry signed offsets from the cluster, the track and the key flag" {
+    let w = MkvWriter.new(.Some(video()), .Some(audio()))
+    let late = sound(0)
+    late.pts = 990_000_000
+    let file = mkv_file(mut w, [frame(1_000_000_000, 1_000_000_000, true, 3), late, frame(1_033_000_000, 1_033_000_000, false, 3)])
+    let (from, to) = segment(file)
+    let (at, end) = children(file, from, to, CLUSTER)[0]
+    let blocks = children(file, at, end, 0xa3)
+    assert std.bytes.eq(file[blocks[0].0..blocks[0].0 + 4], b"\x81\x00\x00\x80")
+    assert std.bytes.eq(file[blocks[1].0..blocks[1].1], b"\x82\xff\xf6\x80\x01\x02\x03\x04")
+    assert std.bytes.eq(file[blocks[2].0..blocks[2].0 + 4], b"\x81\x00\x21\x00")
+}
+
+test "audio alone gets cues of its own" {
+    let packets = [sound(i.to_i64()) for i in 0..200]
+    let w = MkvWriter.new(.None, .Some(audio()))
+    let file = mkv_file(mut w, packets)
+    let (from, to) = segment(file)
+    let (cues, cues_end) = children(file, from, to, 0x1c53_bb6b)[0]
+    assert children(file, cues, cues_end, 0xbb).len() == 3
+}

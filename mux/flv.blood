@@ -1,0 +1,82 @@
+namespace mux
+
+@derive(Copy, Eq) pub enum FlvTag { Audio, Video, Script }
+
+priv fn FlvTag.code(kind: FlvTag) -> u8 { match kind { .Audio => 8, .Video => 9, .Script => 18 } }
+
+/// AVC sequence header payload. Send it once before any video.
+pub fn flv_video_header(v: mux.VideoInfo, mut out: Vec<u8>) {
+    out.push_bytes([0x17u8, 0, 0, 0, 0])
+    out.push_bytes(avcc_record(v))
+}
+
+/// Video payload. Its tag or message timestamp is `mux.ms(p.dts)`; the payload carries `pts - dts`.
+pub fn flv_video(p: mux.Packet, mut out: Vec<u8>) {
+    out.push_byte(if p.key { 0x17 } else { 0x27 })
+    out.push_byte(1)
+    out.push_u24_be((ms(p.pts) - ms(p.dts)).to_u32() & 0xff_ffff)
+    out.push_bytes(p.data)
+}
+
+/// AAC sequence header payload. Send it once before any audio.
+pub fn flv_audio_header(a: mux.AudioInfo, mut out: Vec<u8>) {
+    out.push_bytes([0xafu8, 0])
+    out.push_bytes(a.asc)
+}
+
+pub fn flv_audio(p: mux.Packet, mut out: Vec<u8>) {
+    out.push_bytes([0xafu8, 1])
+    out.push_bytes(p.data)
+}
+
+/// The `onMetaData` script payload. Bitrates are in kbit/s.
+pub fn flv_metadata(v: Option<mux.VideoInfo>, a: Option<mux.AudioInfo>, v_kbps: u32, a_kbps: u32, mut out: Vec<u8>) {
+    amf_string(mut out, "onMetaData")
+    let count = 1u32 + (if v.is_some() { 5u32 } else { 0u32 }) + (if a.is_some() { 5u32 } else { 0u32 })
+    out.push_byte(8)
+    out.push_u32_be(count)
+    if v is .Some(info) {
+        number_field(mut out, "width", info.width.to_f64())
+        number_field(mut out, "height", info.height.to_f64())
+        number_field(mut out, "videodatarate", v_kbps.to_f64())
+        number_field(mut out, "framerate", info.fps_num.to_f64() / std.num.max(info.fps_den, 1).to_f64())
+        number_field(mut out, "videocodecid", 7.0)
+    }
+    if a is .Some(info) {
+        number_field(mut out, "audiodatarate", a_kbps.to_f64())
+        number_field(mut out, "audiosamplerate", info.rate.to_f64())
+        number_field(mut out, "audiosamplesize", 16.0)
+        amf_key(mut out, "stereo")
+        amf_bool(mut out, info.channels > 1)
+        number_field(mut out, "audiocodecid", 10.0)
+    }
+    amf_key(mut out, "encoder")
+    amf_string(mut out, "Blood OBS")
+    amf_object_end(mut out)
+}
+
+priv fn number_field(mut out: Vec<u8>, key: str, x: f64) {
+    amf_key(mut out, key)
+    amf_number(mut out, x)
+}
+
+/// The start of a .flv file.
+pub fn flv_file_header(has_video: bool, has_audio: bool, mut out: Vec<u8>) {
+    out.push_str("FLV")
+    out.push_byte(1)
+    out.push_byte((if has_audio { 4u8 } else { 0u8 }) | (if has_video { 1u8 } else { 0u8 }))
+    out.push_u32_be(9)
+    out.push_u32_be(0)
+}
+
+/// One complete .flv tag around a payload from the functions above.
+pub fn flv_file_tag(kind: mux.FlvTag, ts_ms: u32, body: [u8], mut out: Vec<u8>) {
+    let size = body.len().to_u32()
+    out.push_byte(kind.code())
+    out.push_u24_be(size)
+    out.push_u24_be(ts_ms & 0xff_ffff)
+    out.push_byte((ts_ms >> 24).to_u8())
+    out.push_u24_be(0)
+    out.push_bytes(body)
+    out.push_u32_be(size + 11)
+}

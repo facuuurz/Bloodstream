@@ -1,0 +1,219 @@
+namespace dsp
+
+/// Alternates 0.5 s pauses and 0.5 s phrases of a gliding, vibrating voice with a
+/// syllable rhythm, as `(pcm, voiced)` where `voiced` marks the loud part of each syllable.
+priv fn synthetic_speech(frames: u64) -> (Vec<f32>, Vec<bool>) {
+    let pcm = Vec.filled(2 * frames, 0.0f32)
+    let voiced = Vec.filled(frames, false)
+    let phase: f64 = 0.0
+    for f in 0..frames {
+        let t = f.to_f64() / 48000.0
+        phase += (130.0 + 20.0 * std.f64.sin(std.f64.TAU * 0.7 * t) + 3.0 * std.f64.sin(std.f64.TAU * 5.0 * t)) / 48000.0
+        phase -= std.f64.floor(phase)
+        let in_phrase = (f / 24000) % 2 == 1
+        if in_phrase {
+            let syllable = std.f64.sin(std.f64.PI * 4.0 * (t - std.f64.floor(t)))
+            let loudness = syllable * syllable
+            let sum: f64 = 0.0
+            for h in 1u64..=24 {
+                let hz = 130.0 * h.to_f64()
+                // Two formants over a falling spectrum.
+                let near_first = (hz - 600.0) / 250.0
+                let near_second = (hz - 1700.0) / 350.0
+                let weight = 0.25 / h.to_f64() + 0.5 * std.f64.exp(-near_first * near_first) + 0.25 * std.f64.exp(-near_second * near_second)
+                sum += weight * std.f64.sin(std.f64.TAU * phase * h.to_f64())
+            }
+            pcm[2 * f] = (0.12 * loudness * sum).to_f32()
+            pcm[2 * f + 1] = pcm[2 * f]
+            voiced[f] = loudness > 0.3
+        }
+    }
+    (pcm, voiced)
+}
+
+/// Level in dB of the frames of `pcm` where `mask`, delayed by `lag`, equals `want`.
+priv fn level_where(pcm: [f32], mask: [bool], want: bool, from: u64, lag: u64) -> f32 {
+    let sum: f64 = 0.0
+    let count: u64 = 0
+    for f in from..pcm.len() / 2 - lag {
+        if mask[f] == want {
+            let x = pcm[2 * (f + lag)].to_f64()
+            sum += x * x
+            count += 1
+        }
+    }
+    lin_to_db(std.f64.sqrt(sum / count.to_f64()).to_f32())
+}
+
+/// Marks the middle of each pause, away from the phrases around it.
+priv fn pauses(frames: u64) -> Vec<bool> {
+    [(f / 24000) % 2 == 0 && f % 24000 > 4800 && f % 24000 < 21600 for f in 0..frames]
+}
+
+test "denoiser quiets pauses and keeps the voice" (seed: u64) {
+    let frames: u64 = 8 * 48000
+    let (clean, voiced) = synthetic_speech(frames)
+    let voice_db = level_where(clean, voiced, true, 0, 0)
+    // From a hissy microphone to a noisy room.
+    let snr_db = 25.0 - 2.0 * seed.to_f32()
+    let noise_level = db_to_lin(voice_db - snr_db) * std.f32.sqrt(3.0)
+    let rng = TestNoise { state: seed + 1 }
+    let noisy = clean.clone()
+    for i in 0..2 * frames { noisy[i] = noisy[i] + noise_level * rng.next_sample() }
+
+    let d = Denoiser.new()
+    let out = noisy.clone()
+    d.process(mut out)
+    let lag = d.latency_frames()
+    let settled: u64 = 2 * 48000
+    let quiet = pauses(frames)
+    let noise_before = level_where(noisy, quiet, true, settled, 0)
+    let noise_after = level_where(out, quiet, true, settled, lag)
+    let voice_after = level_where(out, voiced, true, settled, lag)
+    let voice_before = level_where(clean, voiced, true, settled, 0)
+    let improvement = (voice_after - noise_after) - (level_where(noisy, voiced, true, settled, 0) - noise_before)
+    assert improvement >= 8.0
+    assert noise_before - noise_after < 19.0
+    assert near(voice_after, voice_before, 2.0)
+}
+
+test "denoiser residue has no musical noise" {
+    let rng = TestNoise { state: 5 }
+    let pcm = [0.05 * rng.next_sample() for _ in 0u64..2 * 6 * 48000]
+    let was = pcm.clone()
+    let d = Denoiser.new()
+    d.process(mut pcm)
+    // Isolated tones would make the level of short stretches jump around; steady hiss doesn't.
+    let lowest: f32 = 0.0
+    let highest: f32 = -120.0
+    let at: u64 = 2 * 2 * 48000
+    while at + 2048 <= pcm.len() {
+        let change = rms_db(pcm[at..at + 2048]) - rms_db(was[at - 2048..at])
+        lowest = std.f32.min(lowest, change)
+        highest = std.f32.max(highest, change)
+        at += 2048
+    }
+    assert lowest > -20.0 && highest < -14.0
+}
+
+test "denoiser reconstructs perfectly while its gains are 1" {
+    let rng = TestNoise { state: 9 }
+    let pcm = [0.5 * rng.next_sample() for _ in 0u64..2 * 20000]
+    let was = pcm.clone()
+    let d = Denoiser.new()
+    d.floor = 1.0
+    d.process(mut pcm)
+    assert d.learned > 50
+    let lag = 2 * d.latency_frames()
+    let worst = peak_of(pcm[0..lag])
+    for i in lag..pcm.len() { worst = std.f32.max(worst, (pcm[i] - was[i - lag]).abs()) }
+    assert worst < 2.0e-6
+}
+
+test "denoiser output does not depend on the block size" {
+    let rng = TestNoise { state: 4 }
+    let whole = [0.1 * rng.next_sample() for _ in 0u64..2 * 30000]
+    let split = whole.clone()
+    let a = Denoiser.new()
+    a.process(mut whole)
+    let b = Denoiser.new()
+    let at: u64 = 0
+    let turn: u64 = 0
+    while at < 30000 {
+        let n = std.num.min(block_len(turn), 30000 - at)
+        b.process(mut split[2 * at..2 * (at + n)])
+        at += n
+        turn += 1
+    }
+    assert split == whole
+}
+
+test "denoiser keeps the channels apart" {
+    let d = Denoiser.new()
+    let (pcm, _) = synthetic_speech(96000)
+    for f in 0..96000 { pcm[2 * f + 1] = -0.25 * pcm[2 * f] }
+    d.process(mut pcm)
+    assert peak_of(pcm) > 0.05
+    for f in 0..96000 { assert near(pcm[2 * f + 1], -0.25 * pcm[2 * f], 1.0e-6) }
+}
+
+test "denoiser adapts to noise that starts after digital silence" {
+    let d = Denoiser.new()
+    let silent = constant(0.0, 48000)
+    d.process(mut silent)
+    assert peak_of(silent) == 0.0
+    let rng = TestNoise { state: 3 }
+    let pcm = [0.05 * rng.next_sample() for _ in 0u64..2 * 48000]
+    let was = rms_db(pcm)
+    d.process(mut pcm)
+    assert rms_db(pcm[48000..96000]) < was - 14.0
+}
+
+test "denoiser recovers from samples that are not finite or absurdly large" {
+    let d = Denoiser.new()
+    let rng = TestNoise { state: 8 }
+    let pcm = [0.05 * rng.next_sample() for _ in 0u64..2 * 4 * 48000]
+    let was = rms_db(pcm)
+    pcm[10001] = std.f32.NAN
+    pcm[20000] = std.f32.INFINITY
+    pcm[30000] = std.f32.MAX
+    d.process(mut pcm)
+    for x in pcm { assert std.f32.is_finite(x) }
+    assert rms_db(pcm[288000..384000]) < was - 14.0
+}
+
+test "switching the denoiser never clicks and off means untouched" {
+    let d = Denoiser.new()
+    let frames: u64 = 48000 * 4
+    let pcm = tone(300.0, 0.5, frames)
+    let was = pcm.clone()
+    let at: u64 = 0
+    while at < frames {
+        if at == 48000 || at == 48000 * 3 { d.set_enabled(false) }
+        if at == 48000 * 2 { d.set_enabled(true) }
+        // Changing one's mind mid-way must be just as smooth.
+        if at == 48000 * 2 + 480 { d.set_enabled(false) }
+        if at == 48000 * 2 + 960 { d.set_enabled(true) }
+        d.process(mut pcm[2 * at..2 * (at + 480)])
+        at += 480
+    }
+    // The tone's own steepest step is 0.0196.
+    assert max_step(pcm[2048..2 * frames]) < 0.021
+    let from = 2 * (48000 + 720)
+    assert pcm[from..2 * 96000] == was[from - 2048..2 * 96000 - 2048]
+}
+
+test "switching a denoiser whose gains are 1 changes nothing" {
+    let d = Denoiser.new()
+    d.floor = 1.0
+    let rng = TestNoise { state: 12 }
+    let frames: u64 = 48000
+    let pcm = [0.5 * rng.next_sample() for _ in 0..2 * frames]
+    let was = pcm.clone()
+    let at: u64 = 0
+    let turn: u64 = 0
+    while at < frames {
+        d.set_enabled(turn % 14 < 6)
+        let n = std.num.min(block_len(turn), frames - at)
+        d.process(mut pcm[2 * at..2 * (at + n)])
+        at += n
+        turn += 1
+    }
+    for i in 2048..2 * frames { assert near(pcm[i], was[i - 2048], 2.0e-6) }
+}
+
+test "denoiser that starts in the middle of a word unlearns it in the first pause" {
+    let rng = TestNoise { state: 21 }
+    let frames: u64 = 96000
+    let pcm = tone(700.0, 0.3, frames)
+    for f in 0..frames {
+        let speaking = f < 24000 || f >= 48000
+        for i in 2 * f..2 * f + 2 {
+            pcm[i] = (if speaking { pcm[i] } else { 0.0 }) + 0.003 * rng.next_sample()
+        }
+    }
+    let was = pcm.clone()
+    let d = Denoiser.new()
+    d.process(mut pcm)
+    assert near(rms_db(pcm[2 * 52000..2 * 60000]), rms_db(was[2 * 52000..2 * 60000]), 1.0)
+}

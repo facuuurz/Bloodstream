@@ -1,0 +1,186 @@
+namespace studio
+
+fn load(text: str) -> Project {
+    match from_json(text) {
+        .Ok(p) => p
+        .Err(e) => Project { name: "error: ${e.message()}" }
+    }
+}
+
+test "random projects survive a round trip" (seed: u64, mut t: std.Tape) {
+    for _ in 0..12 {
+        let p = random_project(mut t, 60)
+        assert from_json(to_json(p)) == .Ok(p)
+    }
+}
+
+test "repair leaves valid projects alone" (seed: u64, mut t: std.Tape) {
+    let p = random_project(mut t, 120)
+    let q = p.clone()
+    q.repair()
+    assert p == q
+}
+
+test "the file is readable and versioned" {
+    let text = to_json(Project.starter())
+    assert text.starts_with("{\n  \"schema\": 1,\n  \"name\": \"Untitled\"")
+    assert text.contains("\"type\": \"display\"")
+}
+
+test "missing fields get defaults and unknown ones are ignored" {
+    let p = load(r##"{"schema": 1, "future": {"a": [1, 2]}, "scenes": [
+        {"id": 5, "name": "Main", "glow": true, "items": [
+            {"id": 6, "source": {"type": "webcam"}, "crop": null, "opacity": "high"},
+            {"id": 7, "source": {"type": "hologram"}},
+            {"id": 8},
+            {"id": 9, "source": {"type": "color", "color": "#FF8000"}}
+        ]}
+    ]}"##)
+    assert broken_rule(p) == ""
+    assert p.canvas_w == 1920 && p.program == 5 && p.preview == 5
+    assert p.scenes[0].items.len() == 2
+    assert p.scenes[0].items[0] == Item { id: 6, name: "Webcam", kind: .Webcam { device: "" } }
+    assert p.scenes[0].items[1].kind == .Color { rgba: 0xFF8000FF }
+    assert p.next_id == 10
+}
+
+test "bad numbers are limited" {
+    let p = load(r#"{"schema": 1, "canvas_w": -5, "canvas_h": 1e999, "transition": {"kind": "zoom", "ms": 1e12},
+        "scenes": [{"id": 1, "hotkey": 77, "items": [{"id": 2, "source": {"type": "image"},
+        "transform": {"cx": -1e999, "cy": 1e300, "w": -4, "h": 1e999, "rot": -90},
+        "crop": {"l": 2, "r": 2, "t": -1}, "opacity": 9, "radius": -9, "native_w": 1e20}]}],
+        "channels": [{"id": 3, "name": "a", "db": 1e999, "filters": {"comp_ratio": -4}}]}"#)
+    assert broken_rule(p) == ""
+    assert p.canvas_w == 16 && p.canvas_h == 16384
+    assert p.transition == Transition { kind: .Zoom, ms: MAX_TRANSITION_MS }
+    let it = p.scenes[0].items[0]
+    assert it.xf == Transform { cx: -MAX_COORD, cy: MAX_COORD, w: 0.0, h: MAX_COORD, rot: 270.0 }
+    assert it.opacity == 1.0 && it.radius == 0.0 && it.native_w == MAX_NATIVE
+    assert p.channels[0].db == MAX_DB && p.channels[0].filters.comp_ratio == 1.0
+}
+
+test "broken references are repaired" {
+    let p = load(r#"{"schema": 1, "program": 44, "preview": 1, "studio_mode": true, "next_id": 1, "scenes": [
+        {"id": 1, "name": "A", "hotkey": 2, "items": [{"id": 1, "name": "x", "source": {"type": "image"}}]},
+        {"id": 1, "name": "A", "hotkey": 2},
+        {"id": 18446744073709551615, "name": "A"},
+        {"id": "x", "name": ""}
+    ]}"#)
+    assert broken_rule(p) == ""
+    assert p.program == 1 && p.preview == 1
+    assert [s.name.clone() for s in p.scenes] == ["A", "A 2", "A 3", "Scene"]
+    assert [s.hotkey for s in p.scenes] == [2u8, 0, 0, 0]
+    let id = p.add_scene("new")
+    assert p.scene(id) == .Some(4)
+    assert broken_rule(p) == ""
+}
+
+test "an empty project gets a scene" {
+    let p = load(r#"{"schema": 1}"#)
+    assert broken_rule(p) == ""
+    assert p.scenes.len() == 1
+    assert p.name == "Untitled"
+}
+
+test "other files are refused with a reason" {
+    assert from_json(r#"{"name": "left-pad", "version": "1.0.0"}"#) == .Err(.NotOurs)
+    assert from_json("[1, 2]") == .Err(.NotOurs)
+    assert from_json("12") == .Err(.NotOurs)
+    assert from_json(r#"{"schema": 99}"#) == .Err(.TooNew { schema: 99 })
+    assert from_json("").is_err()
+    assert from_json("{\"schema\": 1,").is_err()
+    assert from_json(std.text.repeat("[", 100000)).is_err()
+    let e = StoreError.TooNew { schema: 99 }
+    assert e.message().contains("99")
+}
+
+test "many equal names load quickly and stay unique" {
+    let text = "{\"schema\":1,\"scenes\":["
+    for i in 0..3000 { text.push(if i == 0 { "{\"name\":\"A\"}" } else { ",{\"name\":\"A\"}" }) }
+    text.push("]}")
+    let p = load(text)
+    assert p.scenes.len() == 3000
+    assert broken_rule(p) == ""
+}
+
+/// `text` with a few bytes changed, removed, doubled or cut off.
+fn mutate(text: str, mut t: std.Tape) -> str {
+    let b = std.bytes.of_str(text)
+    if t.pick(4) == 0 { b.truncate(t.pick(b.len())) }
+    let swaps = ["-1", "1e999", "null", "[]", "{}", "\"\"", "18446744073709551616", "true", "0", "-0.0", "\"\\ud800\""]
+    for _ in 0..t.pick(6) {
+        if b.is_empty() { break }
+        let at = t.pick(b.len())
+        match t.pick(3) {
+            0 => { b[at] = t.draw<u8>() }
+            1 => { let _ = b.try_remove(at) }
+            _ => {
+                // Replace a whole number, which usually leaves valid JSON with a hostile value.
+                let from = at
+                while from < b.len() && !(b[from] >= 48 && b[from] <= 57) { from = from + 1 }
+                let to = from
+                while to < b.len() && ((b[to] >= 48 && b[to] <= 57) || b[to] == 46) { to = to + 1 }
+                let next: Vec<u8> = []
+                next.push_bytes(b.view_of()[0..from])
+                next.push_str(swaps[t.pick(swaps.len())])
+                next.push_bytes(b.view_of()[to..b.len()])
+                b = next
+            }
+        }
+    }
+    std.text.from_utf8_lossy(b)
+}
+
+test "damaged files never trap and never load as broken projects" (seed: u64, mut t: std.Tape) {
+    let text = to_json(random_project(mut t, 25))
+    let loaded: u64 = 0
+    for _ in 0..150 {
+        match from_json(mutate(text, mut t)) {
+            .Ok(p) => {
+                loaded = loaded + 1
+                assert broken_rule(p) == ""
+                let edited = p.clone()
+                for _ in 0..5 { random_edit(mut edited, mut t) }
+                assert broken_rule(edited) == ""
+                assert from_json(to_json(p)) == .Ok(p)
+            }
+            .Err(_) => {}
+        }
+        let _ = Settings.from_json(mutate(text, mut t))
+    }
+    assert loaded > 10
+}
+
+test "every truncation is an error, not a trap" {
+    let text = to_json(Project.starter())
+    for i in 0..text.len() - 1 { assert from_json(text[0..i]).is_err() }
+}
+
+test "settings round trip" {
+    let s = Settings.default()
+    assert Settings.from_json(s.to_json()) == .Ok(s)
+    let other = Settings {
+        out_dir: "D:\\Videos\\caf\u{e9}", container: .FragmentedMp4, fps: 25, out_w: 1080, out_h: 1920, video_kbps: 8000
+        audio_kbps: 128, encoder: "NVIDIA H.264", replay_s: 60, cursor_fx: false, zoom: true, keys: true
+        service: .Custom, stream_url: "rtmp://example.test/live"
+    }
+    assert Settings.from_json(other.to_json()) == .Ok(other)
+}
+
+test "settings are limited and defaulted" {
+    let .Ok(s) = Settings.from_json(r#"{"schema": 1, "fps": 58, "replay_s": 1000, "out_w": 0, "out_h": 721,
+        "video_kbps": 1e999, "audio_kbps": -3, "container": "avi", "service": 4}"#) else { assert false; return }
+    assert s.fps == 60 && s.replay_s == 60 && s.out_w == 16 && s.out_h == 720
+    assert s.video_kbps == 200000 && s.audio_kbps == 64
+    assert s.container == .Mp4 && s.service == .Twitch && s.cursor_fx
+    assert Settings.from_json("{}") == .Err(.NotOurs)
+}
+
+test "a stream key in the file is dropped" {
+    let .Ok(s) = Settings.from_json(r#"{"schema": 1, "stream_key": "live_s3cret", "key": "live_s3cret"}"#) else {
+        assert false
+        return
+    }
+    let text = s.to_json()
+    assert !text.contains("s3cret") && !text.contains("stream_key")
+}

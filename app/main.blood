@@ -1,65 +1,10 @@
 namespace app
 
-@derive(Copy, Eq) pub enum Msg { Quit, Vol(f32), Pick }
-
-@derive(Copy) pub struct S { live: ui.ImageId, vol: f32 = 0.5, fps: u64 = 0, frames: u64 = 0 }
-
-fn draw(s: S, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(12.0) })
-    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
-        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
-        v.text("title", "Blood OBS probe  fps ${s.fps}  frames ${s.frames}", ui.StyleId.none())
-        v.image("live", ui.Size { w: 960.0, h: 540.0 }, s.live)
-        ui.kit.button(mut v, "b", "Record", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Pick)
+/// `blood-obs` opens the studio. `blood-obs record <out>` and friends drive the engine without a window;
+/// `blood-obs help` lists them.
+pub fn main() -> u8 {
+    provide { std.sys.Host, media.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() > 0u64 { headless(args) } else { 0u8 }
     }
-}
-
-fn on(mut s: S, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg { .Quit => cmds.quit(), .Vol(x) => s.vol = x, .Pick => {} }
-    move cmds
-}
-
-fn paint(mut px: Vec<u8>, w: u64, h: u64, f: u64) {
-    let i: u64 = 0
-    for y in 0..h { for x in 0..w {
-        px[i] = ((x + f * 4u64) & 255u64).to_u8()
-        px[i + 1u64] = ((y + f) & 255u64).to_u8()
-        px[i + 2u64] = 40u8
-        px[i + 3u64] = 255u8
-        i += 4u64
-    } }
-}
-
-pub fn main() -> u8 { provide { ui.WindowHost } { run() } }
-
-fn run() -> u8 needs { ui.WindowHost } {
-    let sh = ui.Window.open(1280.0, 720.0, "Blood OBS", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
-    if !sh.is_open() { return 2u8 }
-    let slot = ui.ExternalSlot { raw: 1u32 }
-    let s = S { live: ui.ImageId.external(slot) }
-    let w = ui.Scene.open<Msg>(256, 1280.0, 720.0)
-    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-    let text = ui.OutlineText { advance: 8.5 }
-    let px: Vec<u8> = Vec.filled<u8>(1280u64 * 720u64 * 4u64, 0u8)
-    let t0 = std.perf.now_ns()
-    let open = true
-    while open {
-        open = {
-            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
-            sh.poll_inputs_with(1u64, mut into, mut w, mut s, text, draw, on)
-        }
-        if open {
-            paint(mut px, 1280u64, 720u64, s.frames)
-            let _ = sh.upload_external(slot, px.view_of(), 1280u64, 720u64, ui.PixelOrder.Bgra8)
-            s.frames += 1
-            s.fps = s.frames * 1000000000u64 / (std.perf.now_ns() - t0 + 1u64)
-            w.invalidate()
-            let kind = w.step_with(s, mut sh, text, draw)
-            let _ = sh.present(mut w, kind, true)
-            if s.frames == 400u64 { let _ = sh.screenshot("shot.png"); open = false }
-        }
-    }
-    sh.close()
-    0u8
 }

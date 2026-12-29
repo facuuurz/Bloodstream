@@ -1,0 +1,429 @@
+namespace dsp
+
+/// Window length, also the latency.
+priv const FRAME: u64 = 1024
+priv const HOP: u64 = 256
+/// Hops per window.
+priv const OVERLAP: u64 = 4
+/// Bins from 0 Hz to half the sample rate.
+priv const BINS: u64 = 513
+/// `BINS` rounded up to whole SIMD vectors.
+priv const LANES: u64 = 520
+/// Where bin 0 sits in spectra with room for neighbours on both sides.
+priv const PAD: u64 = 8
+
+/// Lowest gain, -18 dB: some noise stays, so the background doesn't pump between words.
+priv const DENOISE_FLOOR: f32 = 0.125_892_5
+/// Largest amplitude taken in, which keeps powers finite.
+priv const DENOISE_MAX: f32 = 1.0e6
+/// Below this peak a hop counts as digital silence and teaches nothing about the noise.
+priv const DIGITAL_SILENCE: f32 = 1.0e-7
+/// Added to noise powers so clean signals divide safely.
+priv const POWER_EPSILON: f32 = 1.0e-10
+
+/// Smoothing of the power whose minimum is tracked.
+priv const POWER_KEEP: f32 = 0.9
+/// Hops before the older half of the minimum search is dropped (0.8 s).
+priv const MINIMUM_HOPS: u64 = 150
+/// A bin this far above its recent minimum holds speech.
+priv const SPEECH_RATIO: f32 = 5.0
+priv const PRESENCE_KEEP: f32 = 0.6
+priv const NOISE_KEEP: f32 = 0.985
+/// The noise never exceeds its recent minimum by more than this, so speech that is already running
+/// when the denoiser starts is unlearned in the first pause.
+priv const NOISE_OVER_MINIMUM: f32 = 4.0
+
+/// Weight of the previous hop in the decision-directed signal-to-noise estimate.
+priv const DECISION_KEEP: f32 = 0.98
+/// Lowest signal-to-noise estimate (-20 dB).
+priv const SNR_MIN: f32 = 0.01
+priv const SNR_MAX: f32 = 1.0e6
+/// Share of a falling gain kept per hop.
+priv const GAIN_KEEP: f32 = 0.5
+
+/// Suppresses steady background noise around speech.
+///
+/// Works on overlapping spectra: the noise in each bin is tracked through minimum statistics, and a
+/// log-spectral amplitude gain turns bins without speech down by up to 18 dB. Both channels share one
+/// gain per bin, so the stereo image stays put.
+pub struct Denoiser {
+    priv fft: Fft
+    priv window: Vec<f32>
+    /// The window again, scaled so that analysis, transform and overlap add up to 1.
+    priv synthesis: Vec<f32>
+    /// Slot of bin `k` and of its mirror `FRAME - k`.
+    priv slot: Vec<u32>
+    priv mirror: Vec<u32>
+    priv lsa: Vec<f32>
+
+    /// The last `FRAME` input frames, per channel, circular by hops.
+    priv past_l: Vec<f32>
+    priv past_r: Vec<f32>
+    /// Overlapping output still being summed, laid out like the past.
+    priv sum_l: Vec<f32>
+    priv sum_r: Vec<f32>
+    /// The finished hop being played.
+    priv out_l: Vec<f32>
+    priv out_r: Vec<f32>
+    /// Hop of the circular buffers being filled, and frames already in it.
+    priv hop: u64
+    priv filled: u64
+    priv hop_peak: f32
+    /// Hops in a row with and without sound.
+    priv live_hops: u64
+    priv silent_hops: u64
+
+    priv re: Vec<f32>
+    priv im: Vec<f32>
+    priv power: Vec<f32>
+    priv smooth: Vec<f32>
+    priv minimum: Vec<f32>
+    priv next_minimum: Vec<f32>
+    priv minimum_age: u64
+    priv presence: Vec<f32>
+    priv noise: Vec<f32>
+    /// Hops the noise estimate has learned from.
+    priv learned: u64
+    /// Estimated speech power of the previous hop.
+    priv speech: Vec<f32>
+    priv raw_gain: Vec<f32>
+    priv gain: Vec<f32>
+    priv floor: f32
+
+    priv enabled: bool
+    priv mix: Fade
+    /// Hops to run before the output is complete and can be faded in.
+    priv warm_up: u64
+}
+
+pub fn Denoiser.new() -> Denoiser {
+    let fft = fft_new(FRAME)
+    let window = [std.f64.sin(std.f64.PI * i.to_f64() / FRAME.to_f64()).to_f32() for i in 0..FRAME]
+    // Squared windows at this overlap add up to `OVERLAP / 2`.
+    let scale = 2.0 / (OVERLAP * FRAME).to_f32()
+    let synthesis = [w * scale for w in window]
+    let slot = Vec.filled(BINS, 0u32)
+    let mirror = Vec.filled(BINS, 0u32)
+    for k in 0..BINS {
+        slot[k] = fft.slot[k]
+        mirror[k] = fft.slot[(FRAME - k) % FRAME]
+    }
+    Denoiser {
+        fft
+        window
+        synthesis
+        slot
+        mirror
+        lsa: lsa_table()
+        past_l: Vec.filled(FRAME, 0.0)
+        past_r: Vec.filled(FRAME, 0.0)
+        sum_l: Vec.filled(FRAME, 0.0)
+        sum_r: Vec.filled(FRAME, 0.0)
+        out_l: Vec.filled(HOP, 0.0)
+        out_r: Vec.filled(HOP, 0.0)
+        hop: 0
+        filled: 0
+        hop_peak: 0.0
+        live_hops: 0
+        silent_hops: OVERLAP
+        re: Vec.filled(FRAME, 0.0)
+        im: Vec.filled(FRAME, 0.0)
+        power: Vec.filled(PAD + LANES + PAD, 0.0)
+        smooth: Vec.filled(LANES, 0.0)
+        minimum: Vec.filled(LANES, 0.0)
+        next_minimum: Vec.filled(LANES, 0.0)
+        minimum_age: 0
+        presence: Vec.filled(LANES, 0.0)
+        noise: Vec.filled(LANES, 0.0)
+        learned: 0
+        speech: Vec.filled(LANES, 0.0)
+        raw_gain: Vec.filled(PAD + LANES + PAD, 1.0)
+        gain: Vec.filled(LANES, 1.0)
+        floor: DENOISE_FLOOR
+        enabled: true
+        mix: fade_at(true)
+        warm_up: 0
+    }
+}
+
+/// Frames the output lags behind the input, whether or not noise is being removed.
+pub fn Denoiser.latency_frames(d: Denoiser) -> u64 { FRAME }
+
+/// Switches noise removal on or off with a crossfade. Off, audio passes unchanged with the same
+/// latency and next to no work.
+pub fn Denoiser.set_enabled(mut d: Denoiser, on: bool) {
+    if on == d.enabled { return }
+    let was_running = d.enabled || !fade_is_off(d.mix)
+    d.enabled = on
+    if !on {
+        fade_toward(mut d.mix, false)
+    } else if was_running {
+        if d.warm_up == 0 { fade_toward(mut d.mix, true) }
+    } else {
+        silence(mut d.sum_l)
+        silence(mut d.sum_r)
+        silence(mut d.out_l)
+        silence(mut d.out_r)
+        d.warm_up = OVERLAP
+    }
+}
+
+/// Switches without the crossfade; only for a denoiser that has not been heard yet.
+priv fn denoiser_snap(mut d: Denoiser, on: bool) {
+    d.enabled = on
+    d.mix = fade_at(on)
+    d.warm_up = 0
+}
+
+/// Removes noise from interleaved stereo.
+pub fn Denoiser.process(mut d: Denoiser, mut pcm: [f32]) {
+    let frames = pcm.len() / 2
+    let at: u64 = 0
+    while at < frames {
+        let n = std.num.min(HOP - d.filled, frames - at)
+        d.exchange(mut pcm[2 * at..2 * (at + n)])
+        at += n
+        d.filled += n
+        if d.filled == HOP {
+            d.finish_hop()
+            d.filled = 0
+        }
+    }
+}
+
+/// Stores new input and replaces it with output from `FRAME` frames ago, within one hop.
+priv fn Denoiser.exchange(mut d: Denoiser, mut pcm: [f32]) {
+    let past = d.hop * HOP + d.filled
+    let steady = d.mix.value == d.mix.target
+    let peak = d.hop_peak
+    for f in 0..pcm.len() / 2 {
+        let l = std.f32.clamp(finite(pcm[2 * f]), -DENOISE_MAX, DENOISE_MAX)
+        let r = std.f32.clamp(finite(pcm[2 * f + 1]), -DENOISE_MAX, DENOISE_MAX)
+        peak = std.f32.max(peak, std.f32.max(l.abs(), r.abs()))
+        let dry_l = d.past_l[past + f]
+        let dry_r = d.past_r[past + f]
+        d.past_l[past + f] = l
+        d.past_r[past + f] = r
+        let mix = if steady { d.mix.value } else { fade_step(mut d.mix) }
+        if mix == 0.0 {
+            pcm[2 * f] = dry_l
+            pcm[2 * f + 1] = dry_r
+        } else {
+            let wet_l = d.out_l[d.filled + f]
+            let wet_r = d.out_r[d.filled + f]
+            pcm[2 * f] = wet_l + (1.0 - mix) * (dry_l - wet_l)
+            pcm[2 * f + 1] = wet_r + (1.0 - mix) * (dry_r - wet_r)
+        }
+    }
+    d.hop_peak = peak
+}
+
+priv fn Denoiser.finish_hop(mut d: Denoiser) {
+    if d.hop_peak > DIGITAL_SILENCE {
+        d.live_hops += 1
+        d.silent_hops = 0
+    } else {
+        d.live_hops = 0
+        d.silent_hops += 1
+    }
+    d.hop_peak = 0.0
+    d.hop = (d.hop + 1) % OVERLAP
+    if !d.enabled && fade_is_off(d.mix) { return }
+
+    if d.silent_hops < OVERLAP {
+        d.analyse()
+        // A window that is partly digital silence would pass for a drop in the noise.
+        if d.live_hops > OVERLAP { d.learn_noise() }
+        if d.learned > 0 {
+            d.estimate_gain()
+            d.apply_gain()
+        }
+        d.synthesise()
+    }
+    let done = d.hop * HOP
+    let _ = std.slice.copy_from(mut d.out_l, d.sum_l[done..done + HOP])
+    let _ = std.slice.copy_from(mut d.out_r, d.sum_r[done..done + HOP])
+    silence(mut d.sum_l[done..done + HOP])
+    silence(mut d.sum_r[done..done + HOP])
+    if d.warm_up > 0 {
+        d.warm_up -= 1
+        if d.warm_up == 0 && d.enabled { fade_toward(mut d.mix, true) }
+    }
+}
+
+/// Windows the last `FRAME` frames and transforms them, left as real part and right as imaginary.
+priv fn Denoiser.analyse(mut d: Denoiser) {
+    for part in 0..OVERLAP {
+        let from = ((d.hop + part) % OVERLAP) * HOP
+        let to = part * HOP
+        let i: u64 = 0
+        while i < HOP {
+            let w = std.simd.f32x8.load_slice(d.window, to + i)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(d.past_l, from + i) * w, mut d.re, to + i)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(d.past_r, from + i) * w, mut d.im, to + i)
+            i += 8
+        }
+    }
+    fft_forward(d.fft, mut d.re, mut d.im)
+    // For real signals packed this way, a bin and its mirror together hold the power of both channels.
+    for k in 0..BINS {
+        let a = d.slot[k].to_u64()
+        let b = d.mirror[k].to_u64()
+        d.power[PAD + k] = d.re[a] * d.re[a] + d.im[a] * d.im[a] + d.re[b] * d.re[b] + d.im[b] * d.im[b]
+    }
+    // Spectra are symmetric around both ends.
+    d.power[PAD - 1] = d.power[PAD + 1]
+    d.power[PAD + BINS] = d.power[PAD + BINS - 2]
+}
+
+/// Minima-controlled recursive averaging: bins near their recent minimum are noise and update the
+/// estimate; bins well above it hold speech and leave it alone.
+priv fn Denoiser.learn_noise(mut d: Denoiser) {
+    let first = d.learned == 0
+    let rotate = d.minimum_age >= MINIMUM_HOPS
+    d.minimum_age = if rotate { 0 } else { d.minimum_age + 1 }
+    // A plain average until there is enough history for the slow one.
+    let seen = d.learned.to_f32()
+    let noise_keep = splat(std.f32.min(seen / (seen + 1.0), NOISE_KEEP))
+    d.learned += 1
+    let k: u64 = 0
+    while k < LANES {
+        let power = std.simd.f32x8.load_slice(d.power, PAD + k)
+        let around = std.simd.f32x8.load_slice(d.power, PAD + k - 1) + std.simd.f32x8.load_slice(d.power, PAD + k + 1)
+        let local = power * splat(0.5) + around * splat(0.25)
+        let old = std.simd.f32x8.load_slice(d.smooth, k)
+        let smooth = if first { local } else { local + (old - local) * splat(POWER_KEEP) }
+        let candidate = if first || rotate {
+            smooth
+        } else {
+            std.simd.f32x8.min(std.simd.f32x8.load_slice(d.next_minimum, k), smooth)
+        }
+        let minimum = if first {
+            smooth
+        } else if rotate {
+            std.simd.f32x8.min(std.simd.f32x8.load_slice(d.next_minimum, k), smooth)
+        } else {
+            std.simd.f32x8.min(std.simd.f32x8.load_slice(d.minimum, k), smooth)
+        }
+        let speech = std.simd.f32x8.select(smooth > minimum * splat(SPEECH_RATIO), splat(1.0), splat(0.0))
+        let presence = speech + (std.simd.f32x8.load_slice(d.presence, k) - speech) * splat(PRESENCE_KEEP)
+        let keep = noise_keep + (splat(1.0) - noise_keep) * presence
+        let noise = power + (std.simd.f32x8.load_slice(d.noise, k) - power) * keep
+        std.simd.f32x8.store_slice(smooth, mut d.smooth, k)
+        std.simd.f32x8.store_slice(candidate, mut d.next_minimum, k)
+        std.simd.f32x8.store_slice(minimum, mut d.minimum, k)
+        std.simd.f32x8.store_slice(presence, mut d.presence, k)
+        std.simd.f32x8.store_slice(std.simd.f32x8.min(noise, minimum * splat(NOISE_OVER_MINIMUM)), mut d.noise, k)
+        k += 8
+    }
+}
+
+/// Log-spectral amplitude gain from a decision-directed signal-to-noise ratio, then smoothed over
+/// neighbouring bins and while falling.
+priv fn Denoiser.estimate_gain(mut d: Denoiser) {
+    let k: u64 = 0
+    while k < LANES {
+        let power = std.simd.f32x8.load_slice(d.power, PAD + k)
+        let per_noise = splat(1.0) / (std.simd.f32x8.load_slice(d.noise, k) + splat(POWER_EPSILON))
+        let now = std.simd.f32x8.min(power * per_noise, splat(SNR_MAX))
+        let before = std.simd.f32x8.min(std.simd.f32x8.load_slice(d.speech, k) * per_noise, splat(SNR_MAX))
+        let excess = std.simd.f32x8.max(now - splat(1.0), splat(0.0))
+        let snr = std.simd.f32x8.max(before * splat(DECISION_KEEP) + excess * splat(1.0 - DECISION_KEEP), splat(SNR_MIN))
+        let wiener = snr / (snr + splat(1.0))
+        // Counting quiet moments as average ones keeps chance dips from being turned up.
+        let argument = wiener * std.simd.f32x8.max(now, splat(1.0))
+        let gain = std.simd.f32x8.min(wiener * lsa_factor(d.lsa, argument), splat(1.0))
+        std.simd.f32x8.store_slice(gain * gain * power, mut d.speech, k)
+        std.simd.f32x8.store_slice(gain, mut d.raw_gain, PAD + k)
+        k += 8
+    }
+    d.raw_gain[PAD - 1] = d.raw_gain[PAD + 1]
+    d.raw_gain[PAD + BINS] = d.raw_gain[PAD + BINS - 2]
+    k = 0
+    while k < LANES {
+        let around = std.simd.f32x8.load_slice(d.raw_gain, PAD + k - 1) + std.simd.f32x8.load_slice(d.raw_gain, PAD + k + 1)
+        let smooth = std.simd.f32x8.load_slice(d.raw_gain, PAD + k) * splat(0.6) + around * splat(0.2)
+        let target = std.simd.f32x8.max(smooth, splat(d.floor))
+        let falling = target + (std.simd.f32x8.load_slice(d.gain, k) - target) * splat(GAIN_KEEP)
+        std.simd.f32x8.store_slice(std.simd.f32x8.max(target, falling), mut d.gain, k)
+        k += 8
+    }
+}
+
+priv fn Denoiser.apply_gain(mut d: Denoiser) {
+    for k in 0..BINS {
+        let gain = d.gain[k]
+        let a = d.slot[k].to_u64()
+        d.re[a] = d.re[a] * gain
+        d.im[a] = d.im[a] * gain
+        let b = d.mirror[k].to_u64()
+        if a != b {
+            d.re[b] = d.re[b] * gain
+            d.im[b] = d.im[b] * gain
+        }
+    }
+}
+
+/// Transforms back and adds the windowed result to the output being summed.
+priv fn Denoiser.synthesise(mut d: Denoiser) {
+    fft_inverse(d.fft, mut d.re, mut d.im)
+    for part in 0..OVERLAP {
+        let to = ((d.hop + part) % OVERLAP) * HOP
+        let from = part * HOP
+        let i: u64 = 0
+        while i < HOP {
+            let w = std.simd.f32x8.load_slice(d.synthesis, from + i)
+            let l = std.simd.f32x8.load_slice(d.sum_l, to + i) + std.simd.f32x8.load_slice(d.re, from + i) * w
+            let r = std.simd.f32x8.load_slice(d.sum_r, to + i) + std.simd.f32x8.load_slice(d.im, from + i) * w
+            std.simd.f32x8.store_slice(l, mut d.sum_l, to + i)
+            std.simd.f32x8.store_slice(r, mut d.sum_r, to + i)
+            i += 8
+        }
+    }
+}
+
+/// The LSA table covers arguments from `2^-14` to `2^4` with 16 points per octave.
+priv const LSA_FIRST_BITS: u32 = 0x3880_0000
+priv const LSA_LAST: u32 = 288
+
+/// `exp(E1(v) / 2)` for the arguments [[lsa_factor]] looks up.
+priv fn lsa_table() -> Vec<f32> {
+    [std.f64.exp(0.5 * exp_integral(std.f32.from_bits(LSA_FIRST_BITS + (i << 19u32)).to_f64())).to_f32()
+        for i in 0u32..LSA_LAST + 1]
+}
+
+/// Exponential integral `E1(x)` for positive `x`.
+priv fn exp_integral(x: f64) -> f64 {
+    if x <= 1.0 {
+        let sum = -0.577_215_664_901_532_9 - std.f64.ln(x)
+        let term: f64 = 1.0
+        for k in 1..30 {
+            term = term * -x / k.to_f64()
+            sum -= term / k.to_f64()
+        }
+        return sum
+    }
+    let tail: f64 = 0.0
+    for back in 0..60 {
+        let k = (60 - back).to_f64()
+        tail = k / (1.0 + k / (x + tail))
+    }
+    std.f64.exp(-x) / (x + tail)
+}
+
+/// `exp(E1(v) / 2)`, by which the log-spectral amplitude gain exceeds the Wiener gain.
+@inline
+priv fn lsa_factor(table: [f32], v: simd<f32, 8>) -> simd<f32, 8> {
+    let args = std.simd.f32x8.to_array(v)
+    let out: [f32; 8] = [1.0; 8]
+    for i in 0..8 {
+        let bits = std.num.max(args[i].to_bits(), LSA_FIRST_BITS) - LSA_FIRST_BITS
+        let index = bits >> 19u32
+        if index < LSA_LAST {
+            let from = table[index.to_u64()]
+            let part = (bits & 0x7_FFFFu32).to_f32() * (1.0 / 524288.0)
+            out[i] = from + part * (table[index.to_u64() + 1] - from)
+        }
+    }
+    std.simd.f32x8.from_array(out)
+}

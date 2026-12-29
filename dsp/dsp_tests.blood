@@ -1,0 +1,32 @@
+namespace dsp
+
+test "decibel conversions" {
+    assert near(db_to_lin(0.0), 1.0, 1.0e-6)
+    assert near(db_to_lin(-6.0206), 0.5, 1.0e-5)
+    assert near(db_to_lin(20.0), 10.0, 1.0e-4)
+    assert db_to_lin(std.f32.NAN) == 0.0
+    assert db_to_lin(std.f32.NEG_INFINITY) == 0.0
+    assert near(lin_to_db(-0.5), -6.0206, 1.0e-3)
+    assert lin_to_db(0.0) == -120.0
+    assert lin_to_db(1.0e-9) == -120.0
+    assert lin_to_db(std.f32.NAN) == -120.0
+}
+
+test "fast log and exponential stay within their stated error" {
+    for i in 0u64..2500 {
+        let x = 1.0e-7 * std.f32.pow(1.013, i.to_f32())
+        assert near(fast_log2(x), std.f32.log2(x), 1.0e-5)
+        let e = i.to_f32() * 0.032 - 40.0
+        assert near(fast_exp2(e) / std.f32.exp2(e), 1.0, 5.0e-6)
+    }
+}
+
+test "mix_into adds over the shorter slice and silence clears" {
+    let dst = [i.to_f32() for i in 0u64..21]
+    let src = [100.0f32 for _ in 0u64..19]
+    mix_into(mut dst, src)
+    for i in 0..19 { assert dst[i] == i.to_f32() + 100.0 }
+    assert dst[19] == 19.0 && dst[20] == 20.0
+    silence(mut dst)
+    assert peak_of(dst) == 0.0
+}

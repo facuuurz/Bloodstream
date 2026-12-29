@@ -1,0 +1,8 @@
+/// Muxes elementary streams made by ffmpeg, so ffprobe can judge what `mux` writes.
+Package {
+    name: "muxcheck"
+    version: "0.1.0"
+    entry: "muxcheck.main"
+    deps: [Dep { name: "mux" }]
+    caps: [.Fs, .Stdio, .Env]
+}

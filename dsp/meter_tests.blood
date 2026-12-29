@@ -1,0 +1,60 @@
+namespace dsp
+
+test "meter reads peak and RMS per channel" {
+    let m = Meter.new()
+    let silent = m.read()
+    assert silent == Level { peak_l: -120.0, peak_r: -120.0, rms_l: -120.0, rms_r: -120.0, hold_l: -120.0, hold_r: -120.0, clipped: false }
+    let pcm = tone(1000.0, 0.5, 96000)
+    for f in 0..96000 { pcm[2 * f + 1] = pcm[2 * f + 1] * 0.1 }
+    m.feed(pcm)
+    let got = m.read()
+    assert near(got.peak_l, -6.02, 0.02) && near(got.peak_r, -26.02, 0.02)
+    assert near(got.rms_l, -9.03, 0.05) && near(got.rms_r, -29.03, 0.05)
+    assert near(got.hold_l, -6.02, 0.02) && near(got.hold_r, -26.02, 0.02)
+    assert !got.clipped
+}
+
+test "meter falls 20 dB per second and holds peaks for 1.2 s" {
+    let m = Meter.new()
+    m.feed(constant(1.0, 48000))
+    let quiet = constant(0.0, 480)
+    for tick in 1u64..=150 {
+        m.feed(quiet)
+        let now = m.read()
+        let fallen = 0.2 * tick.to_f32()
+        assert near(now.peak_l, -fallen, 0.01)
+        assert near(now.rms_l, -fallen, 0.1)
+        if tick < 119 { assert now.hold_l == 0.0 && now.clipped }
+        if tick > 121 { assert now.hold_l == now.peak_l && !now.clipped }
+    }
+    for _ in 0u64..500 { m.feed(quiet) }
+    assert m.read().peak_l == -120.0 && m.read().rms_l == -120.0
+}
+
+test "meter reading does not depend on the block size" {
+    let pcm = tone(300.0, 0.6, 9600)
+    let whole = Meter.new()
+    whole.feed(pcm)
+    let split = Meter.new()
+    let at: u64 = 0
+    let turn: u64 = 0
+    while at < 9600 {
+        let n = std.num.min(block_len(turn), 9600 - at)
+        split.feed(pcm[2 * at..2 * (at + n)])
+        at += n
+        turn += 1
+    }
+    assert near(whole.read().peak_l, split.read().peak_l, 0.1)
+    assert near(whole.read().rms_l, split.read().rms_l, 0.1)
+}
+
+test "meter survives samples that are not finite" {
+    let m = Meter.new()
+    let pcm = constant(0.1, 100)
+    pcm[0] = std.f32.NAN
+    pcm[33] = std.f32.INFINITY
+    pcm[198] = std.f32.NAN
+    m.feed(pcm)
+    assert near(m.read().peak_l, -20.0, 0.01) && near(m.read().peak_r, -20.0, 0.01)
+    assert m.read().rms_l < -20.0 && m.read().rms_l > -60.0
+}

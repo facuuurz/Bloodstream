@@ -1,0 +1,661 @@
+namespace mux
+
+/// Movie-level clock. A multiple of every common frame rate and of 48 kHz AAC frames.
+priv const MOVIE_SCALE: u32 = 90_000
+priv const U32_MAX: u64 = 0xffff_ffff
+/// Size of the `mehd` box that replaces a `free` box when a fragmented file is finished.
+priv const MEHD_SIZE: u64 = 20
+
+/// Writes MP4, either classic (`moov` at the end) or fragmented (playable after a crash).
+/// Every call appends to `out`; the caller writes `out` to the end of the file and clears it.
+pub struct Mp4Writer {
+    priv fragmented: bool
+    priv video_info: Option<VideoInfo>
+    priv audio_info: Option<AudioInfo>
+    priv video: Mp4Track
+    priv audio: Mp4Track
+    /// File length once everything handed out so far is written.
+    priv pos: u64
+    /// Classic: offset of the `mdat` box. Fragmented: offset of the box reserved for `mehd`, 0 before the `moov`.
+    priv patch_at: u64
+    /// Classic: the track that owns the chunk being filled.
+    priv chunk_track: Option<Track>
+    priv sequence: u32
+    priv fragments: Vec<Fragment>
+}
+
+/// `count` consecutive samples, or chunks, with the same `value`.
+@derive(Copy) priv struct Run { count: u32, value: i64 }
+
+/// One sample waiting in the open fragment.
+@derive(Copy) priv struct FragSample { size: u32, duration: u32, offset: i32, key: bool }
+
+/// Random access entry: presentation time of the first sample and the offset of its `moof`.
+@derive(Copy) priv struct Fragment { time: u64, at: u64 }
+
+/// Sample bookkeeping for one track. Times are ticks of `scale`.
+priv struct Mp4Track {
+    id: u32
+    scale: u32
+    count: u32
+    first_dts: i64
+    last_dts: i64
+    /// Where the last sample ends if nothing follows it.
+    end_dts: i64
+    min_pts: i64
+    max_end: i64
+    sizes: Vec<u32>
+    durations: Vec<Run>
+    offsets: Vec<Run>
+    keys: Vec<u32>
+    chunks: Vec<u64>
+    chunk_fill: Vec<Run>
+    chunk_open: u32
+    chunk_start: i64
+    pending: Vec<FragSample>
+    data: Vec<u8>
+}
+
+priv fn Mp4Track.new(id: u32, scale: u32) -> Mp4Track {
+    Mp4Track {
+        id, scale, count: 0, first_dts: 0, last_dts: 0, end_dts: 0, min_pts: 0, max_end: 0
+        sizes: [], durations: [], offsets: [], keys: [], chunks: [], chunk_fill: [], chunk_open: 0, chunk_start: 0
+        pending: [], data: []
+    }
+}
+
+/// Decode time of the next sample. A repeated or backwards time moves up one tick: `stts` has no other way.
+priv fn Mp4Track.next_dts(t: Mp4Track, dts_ns: i64) -> i64 {
+    let dts = ticks(dts_ns, t.scale)
+    if t.count > 0 { std.num.max(dts, t.last_dts + 1) } else { dts }
+}
+
+/// Advances the clock by one sample and returns its decode time.
+priv fn Mp4Track.advance(mut t: Mp4Track, p: Packet) -> i64 {
+    let dts = t.next_dts(p.dts)
+    let pts = ticks(p.pts, t.scale)
+    let end = ticks(p.pts + p.dur, t.scale)
+    if t.count == 0 {
+        t.first_dts = dts
+        t.min_pts = pts
+        t.max_end = end
+    }
+    t.min_pts = std.num.min(t.min_pts, pts)
+    t.max_end = std.num.max(t.max_end, end)
+    t.last_dts = dts
+    t.end_dts = std.num.max(ticks(p.dts + p.dur, t.scale), dts + 1)
+    t.count += 1
+    dts
+}
+
+priv fn push_run(mut runs: Vec<Run>, value: i64) {
+    let n = runs.len()
+    if n > 0 && runs[n - 1].value == value {
+        runs[n - 1].count += 1
+    } else {
+        runs.push(Run { count: 1, value })
+    }
+}
+
+/// A writer for the given tracks. Packets of a track that was not declared are ignored.
+pub fn Mp4Writer.new(v: Option<mux.VideoInfo>, a: Option<mux.AudioInfo>, fragmented: bool) -> mux.Mp4Writer {
+    let video_scale = if v is .Some(info) { video_timescale(info.fps_num, info.fps_den) } else { 90_000u32 }
+    let audio_scale = if a is .Some(info) { info.rate } else { 48_000u32 }
+    Mp4Writer {
+        fragmented
+        video_info: v.clone()
+        audio_info: a.clone()
+        video: Mp4Track.new(1, video_scale)
+        audio: Mp4Track.new(2, audio_scale)
+        pos: 0
+        patch_at: 0
+        chunk_track: .None
+        sequence: 0
+        fragments: []
+    }
+}
+
+/// Writes the start of the file. The `moov` of a fragmented file follows with the first fragment, because
+/// its edit list needs the first decode times.
+pub fn Mp4Writer.start(mut w: mux.Mp4Writer, mut out: Vec<u8>) {
+    let base = out.len()
+    let ftyp = open_box(mut out, "ftyp")
+    out.push_str("isom")
+    out.push_u32_be(512)
+    out.push_str(if w.fragmented { "isomiso5iso6avc1mp41" } else { "isomiso2avc1mp41" })
+    close_box(mut out, ftyp)
+    if !w.fragmented {
+        w.patch_at = w.pos + (out.len() - base)
+        out.push_u32_be(1)
+        out.push_str("mdat")
+        out.push_u64_be(16)
+    }
+    w.pos += out.len() - base
+}
+
+/// Adds one packet. Packets of each track must come in decode order.
+pub fn Mp4Writer.packet(mut w: mux.Mp4Writer, p: mux.Packet, mut out: Vec<u8>) {
+    let declared = match p.track { .Video => w.video_info.is_some(), .Audio => w.audio_info.is_some() }
+    if !declared { return }
+    if w.fragmented {
+        if w.fragment_is_full(p) { w.flush_fragment(.Some(p.track), p.dts, mut out) }
+        match p.track {
+            .Video => w.video.hold(p),
+            .Audio => w.audio.hold(p),
+        }
+        return
+    }
+    let new_run = !(w.chunk_track is .Some(track) && track == p.track)
+    w.chunk_track = .Some(p.track)
+    match p.track {
+        .Video => w.video.record(p, w.pos, new_run),
+        .Audio => w.audio.record(p, w.pos, new_run),
+    }
+    out.push_bytes(p.data)
+    w.pos += p.data.len()
+}
+
+/// Completes the file. Append `out` first, then apply `patches`.
+pub fn Mp4Writer.finish(mut w: mux.Mp4Writer, mut out: Vec<u8>, mut patches: Vec<mux.Patch>) {
+    let base = out.len()
+    if w.fragmented {
+        w.flush_fragment(.None, 0, mut out)
+        w.write_header_once(mut out)
+        write_mfra(w, mut out)
+        let mehd: Vec<u8> = []
+        let at = open_box(mut mehd, "mehd")
+        mehd.push_u32_be(1 << 24)
+        mehd.push_u64_be(w.movie_duration())
+        close_box(mut mehd, at)
+        patches.push(Patch { at: w.patch_at, data: mehd })
+        return
+    }
+    w.video.close_chunk()
+    w.audio.close_chunk()
+    let size: Vec<u8> = []
+    size.push_u64_be(w.pos - w.patch_at)
+    patches.push(Patch { at: w.patch_at + 8, data: size })
+    write_moov(w, mut out)
+    w.pos += out.len() - base
+}
+
+priv fn Mp4Track.record(mut t: Mp4Track, p: Packet, at: u64, new_run: bool) {
+    let last = t.last_dts
+    let first = t.count == 0
+    let dts = t.advance(p)
+    if !first { push_run(mut t.durations, dts - last) }
+    push_run(mut t.offsets, ticks(p.pts, t.scale) - dts)
+    t.sizes.push(p.data.len().to_u32())
+    if p.key { t.keys.push(t.count) }
+    // A chunk never spans more than a second, so a video-only file still seeks well.
+    if new_run || dts - t.chunk_start >= t.scale.to_i64() {
+        t.close_chunk()
+        t.chunks.push(at)
+        t.chunk_start = dts
+    }
+    t.chunk_open += 1
+}
+
+priv fn Mp4Track.close_chunk(mut t: Mp4Track) {
+    if t.chunk_open > 0 { push_run(mut t.chunk_fill, t.chunk_open.to_i64()) }
+    t.chunk_open = 0
+}
+
+// Fragments
+
+priv fn Mp4Writer.fragment_is_full(w: Mp4Writer, p: Packet) -> bool {
+    if w.video_info.is_some() {
+        return p.track is .Video && p.key && !(w.video.pending.is_empty() && w.audio.pending.is_empty())
+    }
+    let n = w.audio.pending.len()
+    n > 0 && w.audio.next_dts(p.dts) - (w.audio.last_dts - w.audio.pending_span()) >= w.audio.scale.to_i64()
+}
+
+/// Ticks from the first pending sample to the last one.
+priv fn Mp4Track.pending_span(t: Mp4Track) -> i64 {
+    let span = 0i64
+    for s in t.pending { span += s.duration.to_i64() }
+    span
+}
+
+/// Puts a sample in the open fragment. Its duration is settled by the sample after it.
+priv fn Mp4Track.hold(mut t: Mp4Track, p: Packet) {
+    let last = t.last_dts
+    let dts = t.advance(p)
+    let n = t.pending.len()
+    if n > 0 { t.pending[n - 1].duration = (dts - last).to_u32() }
+    let offset = ticks(p.pts, t.scale) - dts
+    t.pending.push(FragSample { size: p.data.len().to_u32(), duration: 0, offset: offset.to_i32(), key: p.key })
+    t.data.push_bytes(p.data)
+}
+
+/// `tfdt` cannot be negative, so a track whose first decode time is moves up by this much and an edit
+/// list moves its presentation back.
+priv fn Mp4Track.shift(t: Mp4Track) -> i64 { std.num.max(0i64 - t.first_dts, 0) }
+
+priv fn Mp4Writer.write_header_once(mut w: Mp4Writer, mut out: Vec<u8>) {
+    if w.patch_at != 0 { return }
+    let base = out.len()
+    write_moov(w, mut out)
+    w.pos += out.len() - base
+    // `mvex` ends the header and the reserved box is its first child.
+    w.patch_at = w.pos - mvex_size(w) + 8
+}
+
+/// Writes the held samples as one `moof` + `mdat`. `next` names the track whose following sample
+/// decodes at `next_dts`, which settles the last held duration exactly.
+priv fn Mp4Writer.flush_fragment(mut w: Mp4Writer, next: Option<Track>, next_dts: i64, mut out: Vec<u8>) {
+    let has_video = !w.video.pending.is_empty()
+    let has_audio = !w.audio.pending.is_empty()
+    if !has_video && !has_audio { return }
+    w.write_header_once(mut out)
+    let video_next = next is .Some(track) && track == .Video
+    let audio_next = next is .Some(track) && track == .Audio
+    let video_dts = w.video.settle(video_next, next_dts)
+    let audio_dts = w.audio.settle(audio_next, next_dts)
+
+    let base = out.len()
+    if has_video && w.video.pending[0].key {
+        let time = video_dts.to_i64() + w.video.pending[0].offset.to_i64()
+        w.fragments.push(Fragment { time: std.num.max(time, 0).to_u64(), at: w.pos })
+    } else if w.video_info.is_none() {
+        w.fragments.push(Fragment { time: audio_dts, at: w.pos })
+    }
+    w.sequence += 1
+    let moof = open_box(mut out, "moof")
+    let mfhd = open_full_box(mut out, "mfhd", 0, 0)
+    out.push_u32_be(w.sequence)
+    close_box(mut out, mfhd)
+    let video_offset = if has_video { write_traf(w.video, video_dts, true, mut out) } else { 0u64 }
+    let audio_offset = if has_audio { write_traf(w.audio, audio_dts, false, mut out) } else { 0u64 }
+    close_box(mut out, moof)
+    let payload = out.len() - moof + 8
+    if has_video { out.put_u32_be(video_offset, payload.to_u32()) }
+    if has_audio { out.put_u32_be(audio_offset, (payload + w.video.data.len()).to_u32()) }
+    out.push_u32_be((8 + w.video.data.len() + w.audio.data.len()).to_u32())
+    out.push_str("mdat")
+    out.push_bytes(w.video.data)
+    out.push_bytes(w.audio.data)
+    w.video.clear_pending()
+    w.audio.clear_pending()
+    w.pos += out.len() - base
+}
+
+/// Fixes the duration of the last held sample and returns the `tfdt` of the first.
+priv fn Mp4Track.settle(mut t: Mp4Track, has_next: bool, next_dts: i64) -> u64 {
+    let n = t.pending.len()
+    if n == 0 { return 0 }
+    let first = t.last_dts - t.pending_span()
+    let end = if has_next { t.next_dts(next_dts) } else { t.end_dts }
+    t.pending[n - 1].duration = (end - t.last_dts).to_u32()
+    (first + t.shift()).to_u64()
+}
+
+priv fn Mp4Track.clear_pending(mut t: Mp4Track) {
+    t.pending.clear()
+    t.data.clear()
+}
+
+/// Returns where the `trun` data offset belongs; it is known once the `moof` is complete.
+priv fn write_traf(t: Mp4Track, dts: u64, video: bool, mut out: Vec<u8>) -> u64 {
+    let traf = open_box(mut out, "traf")
+    let tfhd = open_full_box(mut out, "tfhd", 0, 0x02_0000)
+    out.push_u32_be(t.id)
+    close_box(mut out, tfhd)
+    let tfdt = open_full_box(mut out, "tfdt", 1, 0)
+    out.push_u64_be(dts)
+    close_box(mut out, tfdt)
+    let trun = open_full_box(mut out, "trun", 1, if video { 0xf01u32 } else { 0x301u32 })
+    out.push_u32_be(t.pending.len().to_u32())
+    let offset_at = out.len()
+    out.push_u32_be(0)
+    for s in t.pending {
+        out.push_u32_be(s.duration)
+        out.push_u32_be(s.size)
+        if video {
+            out.push_u32_be(if s.key { SYNC_SAMPLE } else { DELTA_SAMPLE })
+            out.push_u32_be(s.offset.to_u32())
+        }
+    }
+    close_box(mut out, trun)
+    close_box(mut out, traf)
+    offset_at
+}
+
+priv const SYNC_SAMPLE: u32 = 0x0200_0000
+priv const DELTA_SAMPLE: u32 = 0x0101_0000
+
+/// Random access index: lets players seek a finished fragmented file without scanning it.
+priv fn write_mfra(w: Mp4Writer, mut out: Vec<u8>) {
+    let mfra = open_box(mut out, "mfra")
+    let tfra = open_full_box(mut out, "tfra", 1, 0)
+    out.push_u32_be(if w.video_info.is_some() { w.video.id } else { w.audio.id })
+    out.push_u32_be(0)
+    out.push_u32_be(w.fragments.len().to_u32())
+    for f in w.fragments {
+        out.push_u64_be(f.time)
+        out.push_u64_be(f.at)
+        out.push_bytes([1u8, 1, 1])
+    }
+    close_box(mut out, tfra)
+    let mfro = open_full_box(mut out, "mfro", 0, 0)
+    out.push_u32_be((out.len() - mfra + 4).to_u32())
+    close_box(mut out, mfro)
+    close_box(mut out, mfra)
+}
+
+// Boxes
+
+priv fn open_box(mut out: Vec<u8>, kind: str) -> u64 {
+    let at = out.len()
+    out.push_u32_be(0)
+    out.push_str(kind)
+    at
+}
+
+priv fn open_full_box(mut out: Vec<u8>, kind: str, version: u32, flags: u32) -> u64 {
+    let at = open_box(mut out, kind)
+    out.push_u32_be((version << 24) | flags)
+    at
+}
+
+priv fn close_box(mut out: Vec<u8>, at: u64) { out.put_u32_be(at, (out.len() - at).to_u32()) }
+
+/// A field that is 64 bits wide in version 1 boxes and 32 in version 0.
+priv fn push_time(mut out: Vec<u8>, version: u32, x: u64) {
+    if version == 1 { out.push_u64_be(x) } else { out.push_u32_be(x.to_u32()) }
+}
+
+priv fn version_for(longest: u64) -> u32 { if longest > U32_MAX { 1 } else { 0 } }
+
+priv fn push_zeros(mut out: Vec<u8>, n: u64) { out.resize_u8(out.len() + n, 0) }
+
+priv fn push_matrix(mut out: Vec<u8>) {
+    for x in [0x1_0000u32, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000] { out.push_u32_be(x) }
+}
+
+priv fn rescale(x: i64, from: u32, to: u32) -> i64 {
+    let whole = floor_div(x, from.to_i64())
+    let rest = x - whole * from.to_i64()
+    whole * to.to_i64() + (rest * to.to_i64() + from.to_i64() / 2) / from.to_i64()
+}
+
+/// End of the track on the movie timeline, in movie ticks.
+priv fn Mp4Track.movie_end(t: Mp4Track) -> u64 {
+    std.num.max(rescale(t.max_end, t.scale, MOVIE_SCALE), 0).to_u64()
+}
+
+priv fn Mp4Writer.movie_duration(w: Mp4Writer) -> u64 { std.num.max(w.video.movie_end(), w.audio.movie_end()) }
+
+/// The whole `moov`. A fragmented movie has empty sample tables and declares its tracks in `mvex`.
+priv fn write_moov(w: Mp4Writer, mut out: Vec<u8>) {
+    let moov = open_box(mut out, "moov")
+    let duration = if w.fragmented { 0u64 } else { w.movie_duration() }
+    let version = version_for(duration)
+    let mvhd = open_full_box(mut out, "mvhd", version, 0)
+    push_time(mut out, version, 0)
+    push_time(mut out, version, 0)
+    out.push_u32_be(MOVIE_SCALE)
+    push_time(mut out, version, duration)
+    out.push_u32_be(0x1_0000)
+    out.push_u16_be(0x100)
+    push_zeros(mut out, 10)
+    push_matrix(mut out)
+    push_zeros(mut out, 24)
+    out.push_u32_be(3)
+    close_box(mut out, mvhd)
+    if w.video_info is .Some(info) && (w.fragmented || w.video.count > 0) {
+        write_trak(w.video, .Some(info), .None, w.fragmented, mut out)
+    }
+    if w.audio_info is .Some(info) && (w.fragmented || w.audio.count > 0) {
+        write_trak(w.audio, .None, .Some(info), w.fragmented, mut out)
+    }
+    if w.fragmented {
+        let mvex = open_box(mut out, "mvex")
+        let reserved = open_box(mut out, "free")
+        push_zeros(mut out, MEHD_SIZE - 8)
+        close_box(mut out, reserved)
+        if w.video_info.is_some() { write_trex(w.video.id, DELTA_SAMPLE, mut out) }
+        if w.audio_info.is_some() { write_trex(w.audio.id, SYNC_SAMPLE, mut out) }
+        close_box(mut out, mvex)
+    }
+    close_box(mut out, moov)
+}
+
+priv fn mvex_size(w: Mp4Writer) -> u64 {
+    let tracks = (if w.video_info.is_some() { 1u64 } else { 0u64 }) + (if w.audio_info.is_some() { 1u64 } else { 0u64 })
+    8 + MEHD_SIZE + 32 * tracks
+}
+
+priv fn write_trex(id: u32, flags: u32, mut out: Vec<u8>) {
+    let trex = open_full_box(mut out, "trex", 0, 0)
+    out.push_u32_be(id)
+    out.push_u32_be(1)
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    out.push_u32_be(flags)
+    close_box(mut out, trex)
+}
+
+/// One track; exactly one of `video` and `audio` is given.
+priv fn write_trak(t: Mp4Track, video: Option<view VideoInfo>, audio: Option<view AudioInfo>, fragmented: bool, mut out: Vec<u8>) {
+    let trak = open_box(mut out, "trak")
+    let end = if fragmented { 0u64 } else { t.movie_end() }
+    let version = version_for(end)
+    let tkhd = open_full_box(mut out, "tkhd", version, 3)
+    push_time(mut out, version, 0)
+    push_time(mut out, version, 0)
+    out.push_u32_be(t.id)
+    out.push_u32_be(0)
+    push_time(mut out, version, end)
+    push_zeros(mut out, 12)
+    out.push_u16_be(if audio.is_some() { 0x100u16 } else { 0u16 })
+    out.push_u16_be(0)
+    push_matrix(mut out)
+    out.push_u32_be(if video is .Some(v) { v.width << 16 } else { 0u32 })
+    out.push_u32_be(if video is .Some(v) { v.height << 16 } else { 0u32 })
+    close_box(mut out, tkhd)
+    if fragmented { write_fragmented_edit(t, mut out) } else { write_edits(t, end, mut out) }
+
+    let mdia = open_box(mut out, "mdia")
+    let length = if fragmented { 0u64 } else { (t.end_dts - t.first_dts).to_u64() }
+    let mdhd_version = version_for(length)
+    let mdhd = open_full_box(mut out, "mdhd", mdhd_version, 0)
+    push_time(mut out, mdhd_version, 0)
+    push_time(mut out, mdhd_version, 0)
+    out.push_u32_be(t.scale)
+    push_time(mut out, mdhd_version, length)
+    // Language "und".
+    out.push_u32_be(0x55c4_0000)
+    close_box(mut out, mdhd)
+    let hdlr = open_full_box(mut out, "hdlr", 0, 0)
+    out.push_u32_be(0)
+    out.push_str(if video.is_some() { "vide" } else { "soun" })
+    push_zeros(mut out, 12)
+    out.push_str(if video.is_some() { "VideoHandler" } else { "SoundHandler" })
+    out.push_byte(0)
+    close_box(mut out, hdlr)
+
+    let minf = open_box(mut out, "minf")
+    if video.is_some() {
+        let vmhd = open_full_box(mut out, "vmhd", 0, 1)
+        push_zeros(mut out, 8)
+        close_box(mut out, vmhd)
+    } else {
+        let smhd = open_full_box(mut out, "smhd", 0, 0)
+        push_zeros(mut out, 4)
+        close_box(mut out, smhd)
+    }
+    let dinf = open_box(mut out, "dinf")
+    let dref = open_full_box(mut out, "dref", 0, 0)
+    out.push_u32_be(1)
+    let url = open_full_box(mut out, "url ", 0, 1)
+    close_box(mut out, url)
+    close_box(mut out, dref)
+    close_box(mut out, dinf)
+
+    let stbl = open_box(mut out, "stbl")
+    let stsd = open_full_box(mut out, "stsd", 0, 0)
+    out.push_u32_be(1)
+    if video is .Some(v) { write_avc1(v, mut out) }
+    if audio is .Some(a) { write_mp4a(a, mut out) }
+    close_box(mut out, stsd)
+    write_sample_tables(t, video.is_some(), mut out)
+    close_box(mut out, stbl)
+    close_box(mut out, minf)
+    close_box(mut out, mdia)
+    close_box(mut out, trak)
+}
+
+/// Maps the media timeline, which starts at the first decode time, to where the track is presented.
+priv fn write_edits(t: Mp4Track, end: u64, mut out: Vec<u8>) {
+    let delay = std.num.max(rescale(t.min_pts, t.scale, MOVIE_SCALE), 0).to_u64()
+    let media_time = std.num.max(std.num.max(t.min_pts, 0) - t.first_dts, 0).to_u64()
+    if delay == 0 && media_time == 0 { return }
+    let version = version_for(std.num.max(end, media_time))
+    let edts = open_box(mut out, "edts")
+    let elst = open_full_box(mut out, "elst", version, 0)
+    out.push_u32_be(if delay > 0 { 2u32 } else { 1u32 })
+    if delay > 0 {
+        push_time(mut out, version, delay)
+        push_time(mut out, version, 0xffff_ffff_ffff_ffff)
+        out.push_u32_be(0x1_0000)
+    }
+    push_time(mut out, version, end - std.num.min(delay, end))
+    push_time(mut out, version, media_time)
+    out.push_u32_be(0x1_0000)
+    close_box(mut out, elst)
+    close_box(mut out, edts)
+}
+
+/// Fragments carry absolute times, so only a track that `shift` moved needs an edit. Its duration of zero
+/// means "all fragments".
+priv fn write_fragmented_edit(t: Mp4Track, mut out: Vec<u8>) {
+    if t.shift() == 0 { return }
+    let edts = open_box(mut out, "edts")
+    let elst = open_full_box(mut out, "elst", 0, 0)
+    out.push_u32_be(1)
+    out.push_u32_be(0)
+    out.push_u32_be(t.shift().to_u32())
+    out.push_u32_be(0x1_0000)
+    close_box(mut out, elst)
+    close_box(mut out, edts)
+}
+
+priv fn write_avc1(v: VideoInfo, mut out: Vec<u8>) {
+    let avc1 = open_box(mut out, "avc1")
+    push_zeros(mut out, 6)
+    out.push_u16_be(1)
+    push_zeros(mut out, 16)
+    out.push_u16_be(v.width.to_u16())
+    out.push_u16_be(v.height.to_u16())
+    out.push_u32_be(0x48_0000)
+    out.push_u32_be(0x48_0000)
+    out.push_u32_be(0)
+    out.push_u16_be(1)
+    push_zeros(mut out, 32)
+    out.push_u16_be(24)
+    out.push_u16_be(0xffff)
+    let avcc = open_box(mut out, "avcC")
+    out.push_bytes(avcc_record(v))
+    close_box(mut out, avcc)
+    // BT.709 primaries, transfer and matrix, limited range.
+    let colr = open_box(mut out, "colr")
+    out.push_str("nclx")
+    out.push_bytes([0u8, 1, 0, 1, 0, 1, 0])
+    close_box(mut out, colr)
+    close_box(mut out, avc1)
+}
+
+priv fn write_mp4a(a: AudioInfo, mut out: Vec<u8>) {
+    let mp4a = open_box(mut out, "mp4a")
+    push_zeros(mut out, 6)
+    out.push_u16_be(1)
+    push_zeros(mut out, 8)
+    out.push_u16_be(a.channels.to_u16())
+    out.push_u16_be(16)
+    out.push_u32_be(0)
+    // 16.16 fixed point; rates above 65535 only fit in the AudioSpecificConfig.
+    out.push_u32_be(if a.rate < 0x1_0000 { a.rate << 16 } else { 0u32 })
+    let esds = open_full_box(mut out, "esds", 0, 0)
+    let config = a.asc.len()
+    push_descriptor(mut out, 3, 3 + 5 + 13 + 5 + config + 5 + 1)
+    out.push_u16_be(0)
+    out.push_byte(0)
+    push_descriptor(mut out, 4, 13 + 5 + config)
+    // MPEG-4 audio, audio stream; buffer size and bitrates left unspecified.
+    out.push_bytes([0x40u8, 0x15])
+    push_zeros(mut out, 11)
+    push_descriptor(mut out, 5, config)
+    out.push_bytes(a.asc)
+    push_descriptor(mut out, 6, 1)
+    out.push_byte(2)
+    close_box(mut out, esds)
+    close_box(mut out, mp4a)
+}
+
+/// Descriptor header with the 4-byte length form that every demuxer reads.
+priv fn push_descriptor(mut out: Vec<u8>, tag: u8, size: u64) {
+    out.push_byte(tag)
+    out.push_bytes([0x80u8, 0x80, 0x80, (size & 127).to_u8()])
+}
+
+priv fn write_sample_tables(t: Mp4Track, video: bool, mut out: Vec<u8>) {
+    let stts = open_full_box(mut out, "stts", 0, 0)
+    let tail = t.end_dts - t.last_dts
+    let runs = t.durations.len()
+    let joins = runs > 0 && t.durations[runs - 1].value == tail
+    let extra = if joins || t.sizes.is_empty() { 0u64 } else { 1u64 }
+    out.push_u32_be((runs + extra).to_u32())
+    for i in 0..runs {
+        let run = t.durations[i]
+        out.push_u32_be(if joins && i + 1 == runs { run.count + 1 } else { run.count })
+        out.push_u32_be(run.value.to_u32())
+    }
+    if extra == 1 {
+        out.push_u32_be(1)
+        out.push_u32_be(tail.to_u32())
+    }
+    close_box(mut out, stts)
+
+    if video && t.offsets.any({ run => run.value != 0 }) {
+        let signed = t.offsets.any({ run => run.value < 0 })
+        let ctts = open_full_box(mut out, "ctts", if signed { 1u32 } else { 0u32 }, 0)
+        out.push_u32_be(t.offsets.len().to_u32())
+        for run in t.offsets {
+            out.push_u32_be(run.count)
+            out.push_u32_be(run.value.to_u32())
+        }
+        close_box(mut out, ctts)
+    }
+    if video && t.keys.len() < t.sizes.len() {
+        let stss = open_full_box(mut out, "stss", 0, 0)
+        out.push_u32_be(t.keys.len().to_u32())
+        for key in t.keys { out.push_u32_be(key) }
+        close_box(mut out, stss)
+    }
+
+    let stsc = open_full_box(mut out, "stsc", 0, 0)
+    out.push_u32_be(t.chunk_fill.len().to_u32())
+    let first_chunk = 1u32
+    for run in t.chunk_fill {
+        out.push_u32_be(first_chunk)
+        out.push_u32_be(run.value.to_u32())
+        out.push_u32_be(1)
+        first_chunk += run.count
+    }
+    close_box(mut out, stsc)
+    let stsz = open_full_box(mut out, "stsz", 0, 0)
+    out.push_u32_be(0)
+    out.push_u32_be(t.sizes.len().to_u32())
+    for size in t.sizes { out.push_u32_be(size) }
+    close_box(mut out, stsz)
+
+    // Offsets only grow, so the last one decides the width.
+    let n = t.chunks.len()
+    let wide = n > 0 && t.chunks[n - 1] > U32_MAX
+    let stco = open_full_box(mut out, if wide { "co64" } else { "stco" }, 0, 0)
+    out.push_u32_be(n.to_u32())
+    for at in t.chunks { push_time(mut out, if wide { 1 } else { 0 }, at) }
+    close_box(mut out, stco)
+}

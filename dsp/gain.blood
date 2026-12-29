@@ -1,0 +1,70 @@
+namespace dsp
+
+/// Frames a gain change takes (10 ms).
+priv const GAIN_RAMP: u64 = 480
+
+/// Loudest boost a [[Gain]] applies, in dB.
+priv const GAIN_MAX_DB: f32 = 60.0
+
+/// A volume fader with mute. Changes ramp linearly over 10 ms.
+@derive(Copy)
+pub struct Gain {
+    priv current: f32
+    priv target: f32
+    priv step: f32
+    priv left: u64
+}
+
+/// A fader already resting at `db`.
+pub fn Gain.new(db: f32) -> Gain {
+    let g = gain_factor(db, false)
+    Gain { current: g, target: g, step: 0.0, left: 0 }
+}
+
+/// Moves the fader to `db`, or to silence when `muted`. Repeating the same values is free and leaves
+/// a running ramp alone.
+pub fn Gain.set(mut g: Gain, db: f32, muted: bool) {
+    let target = gain_factor(db, muted)
+    if target == g.target { return }
+    g.target = target
+    g.left = GAIN_RAMP
+    g.step = (target - g.current) / GAIN_RAMP.to_f32()
+}
+
+/// Jumps to the target without a ramp.
+priv fn gain_snap(mut g: Gain) {
+    g.current = g.target
+    g.left = 0
+}
+
+priv fn gain_factor(db: f32, muted: bool) -> f32 {
+    if muted { 0.0 } else { db_to_lin(std.f32.min(db, GAIN_MAX_DB)) }
+}
+
+/// Applies the fader to interleaved stereo.
+pub fn Gain.process(mut g: Gain, mut pcm: [f32]) {
+    let frames = pcm.len() / 2
+    let ramp = std.num.min(g.left, frames)
+    for f in 0..ramp {
+        g.left -= 1
+        // Counting back from the target makes the ramp land on it exactly.
+        g.current = g.target - g.step * g.left.to_f32()
+        pcm[2 * f] = pcm[2 * f] * g.current
+        pcm[2 * f + 1] = pcm[2 * f + 1] * g.current
+    }
+    if g.current != 1.0 { scale(mut pcm[2 * ramp..2 * frames], g.current) }
+}
+
+priv fn scale(mut pcm: [f32], by: f32) {
+    let factor = std.simd.f32x8.splat(by)
+    let n = pcm.len()
+    let i: u64 = 0
+    while i + 8 <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(pcm, i) * factor, mut pcm, i)
+        i += 8
+    }
+    while i < n {
+        pcm[i] = pcm[i] * by
+        i += 1
+    }
+}

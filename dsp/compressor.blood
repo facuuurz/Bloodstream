@@ -1,0 +1,126 @@
+namespace dsp
+
+priv const COMP_ATTACK_MS: f32 = 6.0
+priv const COMP_RELEASE_MS: f32 = 80.0
+priv const COMP_KNEE_DB: f32 = 6.0
+priv const COMP_MAX_MAKEUP_DB: f32 = 12.0
+
+/// Evens out loudness by turning loud passages down, then lifting the result. Both channels share one
+/// gain, so the stereo image stays put. Attack is 6 ms and release 80 ms, as time constants of the
+/// gain reduction in dB; the knee is 6 dB wide.
+@derive(Copy)
+pub struct Compressor {
+    priv threshold_db: f32
+    /// Reduction per dB over the threshold: `1 - 1 / ratio`.
+    priv slope: f32
+    /// Linear level below which nothing is reduced.
+    priv knee_start: f32
+    priv attack: f32
+    priv release: f32
+    priv makeup_step: f32
+    /// Reduction in dB with instant attack and smoothed release.
+    priv held_db: f32
+    /// Reduction in dB being applied.
+    priv reduction: f32
+    priv makeup_db: f32
+    priv makeup_target_db: f32
+    /// The last gain converted from dB, to skip the conversion while nothing moves.
+    priv gain_db: f32
+    priv gain: f32
+}
+
+/// A compressor with a -18 dB threshold and a 3:1 ratio.
+pub fn Compressor.new() -> Compressor {
+    let c = Compressor {
+        threshold_db: 0.0
+        slope: 0.0
+        knee_start: 0.0
+        attack: one_pole(COMP_ATTACK_MS)
+        release: one_pole(COMP_RELEASE_MS)
+        makeup_step: one_pole(10.0)
+        held_db: 0.0
+        reduction: 0.0
+        makeup_db: 0.0
+        makeup_target_db: 0.0
+        gain_db: 0.0
+        gain: 1.0
+    }
+    c.configure(-18.0, 3.0)
+    c.makeup_db = c.makeup_target_db
+    c
+}
+
+/// Sets the threshold (-60 to 0 dB) and ratio (1 to 100). The make-up gain follows: half of what a
+/// full-scale signal loses, up to 12 dB.
+pub fn Compressor.configure(mut c: Compressor, threshold_db: f32, ratio: f32) {
+    c.threshold_db = std.f32.max(std.f32.min(threshold_db, 0.0), -60.0)
+    c.slope = 1.0 - 1.0 / std.f32.max(std.f32.min(ratio, 100.0), 1.0)
+    c.knee_start = db_to_lin(c.threshold_db - COMP_KNEE_DB * 0.5)
+    c.makeup_target_db = std.f32.min(-0.5 * c.threshold_db * c.slope, COMP_MAX_MAKEUP_DB)
+}
+
+/// How far the signal is currently being turned down, in dB (0 or more, make-up gain not counted).
+pub fn Compressor.reduction_db(c: Compressor) -> f32 { c.reduction }
+
+/// Forgets the signal so far, for switching the compressor in.
+priv fn compressor_rearm(mut c: Compressor) {
+    c.held_db = 0.0
+    c.reduction = 0.0
+    c.makeup_db = c.makeup_target_db
+}
+
+/// Compresses interleaved stereo.
+pub fn Compressor.process(mut c: Compressor, mut pcm: [f32]) {
+    let on = fade_at(true)
+    compress_faded(mut c, mut pcm, mut on)
+}
+
+priv fn compress_faded(mut c: Compressor, mut pcm: [f32], mut fade: Fade) {
+    for f in 0..pcm.len() / 2 {
+        let l = pcm[2 * f]
+        let r = pcm[2 * f + 1]
+        let gain = 1.0 + fade_step(mut fade) * (c.advance(std.f32.max(l.abs(), r.abs())) - 1.0)
+        pcm[2 * f] = l * gain
+        pcm[2 * f + 1] = r * gain
+    }
+}
+
+/// Steady-state reduction in dB for a peak level.
+@inline
+priv fn Compressor.wanted_db(c: Compressor, level: f32) -> f32 {
+    if !(level > c.knee_start) { return 0.0 }
+    let over = fast_log2(level) * DB_PER_OCTAVE - c.threshold_db
+    let into_knee = over + COMP_KNEE_DB * 0.5
+    if into_knee < COMP_KNEE_DB {
+        c.slope * into_knee * into_knee / (2.0 * COMP_KNEE_DB)
+    } else {
+        c.slope * over
+    }
+}
+
+@inline
+priv fn Compressor.advance(mut c: Compressor, level: f32) -> f32 {
+    let wanted = c.wanted_db(level)
+    // Holding peaks through the release before smoothing the attack keeps the reduction steady
+    // across the zero crossings of a tone.
+    c.held_db = settle(c.held_db, wanted, c.release)
+    if wanted > c.held_db { c.held_db = wanted }
+    c.reduction = settle(c.reduction, c.held_db, c.attack)
+    if c.makeup_db != c.makeup_target_db {
+        c.makeup_db = settle(c.makeup_db, c.makeup_target_db, c.makeup_step)
+    }
+    let gain_db = c.makeup_db - c.reduction
+    if gain_db != c.gain_db {
+        c.gain_db = gain_db
+        c.gain = fast_exp2(gain_db * (1.0 / DB_PER_OCTAVE))
+    }
+    c.gain
+}
+
+/// One step of a one-pole filter that arrives exactly, instead of stalling where steps round to
+/// nothing or decaying into denormals.
+@inline
+priv fn settle(from: f32, to: f32, rate: f32) -> f32 {
+    let next = from + rate * (to - from)
+    if next == from || (to - next).abs() < 1.0e-4 { to } else { next }
+}

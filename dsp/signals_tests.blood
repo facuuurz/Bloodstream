@@ -1,0 +1,57 @@
+/// Signals and measurements shared by the tests.
+namespace dsp
+
+/// Deterministic white noise.
+@derive(Copy)
+struct TestNoise { state: u64 }
+
+/// Uniform in `[-1, 1)`.
+fn TestNoise.next_sample(mut n: TestNoise) -> f32 {
+    n.state = n.state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    (n.state >> 40u64).to_f32() / 8388608.0 - 1.0
+}
+
+/// Interleaved stereo with the same sine on both channels.
+fn tone(hz: f32, amplitude: f32, frames: u64) -> Vec<f32> {
+    let pcm = Vec.filled(2 * frames, 0.0f32)
+    for f in 0..frames {
+        let phase = std.f64.TAU * hz.to_f64() * f.to_f64() / 48000.0
+        let s = amplitude * std.f64.sin(phase).to_f32()
+        pcm[2 * f] = s
+        pcm[2 * f + 1] = s
+    }
+    pcm
+}
+
+/// Both channels held at `level`.
+fn constant(level: f32, frames: u64) -> Vec<f32> { Vec.filled(2 * frames, level) }
+
+/// Largest amplitude in a slice.
+fn peak_of(pcm: [f32]) -> f32 {
+    let peak: f32 = 0.0
+    for x in pcm { peak = std.f32.max(peak, x.abs()) }
+    peak
+}
+
+fn rms_of(pcm: [f32]) -> f32 {
+    let sum: f64 = 0.0
+    for x in pcm { sum += x.to_f64() * x.to_f64() }
+    std.f64.sqrt(sum / std.num.max(pcm.len(), 1).to_f64()).to_f32()
+}
+
+fn rms_db(pcm: [f32]) -> f32 { lin_to_db(rms_of(pcm)) }
+
+/// Largest step between neighbouring samples of a channel; a click is a large one.
+fn max_step(pcm: [f32]) -> f32 {
+    let most: f32 = 0.0
+    for i in 2..pcm.len() { most = std.f32.max(most, (pcm[i] - pcm[i - 2]).abs()) }
+    most
+}
+
+fn near(got: f32, want: f32, within: f32) -> bool { (got - want).abs() <= within }
+
+/// Block sizes that keep changing from turn to turn, in frames.
+fn block_len(turn: u64) -> u64 {
+    let sizes: [u64; 6] = [480, 1, 2048, 333, 1024, 7]
+    sizes[turn % 6]
+}

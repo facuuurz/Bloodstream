@@ -1,0 +1,72 @@
+namespace dsp
+
+/// How far the level must fall below the opening threshold before the gate starts to close, in dB.
+priv const GATE_HYSTERESIS_DB: f32 = 6.0
+priv const GATE_ATTACK_FRAMES: f32 = 240.0
+priv const GATE_HOLD_FRAMES: u64 = 7200
+priv const GATE_RELEASE_FRAMES: f32 = 7200.0
+
+/// Mutes a signal while it stays below a threshold: 5 ms attack, 150 ms hold, 150 ms release. Both
+/// channels open and close together.
+@derive(Copy)
+pub struct Gate {
+    priv open_at: f32
+    priv close_at: f32
+    priv open: bool
+    priv hold: u64
+    priv gain: f32
+}
+
+/// A closed gate that opens at -45 dB.
+pub fn Gate.new() -> Gate {
+    let g = Gate { open_at: 0.0, close_at: 0.0, open: false, hold: 0, gain: 0.0 }
+    g.configure(-45.0)
+    g
+}
+
+/// Opens at `open_db` and closes 6 dB below it.
+pub fn Gate.configure(mut g: Gate, open_db: f32) {
+    g.open_at = db_to_lin(open_db)
+    g.close_at = db_to_lin(open_db - GATE_HYSTERESIS_DB)
+}
+
+/// Opens the gate as if a loud signal had just ended, so switching it in never cuts a word.
+priv fn gate_rearm(mut g: Gate) {
+    g.open = true
+    g.hold = GATE_HOLD_FRAMES
+    g.gain = 1.0
+}
+
+/// Gates interleaved stereo.
+pub fn Gate.process(mut g: Gate, mut pcm: [f32]) {
+    let on = fade_at(true)
+    gate_faded(mut g, mut pcm, mut on)
+}
+
+priv fn gate_faded(mut g: Gate, mut pcm: [f32], mut fade: Fade) {
+    for f in 0..pcm.len() / 2 {
+        let l = pcm[2 * f]
+        let r = pcm[2 * f + 1]
+        let gain = 1.0 + fade_step(mut fade) * (g.advance(std.f32.max(l.abs(), r.abs())) - 1.0)
+        pcm[2 * f] = l * gain
+        pcm[2 * f + 1] = r * gain
+    }
+}
+
+@inline
+priv fn Gate.advance(mut g: Gate, level: f32) -> f32 {
+    if level >= g.open_at || (g.open && level >= g.close_at) {
+        g.open = true
+        g.hold = GATE_HOLD_FRAMES
+    } else if g.hold > 0 {
+        g.hold -= 1
+    } else {
+        g.open = false
+    }
+    g.gain = if g.open {
+        std.f32.min(g.gain + 1.0 / GATE_ATTACK_FRAMES, 1.0)
+    } else {
+        std.f32.max(g.gain - 1.0 / GATE_RELEASE_FRAMES, 0.0)
+    }
+    g.gain
+}

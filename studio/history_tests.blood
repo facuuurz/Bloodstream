@@ -1,0 +1,78 @@
+namespace studio
+
+fn named(n: u64) -> Project { Project { name: "p$n", ..Project.starter() } }
+
+test "undo and redo walk the steps" {
+    let h = History.new(named(0))
+    assert !h.can_undo() && !h.can_redo()
+    assert h.undo() == .None
+    h.commit(named(1), "")
+    h.commit(named(2), "")
+    assert h.undo() == .Some(named(1))
+    assert h.undo() == .Some(named(0))
+    assert !h.can_undo()
+    assert h.redo() == .Some(named(1))
+    assert h.can_redo()
+    h.commit(named(9), "")
+    assert !h.can_redo() && h.redo() == .None
+    assert h.undo() == .Some(named(1))
+}
+
+test "commits with one tag are one step" {
+    let h = History.new(named(0))
+    for i in 1..=5 { h.commit(named(i), "opacity") }
+    h.commit(named(6), "volume")
+    assert h.undo() == .Some(named(5))
+    assert h.undo() == .Some(named(0))
+    assert !h.can_undo()
+}
+
+test "empty tags, seal and undo end a step" {
+    let h = History.new(named(0))
+    h.commit(named(1), "")
+    h.commit(named(2), "")
+    assert h.undo() == .Some(named(1))
+    h.commit(named(3), "drag")
+    h.seal()
+    h.commit(named(4), "drag")
+    assert h.undo() == .Some(named(3))
+    h.commit(named(5), "drag")
+    assert h.undo() == .Some(named(3))
+}
+
+test "an unchanged project records nothing and keeps redo" {
+    let h = History.new(named(0))
+    h.commit(named(0), "")
+    assert !h.can_undo()
+    h.commit(named(1), "")
+    let _ = h.undo()
+    h.commit(named(0), "")
+    assert h.can_redo()
+}
+
+test "history is bounded" {
+    let h = History.new(named(0))
+    for i in 1..=250 { h.commit(named(i), "") }
+    let steps: u64 = 0
+    let last = named(250)
+    while h.undo() is .Some(p) { steps = steps + 1; last = p }
+    assert steps == MAX_UNDO
+    assert last.name == "p50"
+}
+
+test "undo then redo gives back every state" (seed: u64, mut t: std.Tape) {
+    let p = random_project(mut t, 20)
+    let h = History.new(p)
+    let states: Vec<Project> = [p.clone()]
+    while states.len() < 25 {
+        random_edit(mut p, mut t)
+        if p == states[states.len() - 1] { continue }
+        h.commit(p, "")
+        states.push(p.clone())
+    }
+    let i = states.len() - 1
+    while i > 0 { i = i - 1; assert h.undo() == .Some(states[i].clone()) }
+    assert !h.can_undo()
+    while i + 1 < states.len() { i = i + 1; assert h.redo() == .Some(states[i].clone()) }
+    assert !h.can_redo()
+}

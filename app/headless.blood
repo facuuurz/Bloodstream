@@ -1,0 +1,155 @@
+/// Command-line control of the engine, used by the automated tests and by anyone scripting a recording.
+namespace app
+
+const HELP: str = "blood-obs                       open the studio
+blood-obs record OUT [options]  record without a window
+blood-obs devices               list monitors, windows, cameras, audio devices and encoders
+
+  --seconds N      length (default 5)
+  --size WxH       canvas and output size (default 1280x720)
+  --fps N          24, 25, 30, 50 or 60 (default 30)
+  --kbps N         video bitrate (default 6000)
+  --container C    mp4, mkv or fmp4 (default mp4)
+  --pause A,B      pause at A s and resume at B s of wall time
+  --replay N       keep a replay buffer of N s and save it next to OUT at the end
+  --fx             cursor effects, auto-zoom and shortcut labels
+  --software       use the software renderer
+"
+
+struct Opts {
+    out: str = ""
+    seconds: u32 = 5
+    w: u32 = 1280
+    h: u32 = 720
+    fps: u32 = 30
+    kbps: u32 = 6000
+    container: studio.Container = .Mp4
+    pause: Option<(u32, u32)> = .None
+    replay: u32 = 0
+    fx: bool = false
+    software: bool = false
+}
+
+fn number(s: str) -> u32 {
+    let digits: [u8] = s
+    let v: u32 = 0
+    for c in digits { if c >= 48u8 && c <= 57u8 && v < 100000u32 { v = v * 10u32 + (c - 48u8).to_u32() } }
+    v
+}
+
+fn pair(s: str, sep: str) -> (u32, u32) {
+    let f = s.split_views(sep.clone())
+    if f.len() < 2u64 { return (0u32, 0u32) }
+    (number(f[0u64]), number(f[1u64]))
+}
+
+fn parse(args: [str]) -> Opts {
+    let o = Opts {}
+    if args.len() > 1u64 { o.out = args[1].clone() }
+    let i: u64 = 2
+    while i < args.len() {
+        let next = if i + 1u64 < args.len() { args[i + 1u64].clone() } else { "" }
+        let used: u64 = 2
+        if args[i] == "--seconds" { o.seconds = number(next) }
+        else if args[i] == "--fps" { o.fps = number(next) }
+        else if args[i] == "--kbps" { o.kbps = number(next) }
+        else if args[i] == "--replay" { o.replay = number(next) }
+        else if args[i] == "--pause" { o.pause = .Some(pair(next, ",")) }
+        else if args[i] == "--size" {
+            let p = pair(next, "x")
+            o.w = p.0
+            o.h = p.1
+        }
+        else if args[i] == "--container" { o.container = if next == "mkv" { .Mkv } else if next == "fmp4" { .FragmentedMp4 } else { .Mp4 } }
+        else if args[i] == "--fx" { o.fx = true; used = 1 }
+        else if args[i] == "--software" { o.software = true; used = 1 }
+        else { used = 1 }
+        i += used
+    }
+    o
+}
+
+fn say(s: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out("$s\n") ?? () }
+
+fn devices() -> u8 needs { std.sys.Stdio, media.Host } {
+    let _ = media.Host.open(0u32)
+    let kinds: [(str, media.List); 7] = [("gpu", .Gpu), ("monitor", .Monitors), ("window", .Windows), ("webcam", .Webcams), ("microphone", .Mics), ("speaker", .Speakers), ("encoder", .Encoders)]
+    for k in kinds {
+        for d in media.list(k.1) { say("${k.0}\t${d.id}\t${d.name}\t${d.w}x${d.h}\t${d.extra}") }
+    }
+    media.Host.close()
+    0u8
+}
+
+fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, media.Host, std.tasks.Tasks } {
+    if args[0] == "devices" { return devices() }
+    if args[0] != "record" || args.len() < 2u64 {
+        say(HELP)
+        return if args[0] == "help" { 0u8 } else { 2u8 }
+    }
+    let o = parse(args)
+    let p = studio.Project.starter()
+    p.set_canvas(o.w, o.h)
+    let edit = p.clone()
+    engine.launch(p, o.software) { port => script(port, mut edit, o) }
+}
+
+/// Drives one recording from start to finish and reports it. Exit code 0 means a file was completed.
+fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.Stdio, media.Host } {
+    l.send(.Format { f: engine.Format { out_w: o.w, out_h: o.h, fps: o.fps, video_kbps: o.kbps } })
+    l.send(.Effects { fx: engine.Effects { cursor: o.fx, zoom: o.fx, keys: o.fx } })
+    let t0 = media.Host.now()
+    let started = false
+    let paused = false
+    let resumed = false
+    let stopped = false
+    let live = false
+    let done = false
+    let bad = false
+    let end = o.seconds.to_i64() * 1000000000i64
+    let begun: i64 = 0
+    if o.replay > 0u32 { l.send(.Replay { seconds: o.replay }) }
+    while !done && !bad {
+        media.Host.wait_until(media.Host.now() + 10000000i64)
+        while l.next_event() is .Some(ev) {
+            match ev {
+                .Native { item, w, h } => {
+                    let sc = p.program
+                    p.set_native_size(sc, item, w, h)
+                    l.send(.Project { p: p.clone() })
+                    live = true
+                }
+                .FileDone { path, ms, bytes } => {
+                    say("file\t$path\t${ms} ms\t$bytes bytes")
+                    done = true
+                }
+                .ReplaySaved { path, ms } => say("replay\t$path\t${ms} ms")
+                .Problem { text } => {
+                    say("problem\t$text")
+                    bad = started
+                }
+            }
+        }
+        let now = media.Host.now()
+        if !started && (live || now - t0 > 3000000000i64) {
+            started = true
+            begun = now
+            l.send(.StartFile { path: o.out.clone(), container: o.container })
+        }
+        if !started { continue }
+        let at = now - begun
+        if o.pause is .Some(pr) {
+            if !paused && at >= pr.0.to_i64() * 1000000000i64 { paused = true; l.send(.PauseFile { on: true }) }
+            if !resumed && at >= pr.1.to_i64() * 1000000000i64 { resumed = true; l.send(.PauseFile { on: false }) }
+        }
+        if !stopped && at >= end {
+            stopped = true
+            if o.replay > 0u32 { l.send(.SaveReplay { path: "${o.out}.replay.mp4" }) }
+            let s = l.status()
+            say("frames ${s.frames} fps ${s.fps}/${s.target_fps} lagged ${s.lagged} dropped ${s.dropped} render ${s.render_us} us encoder ${media.encoder_name()}")
+            l.send(.StopFile)
+        }
+        if at > end + 20000000000i64 { say("problem\ttimed out"); bad = true }
+    }
+    if bad { 1u8 } else { 0u8 }
+}

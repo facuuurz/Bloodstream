@@ -1,0 +1,56 @@
+namespace engine
+
+const F: i64 = 33333333
+const A: i64 = 21333333
+
+test "a file starts at the first key frame and drops audio from before it" {
+    let c = Cutter.new()
+    assert c.wants_key()
+    assert c.admit(.Audio, 0, A, true).is_none()
+    assert c.admit(.Video, F, F, false).is_none()
+    assert c.admit(.Video, F * 2, F, true) == .Some(0i64)
+    assert c.admit(.Audio, F * 2 - 1, A, true).is_none()
+    assert c.admit(.Audio, F * 2 + 5, A, true) == .Some(5i64)
+    assert c.admit(.Video, F * 3, F, false) == .Some(F)
+    assert c.length() == F * 2
+}
+
+test "a pause leaves no gap and resumes on a key frame" {
+    let c = Cutter.new()
+    for i in 0..30i64 {
+        assert c.admit(.Video, i * F, F, i == 0) == .Some(i * F)
+        let _ = c.admit(.Audio, i * A, A, true)
+    }
+    c.pause()
+    assert c.admit(.Video, 30 * F, F, true).is_none()
+    assert c.admit(.Audio, 47 * A, A, true).is_none()
+    c.resume()
+    assert c.wants_key()
+    assert c.admit(.Video, 300 * F, F, false).is_none()
+    assert c.admit(.Video, 301 * F, F, true) == .Some(30 * F)
+    assert !c.wants_key()
+    assert c.length() == 31 * F
+}
+
+test "audio time never goes backwards across pauses" (seed: u64, mut t: std.Tape) {
+    let c = Cutter.new()
+    let v: i64 = 0
+    let a: i64 = 0
+    let last: i64 = -1
+    for _i in 0..400u64 {
+        match t.pick(12) {
+            0u64 => c.pause()
+            1u64 | 2u64 => c.resume()
+            _ => {}
+        }
+        let _ = c.admit(.Video, v * F, F, t.pick(5) == 0u64)
+        v += 1
+        while a * A < v * F {
+            if c.admit(.Audio, a * A, A, true) is .Some(at) {
+                assert at > last
+                last = at
+            }
+            a += 1
+        }
+    }
+}

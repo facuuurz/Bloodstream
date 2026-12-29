@@ -1,0 +1,661 @@
+/// Edits on a `Project`. Every operation takes ids, ignores ones it does not know, and leaves the project
+/// valid: at least one scene, `program`/`preview` naming existing scenes, unique ids and unique names.
+namespace studio
+
+/// Quietest channel level; the mixer treats it as silence.
+pub const MIN_DB: f32 = -60.0
+pub const MAX_DB: f32 = 12.0
+pub const MIN_CANVAS: u32 = 16
+pub const MAX_CANVAS: u32 = 16384
+pub const MAX_NATIVE: u32 = 65535
+pub const MAX_TRANSITION_MS: u32 = 10000
+/// Longest name a user can enter, in bytes; a uniqueness suffix may go past it.
+pub const MAX_NAME: u64 = 120
+/// Ids stay below this, which JSON readers that use doubles still hold exactly.
+pub const MAX_ID: u64 = 9007199254740992
+
+@derive(Copy, Eq) pub enum Align { Left, HCenter, Right, Top, VCenter, Bottom, Center }
+
+/// Ready-made arrangements of the first screen item (Display or Window) and the first Webcam item.
+@derive(Copy, Eq)
+pub enum Layout {
+    /// The screen alone, whole; the webcam is hidden.
+    Full
+    /// The whole screen with the webcam in the bottom right corner.
+    WebcamCorner
+    /// Screen on the left two thirds, webcam on the right third.
+    SideBySide
+    /// Webcam across the top third, screen filling the rest.
+    VerticalStack
+    /// Screen filling the canvas, round webcam at the bottom.
+    VerticalFocus
+}
+
+/// `text` trimmed and cut to `most` bytes on a character boundary.
+pub fn clean_name(text: str, most: u64) -> str {
+    let t = std.text.trim_view(text)
+    if t.len() <= most { return t.to_owned() }
+    let cut = t[0..t.floor_char_boundary(most)]
+    std.text.trim_end(cut)
+}
+
+/// `name` without a trailing `" 12"`.
+priv fn name_base(name: str) -> view str {
+    let end = name.len()
+    let i = end
+    while i > 0 && name.byte(i - 1) >= 48 && name.byte(i - 1) <= 57 { i = i - 1 }
+    if i == end || i < 2 || name.byte(i - 1) != 32 { return name }
+    std.text.trim_end_view(name[0..i])
+}
+
+/// `wanted`, or its base with the first free `" 2"`, `" 3"`, ... suffix.
+priv fn unique_name(wanted: str, fallback: str, taken: Set<str>) -> str {
+    let name = clean_name(wanted, MAX_NAME)
+    if name.is_empty() { name = fallback.clone() }
+    if !taken.contains(name) { return name }
+    let base = name_base(name).to_owned()
+    let n: u64 = 2
+    while taken.contains("$base $n") { n = n + 1 }
+    "$base $n"
+}
+
+/// A source with bounded numbers.
+pub fn clean_kind(move kind: SourceKind) -> SourceKind {
+    match move kind {
+        .Text { text, font, size, rgba } => .Text { text, font, size: std.num.clamp(size, 1, 2000), rgba }
+        k => k
+    }
+}
+
+/// Settings within the ranges the audio chain accepts.
+pub fn clean_filters(f: Filters) -> Filters {
+    Filters {
+        gate_db: clean(f.gate_db, -90.0, 0.0, -45.0)
+        comp_db: clean(f.comp_db, MIN_DB, 0.0, -18.0)
+        comp_ratio: clean(f.comp_ratio, 1.0, 20.0, 4.0)
+        ..f
+    }
+}
+
+/// An even canvas side in range; the encoder needs even sizes.
+pub fn clean_side(n: u32) -> u32 {
+    let c = std.num.clamp(n, MIN_CANVAS, MAX_CANVAS)
+    c - c % 2
+}
+
+// ---- Lookups ----
+
+/// Index of an item in `items`.
+pub fn Scene.item(s: Scene, id: u64) -> Option<u64> { s.items.find_index({ it => it.id == id }) }
+
+pub fn Scene.item_view(s: Scene, id: u64) -> Option<view Item> {
+    if s.item(id) is .Some(i) { s.items.get_view(i) } else { .None }
+}
+
+/// Index of a scene in `scenes`.
+pub fn Project.scene(p: Project, id: u64) -> Option<u64> { p.scenes.find_index({ s => s.id == id }) }
+
+pub fn Project.scene_view(p: Project, id: u64) -> Option<view Scene> {
+    if p.scene(id) is .Some(i) { p.scenes.get_view(i) } else { .None }
+}
+
+/// Indices of a scene and of one of its items.
+pub fn Project.item(p: Project, scene: u64, item: u64) -> Option<(u64, u64)> {
+    let .Some(s) = p.scene(scene) else { return .None }
+    let .Some(i) = p.scenes[s].item(item) else { return .None }
+    .Some((s, i))
+}
+
+pub fn Project.item_view(p: Project, scene: u64, item: u64) -> Option<view Item> {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items.get_view(at.1) } else { .None }
+}
+
+/// Index of a channel in `channels`.
+pub fn Project.channel(p: Project, id: u64) -> Option<u64> { p.channels.find_index({ c => c.id == id }) }
+
+pub fn Project.channel_view(p: Project, id: u64) -> Option<view Channel> {
+    if p.channel(id) is .Some(i) { p.channels.get_view(i) } else { .None }
+}
+
+/// The scene the user is working on: the preview in studio mode, else the one on air.
+pub fn Project.edited_scene(p: Project) -> u64 { p.preview }
+
+priv fn Project.take_id(mut p: Project) -> u64 {
+    let id = p.next_id
+    p.next_id = id + 1
+    id
+}
+
+priv fn scene_names(p: Project, except: u64) -> Set<str> {
+    let taken = Set.new<str>()
+    for s in p.scenes { if s.id != except { let _ = taken.insert(s.name.clone()) } }
+    taken
+}
+
+priv fn item_names(s: Scene, except: u64) -> Set<str> {
+    let taken = Set.new<str>()
+    for it in s.items { if it.id != except { let _ = taken.insert(it.name.clone()) } }
+    taken
+}
+
+priv fn channel_names(p: Project, except: u64) -> Set<str> {
+    let taken = Set.new<str>()
+    for c in p.channels { if c.id != except { let _ = taken.insert(c.name.clone()) } }
+    taken
+}
+
+/// Moves element `i` by `delta` places, stopping at the ends. Returns whether it moved.
+priv fn shift<T>(mut v: Vec<T>, i: u64, delta: i64) -> bool {
+    let last = v.len() - 1
+    let to = if delta < 0 {
+        let back = if delta < -1000000 { 1000000u64 } else { (-delta).to_u64() }
+        if back > i { 0u64 } else { i - back }
+    } else {
+        std.num.min(last, i + std.num.min(delta, 1000000).to_u64())
+    }
+    let at = i
+    while at < to { v.swap(at, at + 1); at = at + 1 }
+    while at > to { v.swap(at, at - 1); at = at - 1 }
+    to != i
+}
+
+// ---- Project and scenes ----
+
+/// What a first launch shows: one scene with a Display item, desktop audio and a microphone.
+pub fn Project.starter() -> Project {
+    let p = Project { name: "Untitled" }
+    let scene = p.add_scene("Scene 1")
+    p.program = scene
+    p.preview = scene
+    let _ = p.add_item(scene, .Display { monitor: "", cursor: true }, "Display")
+    let _ = p.add_channel("Desktop audio", .Desktop, "")
+    let _ = p.add_channel("Microphone", .Mic, "")
+    p
+}
+
+pub fn Project.rename(mut p: Project, name: str) {
+    let n = clean_name(name, MAX_NAME)
+    if !n.is_empty() { p.name = n }
+}
+
+/// Appends an empty scene and returns its id. It does not become the current scene.
+pub fn Project.add_scene(mut p: Project, name: str) -> u64 {
+    let unique = unique_name(name, "Scene", scene_names(p, 0))
+    let id = p.take_id()
+    p.scenes.push(Scene { id, name: unique })
+    if p.scenes.len() == 1 { p.program = id; p.preview = id }
+    id
+}
+
+/// An empty name changes nothing.
+pub fn Project.rename_scene(mut p: Project, id: u64, name: str) {
+    let .Some(i) = p.scene(id) else { return }
+    if clean_name(name, MAX_NAME).is_empty() { return }
+    let unique = unique_name(name, "Scene", scene_names(p, id))
+    p.scenes[i].name = unique
+}
+
+/// Copies a scene right after the original, with new ids and no hotkey. Returns 0 for an unknown scene.
+pub fn Project.duplicate_scene(mut p: Project, id: u64) -> u64 {
+    let .Some(i) = p.scene(id) else { return 0 }
+    let copy = p.scenes[i].clone()
+    copy.name = unique_name(copy.name, "Scene", scene_names(p, 0))
+    copy.id = p.take_id()
+    copy.hotkey = 0
+    for it in mut copy.items { it.id = p.take_id() }
+    let new_id = copy.id
+    let last = p.scenes.len()
+    p.scenes.push(move copy)
+    let back = (last - i - 1).to_i64()
+    let _ = shift(mut p.scenes, last, -back)
+    new_id
+}
+
+/// Removes a scene; its neighbour takes over where it was in use. The last scene cannot be removed.
+pub fn Project.remove_scene(mut p: Project, id: u64) -> bool {
+    let .Some(i) = p.scene(id) else { return false }
+    if p.scenes.len() < 2 { return false }
+    let _ = p.scenes.try_remove(i)
+    let next = p.scenes[std.num.min(i, p.scenes.len() - 1)].id
+    if p.program == id { p.program = next }
+    if p.preview == id { p.preview = if p.studio_mode { next } else { p.program } }
+    true
+}
+
+/// Moves a scene up (negative) or down the list, stopping at the ends.
+pub fn Project.move_scene(mut p: Project, id: u64, delta: i64) {
+    if p.scene(id) is .Some(i) { let _ = shift(mut p.scenes, i, delta) }
+}
+
+/// Assigns Ctrl+`digit` (1..=9, anything else clears it), taking it from the scene that had it.
+pub fn Project.set_hotkey(mut p: Project, id: u64, digit: u8) {
+    let .Some(i) = p.scene(id) else { return }
+    let d = if digit > 9 { 0u8 } else { digit }
+    for s in mut p.scenes { if s.hotkey == d { s.hotkey = 0 } }
+    p.scenes[i].hotkey = d
+}
+
+/// Puts a scene in the preview, which is also on air unless studio mode is on.
+pub fn Project.select_scene(mut p: Project, id: u64) {
+    if p.scene(id).is_none() { return }
+    p.preview = id
+    if !p.studio_mode { p.program = id }
+}
+
+/// Sends the preview on air and brings the scene that was on air back to the preview.
+pub fn Project.take(mut p: Project) {
+    let was = p.program
+    p.program = p.preview
+    if p.studio_mode { p.preview = was }
+}
+
+/// Leaving studio mode keeps the scene on air.
+pub fn Project.set_studio_mode(mut p: Project, on: bool) {
+    p.studio_mode = on
+    if !on { p.preview = p.program }
+}
+
+pub fn Project.set_transition(mut p: Project, kind: TransitionKind, ms: u32) {
+    p.transition = Transition { kind, ms: std.num.min(ms, MAX_TRANSITION_MS) }
+}
+
+// ---- Items ----
+
+/// Adds a source on top of a scene and returns its id, or 0 for an unknown scene. A colour covers the
+/// canvas at once; other sources get their place from `set_native_size`.
+pub fn Project.add_item(mut p: Project, scene: u64, move kind: SourceKind, name: str) -> u64 {
+    let .Some(s) = p.scene(scene) else { return 0 }
+    let unique = unique_name(name, kind_name(kind), item_names(p.scenes[s], 0))
+    let id = p.take_id()
+    let it = Item { id, name: unique, kind: clean_kind(move kind) }
+    if it.kind is .Color { .. } { it.xf = canvas_box(p.canvas_w.to_f32(), p.canvas_h.to_f32()) }
+    p.scenes[s].items.push(move it)
+    id
+}
+
+/// Default name for a source.
+pub fn kind_name(kind: SourceKind) -> str {
+    match kind {
+        .Display { .. } => "Display"
+        .Window { .. } => "Window"
+        .Webcam { .. } => "Webcam"
+        .Image { .. } => "Image"
+        .Media { .. } => "Media"
+        .Text { .. } => "Text"
+        .Color { .. } => "Color"
+    }
+}
+
+/// Copies an item right above the original. Returns 0 for an unknown item.
+pub fn Project.duplicate_item(mut p: Project, scene: u64, item: u64) -> u64 {
+    let .Some(at) = p.item(scene, item) else { return 0 }
+    let copy = p.scenes[at.0].items[at.1].clone()
+    copy.name = unique_name(copy.name, "Item", item_names(p.scenes[at.0], 0))
+    copy.id = p.take_id()
+    let id = copy.id
+    let last = p.scenes[at.0].items.len()
+    p.scenes[at.0].items.push(move copy)
+    let back = (last - at.1 - 1).to_i64()
+    let _ = shift(mut p.scenes[at.0].items, last, -back)
+    id
+}
+
+pub fn Project.remove_item(mut p: Project, scene: u64, item: u64) -> bool {
+    let .Some(at) = p.item(scene, item) else { return false }
+    p.scenes[at.0].items.try_remove(at.1).is_some()
+}
+
+/// Moves an item up (positive, towards the viewer) or down in z-order, stopping at the ends.
+pub fn Project.move_item(mut p: Project, scene: u64, item: u64, delta: i64) {
+    if p.item(scene, item) is .Some(at) { let _ = shift(mut p.scenes[at.0].items, at.1, delta) }
+}
+
+/// An empty name changes nothing.
+pub fn Project.rename_item(mut p: Project, scene: u64, item: u64, name: str) {
+    let .Some(at) = p.item(scene, item) else { return }
+    if clean_name(name, MAX_NAME).is_empty() { return }
+    let unique = unique_name(name, "Item", item_names(p.scenes[at.0], item))
+    p.scenes[at.0].items[at.1].name = unique
+}
+
+pub fn Project.set_visible(mut p: Project, scene: u64, item: u64, on: bool) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].visible = on }
+}
+
+pub fn Project.set_locked(mut p: Project, scene: u64, item: u64, on: bool) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].locked = on }
+}
+
+pub fn Project.set_opacity(mut p: Project, scene: u64, item: u64, opacity: f32) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].opacity = clean(opacity, 0.0, 1.0, 1.0) }
+}
+
+pub fn Project.set_radius(mut p: Project, scene: u64, item: u64, radius: f32) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].radius = clean(radius, 0.0, MAX_COORD, 0.0) }
+}
+
+/// Changes which part of the source shows, without moving the item; `drag_crop` keeps the picture still.
+pub fn Project.set_crop(mut p: Project, scene: u64, item: u64, crop: Crop) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].crop = clean_crop(crop) }
+}
+
+pub fn Project.set_transform(mut p: Project, scene: u64, item: u64, xf: Transform) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].xf = clean_transform(xf) }
+}
+
+/// Replaces the source and keeps its place; the host reports the new native size later.
+pub fn Project.set_kind(mut p: Project, scene: u64, item: u64, move kind: SourceKind) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].kind = clean_kind(move kind) }
+}
+
+priv fn canvas_box(w: f32, h: f32) -> Transform { Transform { cx: w / 2.0, cy: h / 2.0, w, h } }
+
+/// Source size in pixels. Screens and cameras count as 16:9 until the host reports the real one.
+priv fn source_size(it: Item) -> Option<(f32, f32)> {
+    if it.native_w > 0 && it.native_h > 0 { return .Some((it.native_w.to_f32(), it.native_h.to_f32())) }
+    match it.kind {
+        .Display { .. } | .Window { .. } | .Webcam { .. } => .Some((1920.0, 1080.0))
+        _ => .None
+    }
+}
+
+/// Size of the uncropped part: from the source when known, else from the current size.
+priv fn visible_size(it: Item) -> Option<(f32, f32)> {
+    if source_size(it) is .Some(n) {
+        let c = it.crop
+        return .Some((n.0 * (1.0 - c.l - c.r), n.1 * (1.0 - c.t - c.b)))
+    }
+    if it.xf.w > 0.0 && it.xf.h > 0.0 { .Some((it.xf.w, it.xf.h)) } else { .None }
+}
+
+/// First placement of a source whose native size is known.
+priv fn place(mut it: Item, cw: f32, ch: f32) {
+    let .Some(n) = visible_size(it) else { return }
+    let fit = std.f32.min(cw / n.0, ch / n.1)
+    let k = match it.kind {
+        .Display { .. } => fit
+        .Webcam { .. } => cw / 4.0 / n.0
+        .Text { .. } => 1.0f32
+        _ => std.f32.min(fit, 1.0)
+    }
+    let w = n.0 * k
+    let h = n.1 * k
+    let at = Pt { x: cw / 2.0, y: ch / 2.0 }
+    if it.kind is .Webcam { .. } {
+        let gap = corner_gap(cw, ch)
+        at = Pt { x: cw - gap - w / 2.0, y: ch - gap - h / 2.0 }
+    }
+    it.xf = clean_transform(Transform { cx: at.x, cy: at.y, w, h, ..it.xf })
+}
+
+/// Space between a corner webcam and the canvas edges.
+priv fn corner_gap(cw: f32, ch: f32) -> f32 { std.f32.min(cw, ch) / 36.0 }
+
+/// Records the source's pixel size. An item without a size gets its first place: centred at native size or
+/// fitted if larger, a Display fitted to the canvas, a Webcam at a quarter of the width in the bottom right
+/// corner. When the aspect changes later, the centre and width stay and the height follows; text instead
+/// keeps its scale, so editing it does not change the letter size.
+pub fn Project.set_native_size(mut p: Project, scene: u64, item: u64, w: u32, h: u32) {
+    let .Some(at) = p.item(scene, item) else { return }
+    if w == 0 || h == 0 { return }
+    let nw = std.num.min(w, MAX_NATIVE)
+    let nh = std.num.min(h, MAX_NATIVE)
+    let cw = p.canvas_w.to_f32()
+    let ch = p.canvas_h.to_f32()
+    let old = source_size(p.scenes[at.0].items[at.1])
+    p.scenes[at.0].items[at.1].native_w = nw
+    p.scenes[at.0].items[at.1].native_h = nh
+    let xf = p.scenes[at.0].items[at.1].xf
+    if !(xf.w > 0.0 && xf.h > 0.0) {
+        place(mut p.scenes[at.0].items[at.1], cw, ch)
+        return
+    }
+    let .Some(o) = old else { return }
+    let kx = nw.to_f32() / o.0
+    let ky = nh.to_f32() / o.1
+    if p.scenes[at.0].items[at.1].kind is .Text { .. } {
+        xf.w = xf.w * kx
+        xf.h = xf.h * ky
+    } else if nw.to_f32() * o.1 != nh.to_f32() * o.0 {
+        xf.h = std.f32.max(xf.h * ky / kx, 1.0)
+    }
+    p.scenes[at.0].items[at.1].xf = clean_transform(xf)
+}
+
+/// Moves an item's rotated bounding box against a canvas edge or centre line.
+pub fn Project.align(mut p: Project, scene: u64, item: u64, to: Align) {
+    let .Some(at) = p.item(scene, item) else { return }
+    let cw = p.canvas_w.to_f32()
+    let ch = p.canvas_h.to_f32()
+    let xf = p.scenes[at.0].items[at.1].xf
+    let b = bounds(xf)
+    match to {
+        .Left => { xf.cx = xf.cx - b.x0 }
+        .Right => { xf.cx = xf.cx + cw - b.x1 }
+        .Top => { xf.cy = xf.cy - b.y0 }
+        .Bottom => { xf.cy = xf.cy + ch - b.y1 }
+        .HCenter => { xf.cx = cw / 2.0 }
+        .VCenter => { xf.cy = ch / 2.0 }
+        .Center => { xf.cx = cw / 2.0; xf.cy = ch / 2.0 }
+    }
+    p.scenes[at.0].items[at.1].xf = clean_transform(xf)
+}
+
+/// Largest undistorted size whose rotated box lies inside the canvas, centred.
+pub fn Project.fit_to_canvas(mut p: Project, scene: u64, item: u64) {
+    let cw = p.canvas_w.to_f32()
+    let ch = p.canvas_h.to_f32()
+    if p.item(scene, item) is .Some(at) { fit_box(mut p.scenes[at.0].items[at.1], canvas_box(cw, ch)) }
+}
+
+/// Centres an item in `area` as large as it fits undistorted, keeping its rotation.
+priv fn fit_box(mut it: Item, area: Transform) {
+    let .Some(n) = visible_size(it) else { return }
+    let (bw, bh) = turned_size(n.0, n.1, it.xf.rot)
+    let k = std.f32.min(area.w / bw, area.h / bh)
+    it.xf = clean_transform(Transform { cx: area.cx, cy: area.cy, w: n.0 * k, h: n.1 * k, ..it.xf })
+}
+
+/// Covers the canvas without distortion by cropping what sticks out, on top of any crop already set.
+pub fn Project.fill_canvas(mut p: Project, scene: u64, item: u64) {
+    let cw = p.canvas_w.to_f32()
+    let ch = p.canvas_h.to_f32()
+    if p.item(scene, item) is .Some(at) { fill_box(mut p.scenes[at.0].items[at.1], canvas_box(cw, ch)) }
+}
+
+/// Covers `area` with an item. Upright items take exactly its size; tilted ones reach past it.
+priv fn fill_box(mut it: Item, area: Transform) {
+    let (w, h) = turned_size(area.w, area.h, it.xf.rot)
+    if !(it.kind is .Color { .. }) && visible_size(it) is .Some(n) {
+        let have = n.0 / n.1
+        let want = w / h
+        let c = it.crop
+        let shown_w: f32 = 1.0 - c.l - c.r
+        let shown_h: f32 = 1.0 - c.t - c.b
+        if have > want * 1.0001 {
+            let cut = shown_w * (1.0 - want / have) / 2.0
+            it.crop = clean_crop(Crop { l: c.l + cut, r: c.r + cut, ..c })
+        } else if want > have * 1.0001 {
+            let cut = shown_h * (1.0 - have / want) / 2.0
+            it.crop = clean_crop(Crop { t: c.t + cut, b: c.b + cut, ..c })
+        }
+    }
+    it.xf = clean_transform(Transform { cx: area.cx, cy: area.cy, w, h, ..it.xf })
+}
+
+/// Covers the canvas exactly, distorting if needed. Quarter turns stay; other angles are straightened.
+pub fn Project.stretch_to_canvas(mut p: Project, scene: u64, item: u64) {
+    let .Some(at) = p.item(scene, item) else { return }
+    let xf = p.scenes[at.0].items[at.1].xf
+    let (c, s) = cos_sin(xf.rot)
+    if c != 0.0 && s != 0.0 { xf.rot = 0.0 }
+    let full = canvas_box(p.canvas_w.to_f32(), p.canvas_h.to_f32())
+    let (w, h) = turned_size(full.w, full.h, xf.rot)
+    p.scenes[at.0].items[at.1].xf = clean_transform(Transform { cx: full.cx, cy: full.cy, w, h, ..xf })
+}
+
+/// Undoes crop, rotation and flips and puts the item back where it was first placed.
+pub fn Project.reset_transform(mut p: Project, scene: u64, item: u64) {
+    let .Some(at) = p.item(scene, item) else { return }
+    let cw = p.canvas_w.to_f32()
+    let ch = p.canvas_h.to_f32()
+    let c = p.scenes[at.0].items[at.1].crop
+    let xf = p.scenes[at.0].items[at.1].xf
+    p.scenes[at.0].items[at.1].crop = Crop {}
+    if p.scenes[at.0].items[at.1].kind is .Color { .. } {
+        p.scenes[at.0].items[at.1].xf = canvas_box(cw, ch)
+        return
+    }
+    p.scenes[at.0].items[at.1].xf = clean_transform(Transform {
+        cx: cw / 2.0, cy: ch / 2.0, w: xf.w / (1.0 - c.l - c.r), h: xf.h / (1.0 - c.t - c.b)
+    })
+    place(mut p.scenes[at.0].items[at.1], cw, ch)
+}
+
+// ---- Canvas and layouts ----
+
+/// Changes the canvas size. Every item in every scene is scaled by one factor about the centre, chosen so
+/// that whatever fitted the old canvas fits the new one.
+pub fn Project.set_canvas(mut p: Project, w: u32, h: u32) {
+    let nw = clean_side(w)
+    let nh = clean_side(h)
+    if nw == p.canvas_w && nh == p.canvas_h { return }
+    let ow = p.canvas_w.to_f32()
+    let oh = p.canvas_h.to_f32()
+    let cw = nw.to_f32()
+    let ch = nh.to_f32()
+    let k = std.f32.min(cw / ow, ch / oh)
+    for s in mut p.scenes {
+        for it in mut s.items {
+            let xf = it.xf
+            if it.kind is .Color { .. } && xf == canvas_box(ow, oh) {
+                it.xf = canvas_box(cw, ch)
+                continue
+            }
+            it.xf = clean_transform(Transform {
+                cx: cw / 2.0 + (xf.cx - ow / 2.0) * k
+                cy: ch / 2.0 + (xf.cy - oh / 2.0) * k
+                w: xf.w * k
+                h: xf.h * k
+                ..xf
+            })
+            it.radius = clean(it.radius * k, 0.0, MAX_COORD, 0.0)
+        }
+    }
+    p.canvas_w = nw
+    p.canvas_h = nh
+}
+
+/// Clears what a layout replaces: crop, tilt, corner rounding and visibility. Flips stay (mirrored webcam).
+priv fn start_layout(mut it: Item, visible: bool) {
+    it.crop = Crop {}
+    it.xf.rot = 0.0
+    it.radius = 0.0
+    it.visible = visible
+}
+
+/// Arranges the scene's first screen and first webcam item; a missing one is skipped. Other items stay.
+/// Returns whether anything was arranged.
+pub fn Project.apply_layout(mut p: Project, scene: u64, layout: Layout) -> bool {
+    let .Some(s) = p.scene(scene) else { return false }
+    let cw = p.canvas_w.to_f32()
+    let ch = p.canvas_h.to_f32()
+    let screen = p.scenes[s].items.find_index({ it => it.kind is .Display { .. } | .Window { .. } })
+    let cam = p.scenes[s].items.find_index({ it => it.kind is .Webcam { .. } })
+    if screen is .Some(i) {
+        // The webcam has to be above the screen it sits on.
+        if cam is .Some(j) {
+            if j < i {
+                let _ = shift(mut p.scenes[s].items, j, (i - j).to_i64())
+                screen = .Some(i - 1)
+                cam = .Some(i)
+            }
+        }
+    }
+    if screen is .Some(i) {
+        start_layout(mut p.scenes[s].items[i], true)
+        match layout {
+            .Full | .WebcamCorner => fit_box(mut p.scenes[s].items[i], canvas_box(cw, ch))
+            .VerticalFocus => fill_box(mut p.scenes[s].items[i], canvas_box(cw, ch))
+            .SideBySide => {
+                let left = Transform { cx: cw / 3.0, cy: ch / 2.0, w: cw * 2.0 / 3.0, h: ch }
+                fit_box(mut p.scenes[s].items[i], left)
+            }
+            .VerticalStack => {
+                let below = Transform { cx: cw / 2.0, cy: ch * 2.0 / 3.0, w: cw, h: ch * 2.0 / 3.0 }
+                fill_box(mut p.scenes[s].items[i], below)
+            }
+        }
+    }
+    let side_h = if screen is .Some(i) { p.scenes[s].items[i].xf.h } else { ch }
+    if cam is .Some(j) {
+        let alone = screen.is_none()
+        start_layout(mut p.scenes[s].items[j], layout != .Full || alone)
+        match layout {
+            .Full => fit_box(mut p.scenes[s].items[j], canvas_box(cw, ch))
+            .WebcamCorner => {
+                place(mut p.scenes[s].items[j], cw, ch)
+                p.scenes[s].items[j].radius = corner_gap(cw, ch) / 2.0
+            }
+            .SideBySide => {
+                let right = Transform { cx: cw * 5.0 / 6.0, cy: ch / 2.0, w: cw / 3.0, h: side_h }
+                fill_box(mut p.scenes[s].items[j], right)
+            }
+            .VerticalStack => {
+                let top = Transform { cx: cw / 2.0, cy: ch / 6.0, w: cw, h: ch / 3.0 }
+                fill_box(mut p.scenes[s].items[j], top)
+            }
+            .VerticalFocus => {
+                let d = std.f32.min(cw, ch) * 0.42
+                let spot = Transform { cx: cw / 2.0, cy: ch * 0.94 - d / 2.0, w: d, h: d }
+                fill_box(mut p.scenes[s].items[j], spot)
+                p.scenes[s].items[j].radius = d / 2.0
+            }
+        }
+    }
+    screen.is_some() || cam.is_some()
+}
+
+// ---- Channels ----
+
+pub fn Project.add_channel(mut p: Project, name: str, kind: ChannelKind, device: str) -> u64 {
+    let fallback = if kind == .Mic { "Microphone" } else { "Desktop audio" }
+    let unique = unique_name(name, fallback, channel_names(p, 0))
+    let id = p.take_id()
+    p.channels.push(Channel { id, name: unique, kind, device: device.clone() })
+    id
+}
+
+pub fn Project.remove_channel(mut p: Project, id: u64) -> bool {
+    let .Some(i) = p.channel(id) else { return false }
+    p.channels.try_remove(i).is_some()
+}
+
+/// An empty name changes nothing.
+pub fn Project.rename_channel(mut p: Project, id: u64, name: str) {
+    let .Some(i) = p.channel(id) else { return }
+    if clean_name(name, MAX_NAME).is_empty() { return }
+    let unique = unique_name(name, "Channel", channel_names(p, id))
+    p.channels[i].name = unique
+}
+
+/// Sets the fader, limited to `MIN_DB..=MAX_DB`; `MIN_DB` is silence.
+pub fn Project.set_channel_db(mut p: Project, id: u64, db: f32) {
+    if p.channel(id) is .Some(i) { p.channels[i].db = clean(db, MIN_DB, MAX_DB, 0.0) }
+}
+
+pub fn Project.set_channel_muted(mut p: Project, id: u64, on: bool) {
+    if p.channel(id) is .Some(i) { p.channels[i].muted = on }
+}
+
+pub fn Project.set_channel_monitor(mut p: Project, id: u64, on: bool) {
+    if p.channel(id) is .Some(i) { p.channels[i].monitor = on }
+}
+
+pub fn Project.set_channel_filters(mut p: Project, id: u64, filters: Filters) {
+    if p.channel(id) is .Some(i) { p.channels[i].filters = clean_filters(filters) }
+}
+
+pub fn Project.set_channel_device(mut p: Project, id: u64, device: str) {
+    if p.channel(id) is .Some(i) { p.channels[i].device = device.clone() }
+}

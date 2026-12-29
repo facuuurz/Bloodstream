@@ -1,0 +1,54 @@
+/// Undo and redo by whole-project snapshots.
+namespace studio
+
+/// Undo steps kept; older ones are forgotten.
+pub const MAX_UNDO: u64 = 200
+
+pub struct History {
+    priv past: Vec<Project>
+    priv present: Project
+    priv future: Vec<Project>
+    /// Tag of the last commit, `""` when the next commit must start a new step.
+    priv tag: str
+}
+
+pub fn History.new(p: Project) -> History {
+    History { past: [], present: p.clone(), future: [], tag: "" }
+}
+
+/// Records the project after an edit. Consecutive commits with the same non-empty tag are one step, so a
+/// slider drag undoes at once. A project equal to the current one records nothing.
+pub fn History.commit(mut h: History, p: Project, tag: str) {
+    if p == h.present { return }
+    h.future.clear()
+    if tag.is_empty() || tag != h.tag {
+        if h.past.len() >= MAX_UNDO { h.past.drop_front(h.past.len() - MAX_UNDO + 1) }
+        h.past.push(std.mem.replace(mut h.present, p.clone()))
+    } else {
+        h.present = p.clone()
+    }
+    h.tag = tag.clone()
+}
+
+/// Ends the current step, so that a second drag of the same slider undoes on its own. Call at mouse up.
+pub fn History.seal(mut h: History) { h.tag = "" }
+
+/// The project before the last step, or `.None` when there is none.
+pub fn History.undo(mut h: History) -> Option<Project> {
+    let .Some(p) = h.past.try_pop() else { return .None }
+    h.tag = ""
+    h.future.push(std.mem.replace(mut h.present, p.clone()))
+    .Some(p)
+}
+
+/// The project after the last undone step, or `.None` when there is none.
+pub fn History.redo(mut h: History) -> Option<Project> {
+    let .Some(p) = h.future.try_pop() else { return .None }
+    h.tag = ""
+    h.past.push(std.mem.replace(mut h.present, p.clone()))
+    .Some(p)
+}
+
+pub fn History.can_undo(h: History) -> bool { !h.past.is_empty() }
+
+pub fn History.can_redo(h: History) -> bool { !h.future.is_empty() }

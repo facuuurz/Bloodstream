@@ -1,0 +1,372 @@
+namespace studio
+
+/// A project with one empty 1920x1080 scene.
+fn blank() -> Project {
+    let p = Project.starter()
+    let _ = p.remove_item(p.program, p.scenes[0].items[0].id)
+    p
+}
+
+fn xf_of(p: Project, item: u64) -> Transform {
+    if p.item_view(p.program, item) is .Some(it) { it.xf } else { Transform { cx: -1.0 } }
+}
+
+fn crop_of(p: Project, item: u64) -> Crop {
+    if p.item_view(p.program, item) is .Some(it) { it.crop } else { Crop { l: -1.0 } }
+}
+
+test "starter has a scene, a display and two channels" {
+    let p = Project.starter()
+    assert broken_rule(p) == ""
+    assert p.scenes.len() == 1
+    assert p.scenes[0].name == "Scene 1"
+    assert p.scenes[0].items[0].kind == .Display { monitor: "", cursor: true }
+    assert [c.name.clone() for c in p.channels] == ["Desktop audio", "Microphone"]
+}
+
+test "names get the first free suffix" {
+    let p = Project.starter()
+    let a = p.add_scene("Game")
+    let b = p.add_scene("Game")
+    let c = p.add_scene("Game 2")
+    assert [s.name.clone() for s in p.scenes] == ["Scene 1", "Game", "Game 2", "Game 3"]
+    p.rename_scene(b, "Game 2")
+    assert p.scenes[2].name == "Game 2"
+    p.rename_scene(c, "  ")
+    assert p.scenes[3].name == "Game 3"
+    p.rename_scene(a, "Scene 1")
+    assert p.scenes[1].name == "Scene 2"
+    let _ = p.add_scene("")
+    assert p.scenes[4].name == "Scene"
+}
+
+test "duplicate scene lands after the original with new ids" {
+    let p = Project.starter()
+    let first = p.program
+    let _ = p.add_scene("Last")
+    p.set_hotkey(first, 3)
+    let copy = p.duplicate_scene(first)
+    assert p.scenes[1].id == copy
+    assert p.scenes[1].hotkey == 0
+    assert p.scenes[0].hotkey == 3
+    assert p.scenes[1].items.len() == 1
+    assert p.scenes[1].items[0].id != p.scenes[0].items[0].id
+    assert broken_rule(p) == ""
+    assert p.duplicate_scene(12345) == 0
+}
+
+test "the last scene stays and removal repairs program and preview" {
+    let p = Project.starter()
+    let a = p.program
+    assert !p.remove_scene(a)
+    let b = p.add_scene("B")
+    let c = p.add_scene("C")
+    p.set_studio_mode(true)
+    p.select_scene(b)
+    assert p.program == a && p.preview == b
+    assert p.remove_scene(b)
+    assert p.preview == c && p.program == a
+    p.take()
+    assert p.program == c && p.preview == a
+    p.set_studio_mode(false)
+    assert p.preview == c
+    assert p.remove_scene(c)
+    assert p.program == a && p.preview == a
+    assert !p.remove_scene(777)
+}
+
+test "moving scenes and items stops at the ends" {
+    let p = Project.starter()
+    let a = p.program
+    let _ = p.add_scene("B")
+    p.move_scene(a, 5)
+    assert p.scenes[1].id == a
+    p.move_scene(a, std.i64.MIN)
+    assert p.scenes[0].id == a
+    let low = p.scenes[0].items[0].id
+    let top = p.add_item(a, .Color { rgba: 255 }, "C")
+    p.move_item(a, low, 1)
+    assert [it.id for it in p.scenes[0].items] == [top, low]
+    p.move_item(a, low, std.i64.MAX)
+    p.move_item(a, low, -1)
+    assert [it.id for it in p.scenes[0].items] == [low, top]
+}
+
+test "a hotkey belongs to one scene" {
+    let p = Project.starter()
+    let a = p.program
+    let b = p.add_scene("B")
+    p.set_hotkey(a, 1)
+    p.set_hotkey(b, 1)
+    assert p.scenes[0].hotkey == 0
+    assert p.scenes[1].hotkey == 1
+    p.set_hotkey(b, 40)
+    assert p.scenes[1].hotkey == 0
+}
+
+test "duplicate item sits right above the original" {
+    let p = Project.starter()
+    let s = p.program
+    let a = p.scenes[0].items[0].id
+    let _ = p.add_item(s, .Color { rgba: 255 }, "Top")
+    let copy = p.duplicate_item(s, a)
+    assert p.scenes[0].items[1].id == copy
+    assert p.scenes[0].items[1].name == "Display 2"
+    assert p.remove_item(s, copy)
+    assert !p.remove_item(s, copy)
+    assert p.duplicate_item(s, copy) == 0
+    assert p.add_item(999, .Webcam { device: "" }, "x") == 0
+}
+
+test "setters limit their values" {
+    let p = Project.starter()
+    let s = p.program
+    let i = p.scenes[0].items[0].id
+    p.set_opacity(s, i, 7.0)
+    p.set_radius(s, i, -3.0)
+    p.set_crop(s, i, Crop { l: 0.9, r: 0.9 })
+    p.set_transform(s, i, Transform { cx: std.f32.NAN, w: -5.0, h: 1.0e20, rot: -90.0 })
+    let it = p.scenes[0].items[0]
+    assert it.opacity == 1.0
+    assert it.radius == 0.0
+    assert it.crop.l == 0.9 && it.crop.l + it.crop.r < 1.0
+    assert it.xf == Transform { w: 0.0, h: MAX_COORD, rot: 270.0 }
+}
+
+test "first native size places each kind" {
+    let p = blank()
+    let s = p.program
+    let small = p.add_item(s, .Image { path: "" }, "")
+    p.set_native_size(s, small, 200, 100)
+    assert xf_of(p, small) == Transform { cx: 960.0, cy: 540.0, w: 200.0, h: 100.0 }
+    let large = p.add_item(s, .Image { path: "" }, "")
+    p.set_native_size(s, large, 4000, 1000)
+    assert xf_of(p, large) == Transform { cx: 960.0, cy: 540.0, w: 1920.0, h: 480.0 }
+    let screen = p.add_item(s, .Display { monitor: "", cursor: true }, "")
+    p.set_native_size(s, screen, 1280, 720)
+    assert xf_of(p, screen) == Transform { cx: 960.0, cy: 540.0, w: 1920.0, h: 1080.0 }
+    let cam = p.add_item(s, .Webcam { device: "" }, "")
+    p.set_native_size(s, cam, 1280, 720)
+    let c = xf_of(p, cam)
+    assert c.w == 480.0 && c.h == 270.0
+    assert near(bounds(c).x1, 1890.0, 0.01) && near(bounds(c).y1, 1050.0, 0.01)
+    let text = p.add_item(s, .Text { text: "a", font: "", size: 90, rgba: 0 }, "")
+    p.set_native_size(s, text, 2500, 90)
+    assert xf_of(p, text).w == 2500.0
+    p.set_native_size(s, text, 0, 90)
+    assert xf_of(p, text).w == 2500.0
+    let fill = p.add_item(s, .Color { rgba: 255 }, "")
+    assert xf_of(p, fill) == Transform { cx: 960.0, cy: 540.0, w: 1920.0, h: 1080.0 }
+}
+
+test "a later aspect change keeps centre and width" {
+    let p = blank()
+    let s = p.program
+    let i = p.add_item(s, .Window { title: "", exe: "", cursor: true }, "")
+    p.set_native_size(s, i, 1000, 500)
+    p.set_transform(s, i, Transform { cx: 300.0, cy: 200.0, w: 500.0, h: 250.0 })
+    p.set_native_size(s, i, 2000, 1000)
+    assert xf_of(p, i) == Transform { cx: 300.0, cy: 200.0, w: 500.0, h: 250.0 }
+    p.set_native_size(s, i, 1000, 1000)
+    assert xf_of(p, i) == Transform { cx: 300.0, cy: 200.0, w: 500.0, h: 500.0 }
+}
+
+test "editing text keeps the letter size" {
+    let p = blank()
+    let s = p.program
+    let i = p.add_item(s, .Text { text: "ab", font: "", size: 50, rgba: 0 }, "")
+    p.set_native_size(s, i, 100, 50)
+    p.set_transform(s, i, Transform { cx: 300.0, cy: 200.0, w: 200.0, h: 100.0 })
+    p.set_native_size(s, i, 200, 50)
+    assert xf_of(p, i) == Transform { cx: 300.0, cy: 200.0, w: 400.0, h: 100.0 }
+}
+
+test "align uses the rotated box" {
+    let p = blank()
+    let s = p.program
+    let i = p.add_item(s, .Image { path: "" }, "")
+    let base = Transform { cx: 700.0, cy: 300.0, w: 200.0, h: 100.0, rot: 90.0 }
+    p.set_transform(s, i, base)
+    p.align(s, i, .Left)
+    assert xf_of(p, i).cx == 50.0
+    p.align(s, i, .Right)
+    assert xf_of(p, i).cx == 1870.0
+    p.align(s, i, .Top)
+    assert xf_of(p, i).cy == 100.0
+    p.align(s, i, .Bottom)
+    assert xf_of(p, i).cy == 980.0
+    p.align(s, i, .HCenter)
+    assert xf_of(p, i).cx == 960.0 && xf_of(p, i).cy == 980.0
+    p.align(s, i, .VCenter)
+    assert xf_of(p, i).cy == 540.0
+    p.set_transform(s, i, base)
+    p.align(s, i, .Center)
+    assert xf_of(p, i) == Transform { cx: 960.0, cy: 540.0, ..base }
+}
+
+test "fit, fill and stretch" {
+    let p = blank()
+    let s = p.program
+    let i = p.add_item(s, .Image { path: "" }, "")
+    p.set_native_size(s, i, 1000, 1000)
+    p.fit_to_canvas(s, i)
+    assert xf_of(p, i) == Transform { cx: 960.0, cy: 540.0, w: 1080.0, h: 1080.0 }
+    p.fill_canvas(s, i)
+    assert xf_of(p, i) == Transform { cx: 960.0, cy: 540.0, w: 1920.0, h: 1080.0 }
+    let c = crop_of(p, i)
+    assert near(c.t, 0.21875, 0.0001) && near(c.b, 0.21875, 0.0001) && c.l == 0.0
+    p.fill_canvas(s, i)
+    assert near(crop_of(p, i).t, c.t, 0.0001)
+    p.reset_transform(s, i)
+    assert crop_of(p, i) == Crop {}
+    assert xf_of(p, i) == Transform { cx: 960.0, cy: 540.0, w: 1000.0, h: 1000.0 }
+    p.set_transform(s, i, Transform { cx: 5.0, cy: 5.0, w: 10.0, h: 10.0, rot: 90.0 })
+    p.stretch_to_canvas(s, i)
+    assert bounds(xf_of(p, i)) == Bounds { x0: 0.0, y0: 0.0, x1: 1920.0, y1: 1080.0 }
+}
+
+test "fit stays inside and fill covers the canvas at any angle" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 {
+        let p = blank()
+        let s = p.program
+        let i = p.add_item(s, .Image { path: "" }, "")
+        p.set_native_size(s, i, t.pick(3000).to_u32() + 50, t.pick(3000).to_u32() + 50)
+        p.set_transform(s, i, any_transform(mut t))
+        p.fit_to_canvas(s, i)
+        let b = bounds(xf_of(p, i))
+        assert b.x0 >= -0.1 && b.y0 >= -0.1 && b.x1 <= 1920.1 && b.y1 <= 1080.1
+        assert near(b.x0, 0.0, 0.1) || near(b.y0, 0.0, 0.1)
+        p.fill_canvas(s, i)
+        let xf = xf_of(p, i)
+        let roomy = Transform { w: xf.w + 0.2, h: xf.h + 0.2, ..xf }
+        assert contains(roomy, 0.0, 0.0) && contains(roomy, 1920.0, 0.0)
+        assert contains(roomy, 1920.0, 1080.0) && contains(roomy, 0.0, 1080.0)
+        let .Some(it) = p.item_view(s, i) else { assert false; return }
+        let c = it.crop
+        let shown = it.native_w.to_f32() * (1.0 - c.l - c.r) / (it.native_h.to_f32() * (1.0 - c.t - c.b))
+        assert near(shown, xf.w / xf.h, xf.w / xf.h * 0.01)
+    }
+}
+
+test "canvas change scales about the centre" {
+    let p = blank()
+    let s = p.program
+    let i = p.add_item(s, .Image { path: "" }, "")
+    p.set_transform(s, i, Transform { cx: 480.0, cy: 540.0, w: 960.0, h: 1080.0 })
+    p.set_radius(s, i, 40.0)
+    p.set_canvas(3840, 2160)
+    assert xf_of(p, i) == Transform { cx: 960.0, cy: 1080.0, w: 1920.0, h: 2160.0 }
+    assert p.scenes[0].items[0].radius == 80.0
+    p.set_canvas(1080, 1921)
+    assert p.canvas_w == 1080 && p.canvas_h == 1920
+    let b = bounds(xf_of(p, i))
+    assert near(b.x0, 0.0, 0.01) && near(b.x1, 540.0, 0.01)
+    p.set_canvas(0, 4000000000)
+    assert p.canvas_w == MIN_CANVAS && p.canvas_h == MAX_CANVAS
+}
+
+fn staged(w: u32, h: u32) -> (Project, u64, u64) {
+    let p = blank()
+    let s = p.program
+    p.set_canvas(w, h)
+    let cam = p.add_item(s, .Webcam { device: "" }, "")
+    let screen = p.add_item(s, .Display { monitor: "", cursor: true }, "")
+    p.set_native_size(s, cam, 1280, 720)
+    p.set_native_size(s, screen, 1920, 1080)
+    (p, screen, cam)
+}
+
+/// Whether the source is shown without distortion.
+fn undistorted(p: Project, item: u64) -> bool {
+    let .Some(it) = p.item_view(p.program, item) else { return false }
+    let c = it.crop
+    let shown = it.native_w.to_f32() * (1.0 - c.l - c.r) / (it.native_h.to_f32() * (1.0 - c.t - c.b))
+    near(shown, it.xf.w / it.xf.h, 0.01)
+}
+
+test "vertical stack puts the webcam on the top third and fills the rest" {
+    let (p, screen, cam) = staged(1080, 1920)
+    assert p.apply_layout(p.program, .VerticalStack)
+    assert bounds(xf_of(p, cam)) == Bounds { x0: 0.0, y0: 0.0, x1: 1080.0, y1: 640.0 }
+    let b = bounds(xf_of(p, screen))
+    assert near(b.y0, 640.0, 0.01) && near(b.y1, 1920.0, 0.01) && b.x0 == 0.0 && b.x1 == 1080.0
+    assert undistorted(p, cam) && undistorted(p, screen)
+}
+
+test "vertical focus rounds the webcam above a filled screen" {
+    let (p, screen, cam) = staged(1080, 1920)
+    assert p.apply_layout(p.program, .VerticalFocus)
+    assert bounds(xf_of(p, screen)) == Bounds { x0: 0.0, y0: 0.0, x1: 1080.0, y1: 1920.0 }
+    let c = xf_of(p, cam)
+    assert c.w == c.h && c.cx == 540.0 && c.cy > 1300.0 && bounds(c).y1 < 1920.0
+    assert undistorted(p, cam) && undistorted(p, screen)
+    // The webcam was below the screen; it has to end up on top.
+    assert p.scenes[0].items[1].id == cam
+    assert p.scenes[0].items[1].radius == c.w / 2.0
+}
+
+test "corner, side by side and full" {
+    let (p, screen, cam) = staged(1920, 1080)
+    assert p.apply_layout(p.program, .SideBySide)
+    assert bounds(xf_of(p, screen)).x0 == 0.0
+    assert near(bounds(xf_of(p, screen)).x1, 1280.0, 0.01)
+    assert near(bounds(xf_of(p, cam)).x0, 1280.0, 0.01)
+    assert xf_of(p, cam).h == xf_of(p, screen).h
+    assert undistorted(p, cam)
+    assert p.apply_layout(p.program, .WebcamCorner)
+    assert xf_of(p, cam).w == 480.0
+    assert crop_of(p, cam) == Crop {}
+    assert xf_of(p, screen).w == 1920.0
+    assert p.apply_layout(p.program, .Full)
+    let .Some(hidden) = p.item_view(p.program, cam) else { assert false; return }
+    assert !hidden.visible
+    assert p.apply_layout(p.program, .WebcamCorner)
+    let .Some(back) = p.item_view(p.program, cam) else { assert false; return }
+    assert back.visible
+}
+
+test "layouts skip missing items and leave others alone" {
+    let p = blank()
+    let i = p.add_item(p.program, .Image { path: "" }, "")
+    p.set_native_size(p.program, i, 100, 100)
+    let before = p.clone()
+    assert !p.apply_layout(p.program, .VerticalStack)
+    assert p == before
+    let cam = p.add_item(p.program, .Webcam { device: "" }, "")
+    assert p.apply_layout(p.program, .VerticalStack)
+    assert near(bounds(xf_of(p, cam)).y1, 360.0, 0.01)
+    assert xf_of(p, i) == before.scenes[0].items[0].xf
+}
+
+test "channels" {
+    let p = Project.starter()
+    let mic = p.add_channel("Microphone", .Mic, "usb")
+    assert p.channels[2].name == "Microphone 2"
+    assert p.channels[2].device == "usb"
+    p.set_channel_db(mic, 40.0)
+    assert p.channels[2].db == 12.0
+    p.set_channel_db(mic, -200.0)
+    assert p.channels[2].db == -60.0
+    p.set_channel_db(mic, std.f32.NAN)
+    assert p.channels[2].db == 0.0
+    p.set_channel_muted(mic, true)
+    p.set_channel_monitor(mic, true)
+    p.set_channel_device(mic, "")
+    p.set_channel_filters(mic, Filters { denoise: true, comp_ratio: 900.0 })
+    p.rename_channel(mic, "Desktop audio")
+    let .Some(c) = p.channel_view(mic) else { assert false; return }
+    assert c.muted && c.monitor && c.filters.denoise
+    assert c.filters.comp_ratio == 20.0
+    assert c.device == ""
+    assert c.name == "Desktop audio 2"
+    assert p.remove_channel(mic)
+    assert !p.remove_channel(mic)
+}
+
+test "random edits keep every invariant" (seed: u64, mut t: std.Tape) {
+    let p = Project.starter()
+    for _ in 0..400 {
+        random_edit(mut p, mut t)
+        assert broken_rule(p) == ""
+    }
+}

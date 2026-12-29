@@ -1,1 +1,117 @@
+/// Real-time audio processing for interleaved stereo `f32` at 48 kHz, in place, in blocks of any size.
+/// Every processor allocates only in its constructor.
 namespace dsp
+
+/// Sample rate every processor is tuned for, in frames per second.
+pub const RATE: u32 = 48000
+
+/// The level reported for silence, in dB.
+pub const FLOOR_DB: f32 = -120.0
+
+priv const RATE_F32: f32 = 48000.0
+
+/// Amplitude factor for a level in dB. NaN and `-inf` give 0.
+pub fn db_to_lin(db: f32) -> f32 {
+    if std.f32.is_nan(db) { return 0.0 }
+    std.f32.pow(10.0, db * 0.05)
+}
+
+/// Level in dB of an amplitude, never below [[FLOOR_DB]]. The sign is ignored; NaN reads as silence.
+pub fn lin_to_db(x: f32) -> f32 {
+    let mag = x.abs()
+    if !(mag > 1.0e-6) { return FLOOR_DB }
+    20.0 * std.f32.log10(mag)
+}
+
+/// Adds `src` onto `dst`, sample by sample, over the shorter of the two.
+pub fn mix_into(mut dst: [f32], src: [f32]) {
+    let n = std.num.min(dst.len(), src.len())
+    let i: u64 = 0
+    while i + 8 <= n {
+        let sum = std.simd.f32x8.load_slice(dst, i) + std.simd.f32x8.load_slice(src, i)
+        std.simd.f32x8.store_slice(sum, mut dst, i)
+        i += 8
+    }
+    while i < n {
+        dst[i] = dst[i] + src[i]
+        i += 1
+    }
+}
+
+/// Overwrites `dst` with silence.
+pub fn silence(mut dst: [f32]) {
+    std.slice.fill(mut dst, 0.0)
+}
+
+/// `x`, or silence if it is NaN or infinite.
+@inline
+priv fn finite(x: f32) -> f32 {
+    if x.abs() <= std.f32.MAX { x } else { 0.0 }
+}
+
+/// Per-sample smoothing factor of a one-pole filter with time constant `ms`.
+priv fn one_pole(ms: f32) -> f32 {
+    -std.f32.expm1(-1.0 / (ms * 0.001 * RATE_F32))
+}
+
+/// Fast `log2(x)` for positive normal `x`, within 1e-5.
+@inline
+priv fn fast_log2(x: f32) -> f32 {
+    let bits = x.to_bits()
+    // Splitting at sqrt(1/2) keeps the mantissa in [0.707, 1.414), centred on 1.
+    let shifted = bits.wrapping_sub(0x3F3504F3u32)
+    let exponent = shifted.to_i32() >> 23i32
+    let m = std.f32.from_bits((shifted & 0x007FFFFFu32) + 0x3F3504F3u32)
+    let u = (m - 1.0) / (m + 1.0)
+    let u2 = u * u
+    exponent.to_f32() + u * (2.885_390_1 + u2 * (0.961_796_7 + u2 * (0.577_078 + u2 * 0.412_198_6)))
+}
+
+/// Fast `2^x` for `x` in `[-120, 120]`, within 5e-6 relative.
+@inline
+priv fn fast_exp2(x: f32) -> f32 {
+    let clamped = std.f32.min(std.f32.max(x, -120.0), 120.0)
+    let whole = std.f32.floor(clamped + 0.5)
+    let f = clamped - whole
+    let scale = std.f32.from_bits((whole.to_i32() + 127i32).to_u32() << 23u32)
+    scale * (1.0 + f * (0.693_147_2 + f * (0.240_226_5 + f * (0.055_504_11 + f * (0.009_618_13 + f * 0.001_333_36)))))
+}
+
+/// `20 * log10(2)`: decibels per doubling of amplitude.
+priv const DB_PER_OCTAVE: f32 = 6.020_6
+
+/// A linear ramp of a mix amount, used to switch processors in and out without a click.
+@derive(Copy)
+priv struct Fade {
+    priv value: f32
+    priv target: f32
+}
+
+/// Frames a full switch takes (15 ms).
+priv const FADE_FRAMES: f32 = 720.0
+
+priv fn fade_at(on: bool) -> Fade {
+    let v: f32 = if on { 1.0 } else { 0.0 }
+    Fade { value: v, target: v }
+}
+
+priv fn fade_toward(mut f: Fade, on: bool) {
+    f.target = if on { 1.0 } else { 0.0 }
+}
+
+/// Fully off and staying there.
+@inline
+priv fn fade_is_off(f: Fade) -> bool { f.value == 0.0 && f.target == 0.0 }
+
+@inline
+priv fn fade_step(mut f: Fade) -> f32 {
+    if f.value < f.target {
+        f.value = std.f32.min(f.value + 1.0 / FADE_FRAMES, f.target)
+    } else if f.value > f.target {
+        f.value = std.f32.max(f.value - 1.0 / FADE_FRAMES, f.target)
+    }
+    f.value
+}
+
+@inline(always)
+priv fn splat(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }

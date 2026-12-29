@@ -1,0 +1,156 @@
+namespace dsp
+
+/// Precomputed tables for a radix-2 transform of one power-of-two size.
+///
+/// Two real signals are transformed at once, one as the real and one as the imaginary part. The
+/// forward transform leaves bins in bit-reversed order and the inverse takes them that way, so
+/// neither has to shuffle; `slot` says where a bin is.
+priv struct Fft {
+    priv size: u64
+    /// `cos` and `-sin` of `2 pi k / (2 * half)` at `half + k`, for every stage.
+    priv cos: Vec<f32>
+    priv sin: Vec<f32>
+    /// Position of each bin in the transformed arrays.
+    priv slot: Vec<u32>
+}
+
+/// Tables for a power of two of at least 16.
+priv fn fft_new(size: u64) -> Fft requires size >= 16 && (size & (size - 1)) == 0 {
+    let cos = Vec.filled(size, 0.0f32)
+    let sin = Vec.filled(size, 0.0f32)
+    let half: u64 = 1
+    while half < size {
+        for k in 0..half {
+            let angle = std.f64.PI * k.to_f64() / half.to_f64()
+            cos[half + k] = std.f64.cos(angle).to_f32()
+            sin[half + k] = (-std.f64.sin(angle)).to_f32()
+        }
+        half *= 2
+    }
+    let slot = Vec.filled(size, 0u32)
+    for k in 1..size {
+        let carry: u32 = if (k & 1) == 1 { (size / 2).to_u32() } else { 0 }
+        slot[k] = slot[k / 2] / 2 + carry
+    }
+    Fft { size, cos, sin, slot }
+}
+
+/// Transforms `re + i im` in place; bin `k` ends up at `slot[k]`.
+priv fn fft_forward(t: Fft, mut re: [f32], mut im: [f32]) {
+    let half = t.size / 2
+    while half >= 8 {
+        let base: u64 = 0
+        while base < t.size {
+            let k: u64 = 0
+            while k < half {
+                let a = base + k
+                let b = a + half
+                let ar = std.simd.f32x8.load_slice(re, a)
+                let ai = std.simd.f32x8.load_slice(im, a)
+                let br = std.simd.f32x8.load_slice(re, b)
+                let bi = std.simd.f32x8.load_slice(im, b)
+                let wr = std.simd.f32x8.load_slice(t.cos, half + k)
+                let wi = std.simd.f32x8.load_slice(t.sin, half + k)
+                let dr = ar - br
+                let di = ai - bi
+                std.simd.f32x8.store_slice(ar + br, mut re, a)
+                std.simd.f32x8.store_slice(ai + bi, mut im, a)
+                std.simd.f32x8.store_slice(dr * wr - di * wi, mut re, b)
+                std.simd.f32x8.store_slice(dr * wi + di * wr, mut im, b)
+                k += 8
+            }
+            base += 2 * half
+        }
+        half /= 2
+    }
+    let wr = std.simd.f32x4.load_slice(t.cos, 4)
+    let wi = std.simd.f32x4.load_slice(t.sin, 4)
+    let base: u64 = 0
+    while base < t.size {
+        let ar = std.simd.f32x4.load_slice(re, base)
+        let ai = std.simd.f32x4.load_slice(im, base)
+        let br = std.simd.f32x4.load_slice(re, base + 4)
+        let bi = std.simd.f32x4.load_slice(im, base + 4)
+        let dr = ar - br
+        let di = ai - bi
+        forward_4(ar + br, ai + bi, mut re, mut im, base)
+        forward_4(dr * wr - di * wi, dr * wi + di * wr, mut re, mut im, base + 4)
+        base += 8
+    }
+}
+
+/// The last two forward stages on four points, whose twiddles are only 1 and -i.
+@inline(always)
+priv fn forward_4(points_re: simd<f32, 4>, points_im: simd<f32, 4>, mut re: [f32], mut im: [f32], at: u64) {
+    let r = std.simd.f32x4.to_array(points_re)
+    let i = std.simd.f32x4.to_array(points_im)
+    let (sum0_r, sum0_i, sum1_r, sum1_i) = (r[0] + r[2], i[0] + i[2], r[1] + r[3], i[1] + i[3])
+    let (dif0_r, dif0_i, dif1_r, dif1_i) = (r[0] - r[2], i[0] - i[2], i[1] - i[3], r[3] - r[1])
+    std.simd.f32x4.store_slice(
+        std.simd.f32x4.from_array([sum0_r + sum1_r, sum0_r - sum1_r, dif0_r + dif1_r, dif0_r - dif1_r]),
+        mut re,
+        at,
+    )
+    std.simd.f32x4.store_slice(
+        std.simd.f32x4.from_array([sum0_i + sum1_i, sum0_i - sum1_i, dif0_i + dif1_i, dif0_i - dif1_i]),
+        mut im,
+        at,
+    )
+}
+
+/// Undoes [[fft_forward]], leaving everything `size` times too large.
+priv fn fft_inverse(t: Fft, mut re: [f32], mut im: [f32]) {
+    let wr = std.simd.f32x4.load_slice(t.cos, 4)
+    let wi = std.simd.f32x4.load_slice(t.sin, 4)
+    let base: u64 = 0
+    while base < t.size {
+        let (ar, ai) = inverse_4(re, im, base)
+        let (cr, ci) = inverse_4(re, im, base + 4)
+        let br = cr * wr + ci * wi
+        let bi = ci * wr - cr * wi
+        std.simd.f32x4.store_slice(ar + br, mut re, base)
+        std.simd.f32x4.store_slice(ai + bi, mut im, base)
+        std.simd.f32x4.store_slice(ar - br, mut re, base + 4)
+        std.simd.f32x4.store_slice(ai - bi, mut im, base + 4)
+        base += 8
+    }
+    let half: u64 = 8
+    while half < t.size {
+        let base: u64 = 0
+        while base < t.size {
+            let k: u64 = 0
+            while k < half {
+                let a = base + k
+                let b = a + half
+                let ar = std.simd.f32x8.load_slice(re, a)
+                let ai = std.simd.f32x8.load_slice(im, a)
+                let cr = std.simd.f32x8.load_slice(re, b)
+                let ci = std.simd.f32x8.load_slice(im, b)
+                let wr = std.simd.f32x8.load_slice(t.cos, half + k)
+                let wi = std.simd.f32x8.load_slice(t.sin, half + k)
+                let br = cr * wr + ci * wi
+                let bi = ci * wr - cr * wi
+                std.simd.f32x8.store_slice(ar + br, mut re, a)
+                std.simd.f32x8.store_slice(ai + bi, mut im, a)
+                std.simd.f32x8.store_slice(ar - br, mut re, b)
+                std.simd.f32x8.store_slice(ai - bi, mut im, b)
+                k += 8
+            }
+            base += 2 * half
+        }
+        half *= 2
+    }
+}
+
+/// The first two inverse stages on four points.
+@inline(always)
+priv fn inverse_4(re: [f32], im: [f32], at: u64) -> (simd<f32, 4>, simd<f32, 4>) {
+    let r = std.simd.f32x4.to_array(std.simd.f32x4.load_slice(re, at))
+    let i = std.simd.f32x4.to_array(std.simd.f32x4.load_slice(im, at))
+    let (sum0_r, sum0_i, dif0_r, dif0_i) = (r[0] + r[1], i[0] + i[1], r[0] - r[1], i[0] - i[1])
+    let (sum1_r, sum1_i, dif1_r, dif1_i) = (r[2] + r[3], i[2] + i[3], i[3] - i[2], r[2] - r[3])
+    (
+        std.simd.f32x4.from_array([sum0_r + sum1_r, dif0_r + dif1_r, sum0_r - sum1_r, dif0_r - dif1_r]),
+        std.simd.f32x4.from_array([sum0_i + sum1_i, dif0_i + dif1_i, sum0_i - sum1_i, dif0_i - dif1_i]),
+    )
+}

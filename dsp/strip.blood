@@ -1,0 +1,90 @@
+namespace dsp
+
+/// Settings of a mixer channel.
+@derive(Copy, Eq)
+pub struct StripConfig {
+    /// Fader position in dB.
+    pub db: f32 = 0.0
+    pub muted: bool = false
+    pub denoise: bool = false
+    pub gate: bool = false
+    /// Level that opens the gate, in dB.
+    pub gate_db: f32 = -45.0
+    pub comp: bool = false
+    /// Compressor threshold in dB.
+    pub comp_db: f32 = -18.0
+    pub comp_ratio: f32 = 3.0
+}
+
+/// One mixer channel: noise suppression, gate, compressor, fader and meter, in that order.
+///
+/// Filters switch in and out with a crossfade. The latency is the same whichever of them are on, so
+/// channels stay in step with each other.
+pub struct Strip {
+    priv config: StripConfig
+    priv denoiser: Denoiser
+    priv gate: Gate
+    priv gate_mix: Fade
+    priv compressor: Compressor
+    priv compressor_mix: Fade
+    priv gain: Gain
+    priv meter: Meter
+    /// Whether any audio has passed; before that, settings apply without fades.
+    priv used: bool
+}
+
+/// A channel at 0 dB with every filter off.
+pub fn Strip.new() -> Strip {
+    let config = StripConfig {}
+    let s = Strip {
+        config
+        denoiser: Denoiser.new()
+        gate: Gate.new()
+        gate_mix: fade_at(config.gate)
+        compressor: Compressor.new()
+        compressor_mix: fade_at(config.comp)
+        gain: Gain.new(config.db)
+        meter: Meter.new()
+        used: false
+    }
+    denoiser_snap(mut s.denoiser, config.denoise)
+    s
+}
+
+/// Frames the output lags behind the input, whatever the settings.
+pub fn Strip.latency_frames(s: Strip) -> u64 { s.denoiser.latency_frames() }
+
+/// Applies new settings. Cheap to call for every block; unchanged settings do nothing.
+pub fn Strip.configure(mut s: Strip, c: StripConfig) {
+    if c == s.config { return }
+    s.config = c
+    s.gate.configure(c.gate_db)
+    s.compressor.configure(c.comp_db, c.comp_ratio)
+    s.gain.set(c.db, c.muted)
+    if c.gate && fade_is_off(s.gate_mix) { gate_rearm(mut s.gate) }
+    if c.comp && fade_is_off(s.compressor_mix) { compressor_rearm(mut s.compressor) }
+    if s.used {
+        s.denoiser.set_enabled(c.denoise)
+        fade_toward(mut s.gate_mix, c.gate)
+        fade_toward(mut s.compressor_mix, c.comp)
+    } else {
+        denoiser_snap(mut s.denoiser, c.denoise)
+        s.gate_mix = fade_at(c.gate)
+        s.compressor_mix = fade_at(c.comp)
+        gain_snap(mut s.gain)
+    }
+}
+
+/// Processes interleaved stereo. NaN and infinite samples become silence.
+pub fn Strip.process(mut s: Strip, mut pcm: [f32]) {
+    if pcm.len() < 2 { return }
+    s.used = true
+    s.denoiser.process(mut pcm)
+    if !fade_is_off(s.gate_mix) { gate_faded(mut s.gate, mut pcm, mut s.gate_mix) }
+    if !fade_is_off(s.compressor_mix) { compress_faded(mut s.compressor, mut pcm, mut s.compressor_mix) }
+    s.gain.process(mut pcm)
+    s.meter.feed(pcm)
+}
+
+/// The channel's level after the fader.
+pub fn Strip.level(s: Strip) -> Level { s.meter.read() }

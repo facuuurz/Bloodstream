@@ -1,0 +1,131 @@
+/// Pulls every audio input at the engine's pace, runs its strip and mixes the result.
+namespace engine
+
+pub const BLOCK: u64 = 1024
+/// Audio kept in hand per input so device jitter never reaches the mix; subtracted from timestamps later.
+const CUSHION: u64 = 2400
+const REOPEN_NS: i64 = 2000000000
+
+struct Input {
+    id: u64
+    kind: studio.ChannelKind
+    device: str
+    h: u32 = 0
+    retry: i64 = 0
+    monitor: bool = false
+    clock: dsp.Clocked
+    strip: dsp.Strip
+    fed: bool = false
+}
+
+pub struct Mixer {
+    priv inputs: Vec<Input> = []
+    priv limiter: dsp.Limiter
+    priv master: dsp.Meter
+    priv mix: Vec<f32>
+    priv one: Vec<f32>
+    priv heard: Vec<f32>
+    priv raw: Vec<f32>
+    priv monitoring: bool = false
+}
+
+pub fn Mixer.new() -> Mixer {
+    Mixer {
+        limiter: dsp.Limiter.new(), master: dsp.Meter.new()
+        mix: Vec.filled<f32>(BLOCK * 2u64, 0.0), one: Vec.filled<f32>(BLOCK * 2u64, 0.0)
+        heard: Vec.filled<f32>(BLOCK * 2u64, 0.0), raw: Vec.filled<f32>(48000u64, 0.0)
+    }
+}
+
+fn strip_of(c: studio.Channel) -> dsp.StripConfig {
+    dsp.StripConfig {
+        db: c.db, muted: c.muted, denoise: c.filters.denoise, gate: c.filters.gate, gate_db: c.filters.gate_db
+        comp: c.filters.comp, comp_db: c.filters.comp_db, comp_ratio: c.filters.comp_ratio
+    }
+}
+
+/// Follows the project's channels: opens new inputs, reopens changed devices and closes removed ones.
+pub fn Mixer.sync(mut m: Mixer, channels: [studio.Channel]) needs { media.Host } {
+    let i: u64 = 0
+    while i < m.inputs.len() {
+        let keep = false
+        for c in channels { if c.id == m.inputs[i].id && c.kind == m.inputs[i].kind && c.device == m.inputs[i].device { keep = true } }
+        if keep { i += 1; continue }
+        media.Host.ain_close(m.inputs[i].h)
+        let _ = m.inputs.remove(i) catch { std.NotFound {} => { break } }
+    }
+    let monitoring = false
+    for c in channels {
+        let at: Option<u64> = .None
+        for k in 0..m.inputs.len() { if m.inputs[k].id == c.id { at = .Some(k) } }
+        if at is .None {
+            m.inputs.push(Input { id: c.id, kind: c.kind, device: c.device.clone(), clock: dsp.Clocked.new(CUSHION), strip: dsp.Strip.new() })
+            at = .Some(m.inputs.len() - 1u64)
+        }
+        let .Some(k) = at else { continue }
+        m.inputs[k].strip.configure(strip_of(c))
+        m.inputs[k].monitor = c.monitor
+        monitoring = monitoring || c.monitor
+    }
+    if monitoring && !m.monitoring { monitoring = media.Host.aout_open() == 0 }
+    if !monitoring && m.monitoring { media.Host.aout_close() }
+    m.monitoring = monitoring
+}
+
+/// Moves whatever the devices captured into each input's buffer.
+pub fn Mixer.capture(mut m: Mixer, now: i64) needs { media.Host } {
+    for s in mut m.inputs {
+        if s.h == 0u32 {
+            if now < s.retry { continue }
+            s.retry = now + REOPEN_NS
+            s.h = media.Host.ain_open(if s.kind == .Desktop { 1u32 } else { 0u32 }, s.device)
+            if s.h == 0u32 { continue }
+        }
+        let n = media.Host.ain_read(s.h, mut m.raw)
+        if n > m.raw.len() {
+            media.Host.ain_close(s.h)
+            s.h = 0u32
+            continue
+        }
+        if n > 0u64 { s.clock.push(m.raw.view_of()[0u64..n]) }
+    }
+}
+
+/// Produces the next `BLOCK` frames of the programme mix.
+pub fn Mixer.next(mut m: Mixer) needs { media.Host } {
+    dsp.silence(mut m.mix)
+    dsp.silence(mut m.heard)
+    for s in mut m.inputs {
+        s.fed = s.clock.pull(mut m.one)
+        s.strip.process(mut m.one)
+        dsp.mix_into(mut m.mix, m.one)
+        if s.monitor { dsp.mix_into(mut m.heard, m.one) }
+    }
+    m.limiter.process(mut m.mix)
+    m.master.feed(m.mix)
+    if m.monitoring { media.Host.aout_write(m.heard) }
+}
+
+pub fn Mixer.pcm(m: Mixer) -> [f32] { m.mix.view_of() }
+
+/// How far the mix runs behind the devices, in nanoseconds.
+pub fn Mixer.latency_ns(m: Mixer) -> i64 {
+    let frames = CUSHION + m.limiter.latency_frames()
+    if m.inputs.len() > 0u64 { frames += m.inputs[0].strip.latency_frames() }
+    frames.to_i64() * 1000000000i64 / 48000i64
+}
+
+pub fn Mixer.read(m: Mixer, mut st: Status) {
+    st.master = m.master.read()
+    st.levels = [ChannelLevel {}; 8]
+    for i in 0..std.num.min(m.inputs.len(), MAX_LEVELS) {
+        st.levels[i] = ChannelLevel { id: m.inputs[i].id, live: m.inputs[i].h != 0u32, level: m.inputs[i].strip.level() }
+    }
+}
+
+pub fn Mixer.close(mut m: Mixer) needs { media.Host } {
+    for s in m.inputs { media.Host.ain_close(s.h) }
+    m.inputs.clear()
+    if m.monitoring { media.Host.aout_close() }
+    m.monitoring = false
+}

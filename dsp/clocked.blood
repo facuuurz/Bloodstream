@@ -1,0 +1,206 @@
+namespace dsp
+
+/// Largest speed change made to follow a drifting clock (0.5 %).
+priv const MAX_NUDGE: f64 = 0.005
+/// Frames over which a wrong fill level is worked off (4 s).
+priv const CORRECTION_FRAMES: f64 = 192000.0
+/// Frames over which the fill level is averaged (1 s), so block-sized jumps don't bend the pitch.
+priv const FILL_AVERAGE_FRAMES: f64 = 48000.0
+/// Frames of a fade in, a fade out, or a splice (5 ms).
+priv const SPLICE_FRAMES: u64 = 240
+/// Smallest margin above one pull that the fill level is steered to (10 ms).
+priv const MIN_MARGIN: u64 = 480
+/// Backlog beyond twice the target that is skipped instead of worked off (200 ms).
+priv const MAX_BACKLOG: u64 = 9600
+
+/// Reads a device that runs on its own clock at the pace of ours.
+///
+/// Pushed audio waits in a [[Ring]]; pulling resamples it by up to 0.5 % to keep the ring near a
+/// target level. Playback starts once the target is reached. After running dry it fades out, waits
+/// for the target again and fades back in; after a long stall it skips the backlog.
+pub struct Clocked {
+    priv ring: Ring
+    priv target: u64
+    priv playing: bool
+    /// The four frames around the read position, which lies `phase` past the second.
+    priv l: [f32; 4]
+    priv r: [f32; 4]
+    priv phase: f64
+    priv fill_error: f64
+    priv speed: f64
+    /// Frames played since the last start, up to `SPLICE_FRAMES`.
+    priv fade_in: u64
+    /// Last frame delivered, and a jump away from it that is being smoothed over.
+    priv last_l: f32
+    priv last_r: f32
+    priv jump_l: f32
+    priv jump_r: f32
+    priv jump_left: u64
+    priv underruns: u64
+    priv skipped: u64
+}
+
+/// A reader that aims to keep `target_frames` waiting. The target should cover one pull plus one
+/// push; it is raised to one pull plus 10 ms if it is lower.
+pub fn Clocked.new(target_frames: u64) -> Clocked {
+    Clocked {
+        ring: Ring.new(4 * target_frames + RATE.to_u64())
+        target: target_frames
+        playing: false
+        l: [0.0; 4]
+        r: [0.0; 4]
+        phase: 0.0
+        fill_error: 0.0
+        speed: 1.0
+        fade_in: 0
+        last_l: 0.0
+        last_r: 0.0
+        jump_l: 0.0
+        jump_r: 0.0
+        jump_left: 0
+        underruns: 0
+        skipped: 0
+    }
+}
+
+/// Adds interleaved stereo from the device.
+pub fn Clocked.push(mut c: Clocked, pcm: [f32]) {
+    c.ring.push(pcm)
+}
+
+/// Frames waiting to be played.
+pub fn Clocked.fill_frames(c: Clocked) -> u64 { c.ring.len_frames() }
+
+/// Input frames currently consumed per output frame, 0.995 to 1.005.
+pub fn Clocked.speed(c: Clocked) -> f64 { c.speed }
+
+/// Times playback ran dry.
+pub fn Clocked.underruns(c: Clocked) -> u64 { c.underruns }
+
+/// Frames discarded to catch up after a stall.
+pub fn Clocked.skipped_frames(c: Clocked) -> u64 { c.skipped + c.ring.dropped_frames() }
+
+/// Fills `out` with interleaved stereo. Returns whether all of it is device audio; `false` means
+/// some or all of it is silence because too little has been pushed.
+pub fn Clocked.pull(mut c: Clocked, mut out: [f32]) -> bool {
+    let frames = out.len() / 2
+    if frames == 0 { return c.playing }
+    let target = std.num.max(c.target, frames + MIN_MARGIN)
+    let limit = std.num.min(2 * target + MAX_BACKLOG, c.ring.size)
+    let spliced = false
+    if !c.playing {
+        if c.ring.count < std.num.min(target, c.ring.size) {
+            c.play_silence(mut out[0..2 * frames])
+            return false
+        }
+        c.start()
+    }
+    if c.ring.count >= limit && c.ring.count > target {
+        let excess = c.ring.count - target
+        ring_skip(mut c.ring, excess)
+        c.skipped += excess
+        c.fill_error = 0.0
+        c.refill()
+        spliced = true
+    }
+    c.steer(target, frames)
+    for f in 0..frames {
+        while c.phase >= 1.0 {
+            if c.ring.count == 0 {
+                c.stop()
+                c.play_silence(mut out[2 * f..2 * frames])
+                return false
+            }
+            c.phase -= 1.0
+            c.advance()
+        }
+        let (l, r) = c.sample()
+        if spliced {
+            spliced = false
+            c.jump_l = c.last_l - l
+            c.jump_r = c.last_r - r
+            c.jump_left = SPLICE_FRAMES
+        }
+        c.emit(mut out, f, l, r)
+        c.phase += c.speed
+    }
+    true
+}
+
+/// Averages how far the fill level is off and sets the speed that works it off.
+priv fn Clocked.steer(mut c: Clocked, target: u64, frames: u64) {
+    let off = c.ring.count.to_f64() - target.to_f64()
+    let share = std.f64.min(frames.to_f64() / FILL_AVERAGE_FRAMES, 1.0)
+    c.fill_error += share * (off - c.fill_error)
+    c.speed = 1.0 + std.f64.clamp(c.fill_error / CORRECTION_FRAMES, -MAX_NUDGE, MAX_NUDGE)
+}
+
+priv fn Clocked.start(mut c: Clocked) {
+    c.playing = true
+    c.fade_in = 0
+    c.fill_error = 0.0
+    c.refill()
+}
+
+/// Loads the interpolation window from the ring.
+priv fn Clocked.refill(mut c: Clocked) {
+    c.phase = 0.0
+    for _ in 0..std.num.min(4u64, c.ring.count) { c.advance() }
+}
+
+/// Moves the interpolation window one frame on.
+@inline
+priv fn Clocked.advance(mut c: Clocked) {
+    let (l, r) = ring_take(mut c.ring)
+    c.l = [c.l[1], c.l[2], c.l[3], finite(l)]
+    c.r = [c.r[1], c.r[2], c.r[3], finite(r)]
+}
+
+@inline
+priv fn Clocked.sample(mut c: Clocked) -> (f32, f32) {
+    let t = c.phase.to_f32()
+    let (l, r) = (cubic(c.l, t), cubic(c.r, t))
+    if c.fade_in == SPLICE_FRAMES { return (l, r) }
+    c.fade_in += 1
+    let gain = c.fade_in.to_f32() / SPLICE_FRAMES.to_f32()
+    (l * gain, r * gain)
+}
+
+/// Catmull-Rom interpolation between `y[1]` and `y[2]`.
+@inline
+priv fn cubic(y: [f32; 4], t: f32) -> f32 {
+    let a = 0.5 * (y[2] - y[0])
+    let b = y[0] - 2.5 * y[1] + 2.0 * y[2] - 0.5 * y[3]
+    let c = 0.5 * (y[3] - y[0]) + 1.5 * (y[1] - y[2])
+    ((c * t + b) * t + a) * t + y[1]
+}
+
+/// Writes one frame, easing out of the last jump.
+@inline
+priv fn Clocked.emit(mut c: Clocked, mut out: [f32], frame: u64, l: f32, r: f32) {
+    c.last_l = l
+    c.last_r = r
+    if c.jump_left > 0 {
+        c.jump_left -= 1
+        let left = c.jump_left.to_f32() / SPLICE_FRAMES.to_f32()
+        let ease = left * left * (3.0 - 2.0 * left)
+        c.last_l = l + c.jump_l * ease
+        c.last_r = r + c.jump_r * ease
+    }
+    out[2 * frame] = c.last_l
+    out[2 * frame + 1] = c.last_r
+}
+
+/// Stops playback, easing down from the last frame played.
+priv fn Clocked.stop(mut c: Clocked) {
+    c.playing = false
+    c.underruns += 1
+    c.jump_l = c.last_l
+    c.jump_r = c.last_r
+    c.jump_left = SPLICE_FRAMES
+}
+
+/// Fills `out` with silence after whatever is left of the last fade out.
+priv fn Clocked.play_silence(mut c: Clocked, mut out: [f32]) {
+    for f in 0..out.len() / 2 { c.emit(mut out, f, 0.0, 0.0) }
+}

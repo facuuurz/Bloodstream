@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+    branches: [main, "ci/**"]
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-blood
+      - name: Prepare the desktop
+        run: |
+          # Windows Server ships without Media Foundation; Windows 11 has it.
+          dism /online /enable-feature /featurename:ServerMediaFoundation /all /norestart | Select-Object -Last 2
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction SilentlyContinue
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+          exit 0
+      - name: Build
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $t = Measure-Command { blood build app.main -o blood-obs.exe | Out-Host }
+          if (-not (Test-Path blood-obs.exe)) { throw "build failed" }
+          "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item blood-obs.exe).Length)"
+      - name: Record the real desktop
+        run: pwsh -NoProfile -File tools/ci/record.ps1
+      - if: always()
+        uses: ./.github/actions/publish-results
+        with: { path: out, name: windows }

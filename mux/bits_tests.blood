@@ -1,0 +1,66 @@
+namespace mux
+
+/// x264 High profile, 4:2:0, 8 bits.
+priv fn high_sps() -> Vec<u8> { std.text.from_hex("6764001facb402802dd80b50101014000003000400000300f03c60ca80") ?? [] }
+
+test "NAL units split at 3 and 4 byte start codes without the zeros between them" {
+    let data = b"\xff\x00\x00\x01\x67\x01\x02\x00\x00\x00\x01\x68\x05\x00\x00\x00\x00\x00\x01\x65\x07\x00\x00"
+    let nals = split_annexb(data)
+    assert nals.len() == 3
+    assert std.bytes.eq(data[nals[0].0..nals[0].1], b"\x67\x01\x02")
+    assert std.bytes.eq(data[nals[1].0..nals[1].1], b"\x68\x05")
+    assert std.bytes.eq(data[nals[2].0..nals[2].1], b"\x65\x07")
+}
+
+test "streams without a NAL unit split into nothing" {
+    let empty: Vec<u8> = []
+    assert split_annexb(empty).len() == 0
+    assert split_annexb(b"\x65\x01\x02\x03").len() == 0
+    assert split_annexb(b"\x00\x00\x01\x00\x00\x01").len() == 0
+}
+
+test "AVCC conversion replaces the buffer and leaves out parameter sets and delimiters" {
+    let unit = b"\x00\x00\x00\x01\x09\xf0\x00\x00\x00\x01\x67\x64\x00\x1f\x00\x00\x01\x68\xeb\x00\x00\x01\x06\x05\x00\x00\x01\x65\x88\x84"
+    let out: Vec<u8> = [9, 9, 9]
+    annexb_to_avcc(unit, mut out)
+    assert std.bytes.eq(out, b"\x00\x00\x00\x02\x06\x05\x00\x00\x00\x03\x65\x88\x84")
+}
+
+test "stream headers need both an SPS and a PPS" {
+    let sps_only = b"\x00\x00\x00\x01\x67\x42\xc0\x1e\xd9"
+    assert VideoInfo.from_annexb(sps_only, 640, 480, 30, 1).is_none()
+    let both = b"\x00\x00\x00\x01\x09\xf0\x00\x00\x00\x01\x67\x42\xc0\x1e\xd9\x00\x00\x00\x01\x68\xcb\x83"
+    let .Some(v) = VideoInfo.from_annexb(both, 640, 480, 30, 1) else { assert false; return }
+    assert std.bytes.eq(v.sps, b"\x67\x42\xc0\x1e\xd9")
+    assert std.bytes.eq(v.pps, b"\x68\xcb\x83")
+    assert v.width == 640 && v.height == 480 && v.fps_num == 30 && v.fps_den == 1
+}
+
+test "the decoder record of a Baseline stream has no high profile fields" {
+    let v = VideoInfo { width: 640, height: 480, fps_num: 30, fps_den: 1, sps: b"\x67\x42\xc0\x1e\xd9", pps: b"\x68\xcb" }
+    assert std.bytes.eq(avcc_record(v), b"\x01\x42\xc0\x1e\xff\xe1\x00\x05\x67\x42\xc0\x1e\xd9\x01\x00\x02\x68\xcb")
+}
+
+test "the decoder record of a High stream ends with chroma format and bit depths" {
+    let v = VideoInfo { width: 1280, height: 720, fps_num: 30, fps_den: 1, sps: high_sps(), pps: b"\x68\xeb" }
+    let record = avcc_record(v)
+    assert std.bytes.ends_with(record, b"\x01\x00\x02\x68\xeb\xfd\xf8\xf8\x00")
+    // x264 High 4:2:2 at 10 bits.
+    v.sps = std.text.from_hex("677a001fb6cd9405005bb0110000030001000003003c0f183196") ?? []
+    assert std.bytes.ends_with(avcc_record(v), b"\xfe\xfa\xfa\x00")
+}
+
+test "SPS fields read through an emulation prevention byte" {
+    // The SPS id is a 33-bit Exp-Golomb code whose 16 leading zeros need an escape; then 4:2:0 at 10 bits.
+    let v = VideoInfo { width: 640, height: 480, fps_num: 30, fps_den: 1, sps: b"\x67\x64\x00\x1f\x00\x00\x03\xff\xff\xa6\xc0", pps: b"\x68\xeb" }
+    assert std.bytes.ends_with(avcc_record(v), b"\xfd\xfa\xfa\x00")
+}
+
+test "converting an access unit into a warm buffer allocates nothing" {
+    let unit = b"\x00\x00\x00\x01\x09\xf0\x00\x00\x00\x01\x65\x88\x84\x01\x02\x03\x04\x05\x06\x07"
+    let out: Vec<u8> = []
+    annexb_to_avcc(unit, mut out)
+    let before = std.perf.heap_allocs()
+    for _ in 0..100 { annexb_to_avcc(unit, mut out) }
+    assert std.perf.heap_allocs() == before
+}

@@ -1,0 +1,155 @@
+namespace dsp
+
+priv fn all_on() -> StripConfig {
+    StripConfig { denoise: true, gate: true, comp: true, ..StripConfig {} }
+}
+
+test "strip with every filter off only delays" {
+    let s = Strip.new()
+    let pcm = tone(440.0, 0.5, 10000)
+    let was = pcm.clone()
+    s.process(mut pcm)
+    let lag = s.latency_frames()
+    assert lag == 1024
+    assert pcm[2 * lag..20000] == was[0..20000 - 2 * lag]
+    assert near(s.level().peak_l, -6.02, 0.05)
+}
+
+test "strip latency is the same with every filter on" {
+    // Loud enough to open the gate, below the knee, and too short to be learned as noise.
+    let s = Strip.new()
+    s.configure(StripConfig { comp_db: 0.0, comp_ratio: 1.0, ..all_on() })
+    let pcm = constant(0.0, 6000)
+    pcm[2 * 2000] = 0.5
+    pcm[2 * 2000 + 1] = 0.5
+    s.process(mut pcm)
+    let loudest: u64 = 0
+    for f in 0..6000 { if pcm[2 * f].abs() > pcm[2 * loudest].abs() { loudest = f } }
+    assert loudest == 2000 + s.latency_frames()
+}
+
+test "strip settings chosen before any audio apply at once" {
+    let s = Strip.new()
+    s.configure(StripConfig { muted: true, ..all_on() })
+    let pcm = constant(0.5, 4000)
+    s.process(mut pcm)
+    assert peak_of(pcm) == 0.0
+    assert s.level().peak_l == -120.0
+}
+
+test "strip applies the fader after the filters and meters the result" {
+    let s = Strip.new()
+    s.configure(StripConfig { db: -10.0, comp: true, comp_db: -20.0, comp_ratio: 4.0, ..StripConfig {} })
+    let pcm = tone(1000.0, 1.0, 48000)
+    s.process(mut pcm)
+    // 0 dB, less 15 of reduction, plus 7.5 of make-up, less 10 at the fader.
+    assert near(lin_to_db(peak_of(pcm[86400..96000])), -17.5, 0.15)
+    assert near(s.level().peak_l, -17.5, 0.15)
+}
+
+test "strip gate silences room noise between words" {
+    let s = Strip.new()
+    s.configure(StripConfig { gate: true, gate_db: -40.0, ..StripConfig {} })
+    let rng = TestNoise { state: 2 }
+    let pcm = [0.002 * rng.next_sample() for _ in 0u64..96000]
+    s.process(mut pcm)
+    assert peak_of(pcm[90000..96000]) == 0.0
+}
+
+test "toggling filters, fader and mute never clicks" {
+    let s = Strip.new()
+    let frames: u64 = 480 * 400
+    let pcm = tone(200.0, 0.4, frames)
+    let at: u64 = 0
+    let turn: u64 = 0
+    while at < frames {
+        // Steps through every combination of switches, sometimes faster than the fades.
+        let bits = if turn < 200 { turn / 5 } else { turn }
+        s.configure(StripConfig {
+            db: if (bits / 16) % 2 == 1 { -12.0 } else { 0.0 }
+            muted: bits % 8 == 7
+            denoise: bits % 2 == 1
+            gate: (bits / 2) % 2 == 1
+            gate_db: if (bits / 4) % 2 == 1 { -60.0 } else { -2.0 }
+            comp: (bits / 4) % 2 == 1
+            comp_db: -30.0
+            comp_ratio: 4.0
+        })
+        s.process(mut pcm[2 * at..2 * (at + 480)])
+        at += 480
+        turn += 1
+    }
+    assert peak_of(pcm) > 0.3
+    // The tone's steepest step is 0.0105; make-up gain and running fades allow a little more, while
+    // an unfaded switch would step by up to 0.4.
+    assert max_step(pcm) < 0.03
+}
+
+test "strip turns samples that are not finite into silence" {
+    let s = Strip.new()
+    let pcm = constant(0.1, 9000)
+    pcm[3000] = std.f32.NAN
+    pcm[5001] = std.f32.INFINITY
+    s.configure(all_on())
+    s.process(mut pcm)
+    for x in pcm { assert std.f32.is_finite(x) }
+    assert std.f32.is_finite(s.level().rms_l)
+}
+
+/// Every processor over blocks of changing size; must not allocate.
+priv fn process_everything(
+    mut s: Strip,
+    mut l: Limiter,
+    mut c: Clocked,
+    mut r: Ring,
+    mut pcm: [f32],
+    mut bus: [f32],
+) -> u64 {
+    let before = std.perf.heap_allocs()
+    for turn in 0u64..120 {
+        let n = 2 * block_len(turn)
+        s.configure(StripConfig {
+            db: -(turn % 7).to_f32()
+            muted: turn % 11 == 0
+            denoise: turn % 40 < 30
+            gate: turn % 3 == 0
+            comp: turn % 5 < 3
+            ..StripConfig {}
+        })
+        c.push(pcm[0..n])
+        let _ = c.pull(mut bus[0..n])
+        s.process(mut bus[0..n])
+        r.push(bus[0..n])
+        let _ = r.pop(mut bus[0..n])
+        mix_into(mut bus[0..n], pcm[0..n])
+        l.process(mut bus[0..n])
+        let level = s.level()
+        if level.clipped { silence(mut bus[0..n]) }
+    }
+    std.perf.heap_allocs() - before
+}
+
+test "processing never allocates" {
+    let s = Strip.new()
+    let l = Limiter.new()
+    let c = Clocked.new(2048)
+    let r = Ring.new(4096)
+    let rng = TestNoise { state: 6 }
+    let pcm = [0.4 * rng.next_sample() for _ in 0u64..4096]
+    let bus = constant(0.0, 2048)
+    assert process_everything(mut s, mut l, mut c, mut r, mut pcm, mut bus) == 0
+    // The counter does count.
+    let before = std.perf.heap_allocs()
+    let kept = constant(0.0, 2048)
+    assert std.perf.heap_allocs() > before && kept.len() == 4096
+}
+
+test "switching the gate in while someone speaks leaves no gap" {
+    let s = Strip.new()
+    let warm = constant(0.5, 4000)
+    s.process(mut warm)
+    s.configure(StripConfig { gate: true, gate_db: -40.0, ..StripConfig {} })
+    let pcm = constant(0.5, 4000)
+    s.process(mut pcm)
+    for x in pcm { assert x == 0.5 }
+}

@@ -21,6 +21,7 @@ static const GUID API_RATE_MODE = { 0x1c0608e9, 0x370c, 0x4710, { 0x8a, 0x58, 0x
 static const GUID API_BITRATE = { 0xf7222374, 0x2144, 0x4815, { 0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52 } };
 static const GUID API_GOP = { 0x95f31b26, 0x95a4, 0x41aa, { 0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1 } };
 static const GUID API_BFRAMES = { 0x8d390aac, 0xdc5c, 0x4200, { 0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2 } };
+static const GUID API_FORCE_KEY = { 0x398c1b98, 0x8353, 0x475a, { 0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45 } };
 static const GUID API_LOW_LATENCY = { 0x9c27891a, 0xed7a, 0x40e1, { 0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee } };
 enum { RATE_CBR = 0, PROFILE_BASE = 66, PROFILE_MAIN = 77, PROFILE_HIGH = 100 };
 
@@ -176,6 +177,8 @@ int32_t bobs_venc_submit(int64_t pts) {
     if (V.put - V.got >= 2) hand_over();
     return 0;
 }
+static volatile LONG g_force_key;
+void bobs_venc_key(void) { InterlockedExchange(&g_force_key, 1); }
 void bobs_venc_eos(void) {
     if (!V.mft) return;
     while (V.got < V.put) {
@@ -232,6 +235,7 @@ static bool feed(void) { // next queued frame into the encoder
     if (!have) return false;
     Frame *f = &V.frame[V.take % FRAMES]; IMFSample *s = sample(f->nv12, V.w * V.h * 3 / 2, f->pts / 100, V.frame_hns);
     remember(&V.times, f->pts);
+    if (InterlockedExchange(&g_force_key, 0)) set_u32(&API_FORCE_KEY, 1);
     if (s) IMFTransform_ProcessInput(V.mft, 0, s, 0);
     RELEASE(s);
     EnterCriticalSection(&V.lock); V.take++; LeaveCriticalSection(&V.lock);

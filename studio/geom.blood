@@ -1,0 +1,387 @@
+/// Canvas geometry: rotated corners, hit tests, handles, and drags. Every drag is a pure function of the
+/// state at mouse-down plus the total mouse movement, so a long drag never accumulates error.
+namespace studio
+
+/// Smallest side a drag can produce, in canvas pixels.
+pub const MIN_SIDE: f32 = 8.0
+/// Largest side or coordinate the editor stores.
+pub const MAX_COORD: f32 = 65536.0
+/// Least fraction of a source a crop leaves visible.
+pub const MIN_VISIBLE: f32 = 0.0001
+/// The rotate handle floats this many tolerances above the top edge.
+pub const ROTATE_ARM: f32 = 4.0
+
+@derive(Copy, Eq) pub struct Pt { x: f32, y: f32 }
+
+/// Axis-aligned box, `x0 <= x1` and `y0 <= y1`.
+@derive(Copy, Eq) pub struct Bounds { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+@derive(Copy, Eq)
+pub enum Handle { TopLeft, Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left, Rotate, Body }
+
+/// One alignment guide on the canvas, from `(x0, y0)` to `(x1, y1)`; always vertical or horizontal.
+@derive(Copy, Eq)
+pub struct Guide { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
+
+/// A snapped transform and its guides; only the first `count` guides are set.
+@derive(Copy, Eq)
+pub struct Snap { xf: Transform, guides: [Guide; 4], count: u64 = 0 }
+
+/// `x` limited to `lo..=hi`, with NaN replaced by `fallback`.
+pub fn clean(x: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if std.f32.is_nan(x) { fallback } else if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Angle in `0..360`.
+pub fn clean_angle(deg: f32) -> f32 {
+    if !std.f32.is_finite(deg) { return 0.0 }
+    let a = std.f32.rem_euclid(deg, 360.0)
+    if a >= 360.0 || a <= 0.0 { 0.0 } else { a }
+}
+
+/// A crop with every edge in range and at least `MIN_VISIBLE` of each axis left.
+pub fn clean_crop(c: Crop) -> Crop {
+    let most: f32 = 1.0 - MIN_VISIBLE
+    let l = clean(c.l, 0.0, most, 0.0)
+    let t = clean(c.t, 0.0, most, 0.0)
+    Crop { l, t, r: clean(c.r, 0.0, most - l, 0.0), b: clean(c.b, 0.0, most - t, 0.0) }
+}
+
+/// A transform with finite, bounded numbers.
+pub fn clean_transform(xf: Transform) -> Transform {
+    Transform {
+        cx: clean(xf.cx, -MAX_COORD, MAX_COORD, 0.0)
+        cy: clean(xf.cy, -MAX_COORD, MAX_COORD, 0.0)
+        w: clean(xf.w, 0.0, MAX_COORD, 0.0)
+        h: clean(xf.h, 0.0, MAX_COORD, 0.0)
+        rot: clean_angle(xf.rot)
+        ..xf
+    }
+}
+
+/// `(cos, sin)` of an angle in degrees, exact at quarter turns.
+pub fn cos_sin(deg: f32) -> (f32, f32) {
+    let a = clean_angle(deg)
+    if a == 0.0 { return (1.0, 0.0) }
+    if a == 90.0 { return (0.0, 1.0) }
+    if a == 180.0 { return (-1.0, 0.0) }
+    if a == 270.0 { return (0.0, -1.0) }
+    let rad = a * std.f32.PI / 180.0
+    (std.f32.cos(rad), std.f32.sin(rad))
+}
+
+/// Canvas point of an offset from the centre given in the item's own rotated frame.
+pub fn to_canvas(xf: Transform, lx: f32, ly: f32) -> Pt {
+    let (c, s) = cos_sin(xf.rot)
+    Pt { x: xf.cx + lx * c - ly * s, y: xf.cy + lx * s + ly * c }
+}
+
+/// Offset from the centre, in the item's own rotated frame, of a canvas point.
+pub fn to_local(xf: Transform, x: f32, y: f32) -> Pt {
+    let (c, s) = cos_sin(xf.rot)
+    let dx = x - xf.cx
+    let dy = y - xf.cy
+    Pt { x: dx * c + dy * s, y: dy * c - dx * s }
+}
+
+/// Top-left, top-right, bottom-right, bottom-left, before any flip.
+pub fn corners(xf: Transform) -> [Pt; 4] {
+    let hw = xf.w / 2.0
+    let hh = xf.h / 2.0
+    [to_canvas(xf, -hw, -hh), to_canvas(xf, hw, -hh), to_canvas(xf, hw, hh), to_canvas(xf, -hw, hh)]
+}
+
+/// Size of the box around a `w` by `h` rectangle turned by `deg`.
+pub fn turned_size(w: f32, h: f32, deg: f32) -> (f32, f32) {
+    let (c, s) = cos_sin(deg)
+    let ac = std.f32.abs(c)
+    let sa = std.f32.abs(s)
+    (w * ac + h * sa, w * sa + h * ac)
+}
+
+/// Axis-aligned box around the rotated item.
+pub fn bounds(xf: Transform) -> Bounds {
+    let (w, h) = turned_size(xf.w, xf.h, xf.rot)
+    Bounds { x0: xf.cx - w / 2.0, y0: xf.cy - h / 2.0, x1: xf.cx + w / 2.0, y1: xf.cy + h / 2.0 }
+}
+
+/// Whether the rotated rectangle covers the canvas point; edges count.
+pub fn contains(xf: Transform, x: f32, y: f32) -> bool {
+    if !(xf.w > 0.0 && xf.h > 0.0) { return false }
+    let p = to_local(xf, x, y)
+    std.f32.abs(p.x) <= xf.w / 2.0 && std.f32.abs(p.y) <= xf.h / 2.0
+}
+
+/// Id of the topmost visible, unlocked item under a canvas point.
+pub fn hit_test(scene: Scene, x: f32, y: f32) -> Option<u64> {
+    let i = scene.items.len()
+    while i > 0 {
+        i = i - 1
+        let it = scene.items[i]
+        if it.visible && !it.locked && contains(it.xf, x, y) { return .Some(it.id) }
+    }
+    .None
+}
+
+/// Which way a handle points in the item's frame: -1, 0 or 1 on each axis.
+priv fn handle_dir(h: Handle) -> (f32, f32) {
+    match h {
+        .TopLeft => (-1.0, -1.0)
+        .Top => (0.0, -1.0)
+        .TopRight => (1.0, -1.0)
+        .Right => (1.0, 0.0)
+        .BottomRight => (1.0, 1.0)
+        .Bottom => (0.0, 1.0)
+        .BottomLeft => (-1.0, 1.0)
+        .Left => (-1.0, 0.0)
+        .Rotate | .Body => (0.0, 0.0)
+    }
+}
+
+/// Canvas position of a handle. `tolerance` is the same grab radius given to `handle_at`; it sets how far
+/// the rotate handle floats above the item.
+pub fn handle_pos(xf: Transform, handle: Handle, tolerance: f32) -> Pt {
+    if handle == .Rotate { return to_canvas(xf, 0.0, -xf.h / 2.0 - tolerance * ROTATE_ARM) }
+    let (hx, hy) = handle_dir(handle)
+    to_canvas(xf, hx * xf.w / 2.0, hy * xf.h / 2.0)
+}
+
+/// The handle within `tolerance` canvas pixels of a point, else `Body` inside the item. Inside a small item
+/// the handles give way so that its middle can still be dragged.
+pub fn handle_at(xf: Transform, x: f32, y: f32, tolerance: f32) -> Option<Handle> {
+    if !(xf.w > 0.0 && xf.h > 0.0) { return .None }
+    let inside = contains(xf, x, y)
+    let p = to_local(xf, x, y)
+    let tol_x = if inside { std.f32.min(tolerance, xf.w / 4.0) } else { tolerance }
+    let tol_y = if inside { std.f32.min(tolerance, xf.h / 4.0) } else { tolerance }
+    let all: [Handle; 8] = [.TopLeft, .TopRight, .BottomRight, .BottomLeft, .Top, .Right, .Bottom, .Left]
+    let best: Option<Handle> = .None
+    let best_d: f32 = std.f32.MAX
+    for h in all {
+        let (hx, hy) = handle_dir(h)
+        let ex = std.f32.abs(p.x - hx * xf.w / 2.0)
+        let ey = std.f32.abs(p.y - hy * xf.h / 2.0)
+        if ex <= tol_x && ey <= tol_y && ex + ey < best_d {
+            best = .Some(h)
+            best_d = ex + ey
+        }
+    }
+    if best.is_some() { return best }
+    if std.f32.abs(p.x) <= tolerance && std.f32.abs(p.y + xf.h / 2.0 + tolerance * ROTATE_ARM) <= tolerance {
+        return .Some(.Rotate)
+    }
+    if inside { .Some(.Body) } else { .None }
+}
+
+pub fn drag_move(start: Transform, dx: f32, dy: f32) -> Transform {
+    Transform { cx: start.cx + dx, cy: start.cy + dy, ..start }
+}
+
+/// `start` at a new size, with the side or corner opposite `(hx, hy)` (or the centre) held in place.
+priv fn resized(start: Transform, hx: f32, hy: f32, w: f32, h: f32, from_center: bool) -> Transform {
+    if from_center { return Transform { w, h, ..start } }
+    let c = to_canvas(start, hx * (w - start.w) / 2.0, hy * (h - start.h) / 2.0)
+    Transform { cx: c.x, cy: c.y, w, h, ..start }
+}
+
+/// Range of uniform scales that keeps both sides between `MIN_SIDE` and `MAX_COORD`.
+priv fn clean_scale(start: Transform, k: f32) -> f32 {
+    let least = MIN_SIDE / std.f32.min(start.w, start.h)
+    let most = MAX_COORD / std.f32.max(start.w, start.h)
+    std.f32.max(least, std.f32.min(k, most))
+}
+
+/// Resizes by dragging `handle` by `(dx, dy)` canvas pixels. The opposite corner stays put, or the centre
+/// with `from_center`. `keep_aspect` scales both sides, also when an edge handle is dragged.
+pub fn drag_resize(
+    start: Transform, handle: Handle, dx: f32, dy: f32, keep_aspect: bool, from_center: bool,
+) -> Transform {
+    if handle == .Body { return drag_move(start, dx, dy) }
+    if handle == .Rotate || !(start.w > 0.0 && start.h > 0.0) { return start }
+    let (hx, hy) = handle_dir(handle)
+    let (c, s) = cos_sin(start.rot)
+    let reach: f32 = if from_center { 2.0 } else { 1.0 }
+    let gx = hx * (dx * c + dy * s) * reach
+    let gy = hy * (dy * c - dx * s) * reach
+    if keep_aspect {
+        let along = (if hx != 0.0 { start.w } else { 0.0 }, if hy != 0.0 { start.h } else { 0.0 })
+        let k = 1.0 + (gx * along.0 + gy * along.1) / (along.0 * along.0 + along.1 * along.1)
+        let k = clean_scale(start, k)
+        return resized(start, hx, hy, start.w * k, start.h * k, from_center)
+    }
+    let w = if hx != 0.0 { clean(start.w + gx, MIN_SIDE, MAX_COORD, start.w) } else { start.w }
+    let h = if hy != 0.0 { clean(start.h + gy, MIN_SIDE, MAX_COORD, start.h) } else { start.h }
+    resized(start, hx, hy, w, h, from_center)
+}
+
+/// Turns the item so that its rotate handle points at `(x, y)`; `snap15` rounds to 15 degree steps.
+pub fn drag_rotate(start: Transform, x: f32, y: f32, snap15: bool) -> Transform {
+    let dx = x - start.cx
+    let dy = y - start.cy
+    if dx == 0.0 && dy == 0.0 { return start }
+    let deg = std.f32.atan2(dy, dx) * 180.0 / std.f32.PI + 90.0
+    let deg = if snap15 { std.f32.round(deg / 15.0) * 15.0 } else { deg }
+    Transform { rot: clean_angle(deg), ..start }
+}
+
+/// Moves one cropped edge pair along an axis. `lo`/`hi` are the crops at the visual low and high end, `grow`
+/// how far the dragged end moves outwards. Returns the new `(size, lo, hi)`.
+priv fn crop_axis(size: f32, lo: f32, hi: f32, dir: f32, grow: f32) -> (f32, f32, f32) {
+    if dir == 0.0 { return (size, lo, hi) }
+    let full = size / std.f32.max(1.0 - lo - hi, MIN_VISIBLE)
+    let hidden = (if dir < 0.0 { lo } else { hi }) * full
+    let least = std.f32.max(std.f32.min(MIN_SIDE, size), full * MIN_VISIBLE)
+    let next = clean(size + grow, least, size + hidden, size)
+    let cut = clean((hidden + size - next) / full, 0.0, 1.0, 0.0)
+    if dir < 0.0 { (next, cut, hi) } else { (next, lo, cut) }
+}
+
+/// Crops by dragging `handle`: the dragged edge moves over a picture that stays where it is. An edge stops
+/// at the end of the source.
+pub fn drag_crop(start_xf: Transform, start_crop: Crop, handle: Handle, dx: f32, dy: f32) -> (Transform, Crop) {
+    if handle == .Body || handle == .Rotate || !(start_xf.w > 0.0 && start_xf.h > 0.0) {
+        return (start_xf, start_crop)
+    }
+    let (hx, hy) = handle_dir(handle)
+    let (c, s) = cos_sin(start_xf.rot)
+    let k = start_crop
+    let (l, r) = if start_xf.flip_h { (k.r, k.l) } else { (k.l, k.r) }
+    let (t, b) = if start_xf.flip_v { (k.b, k.t) } else { (k.t, k.b) }
+    let (w, l, r) = crop_axis(start_xf.w, l, r, hx, hx * (dx * c + dy * s))
+    let (h, t, b) = crop_axis(start_xf.h, t, b, hy, hy * (dy * c - dx * s))
+    let (l, r) = if start_xf.flip_h { (r, l) } else { (l, r) }
+    let (t, b) = if start_xf.flip_v { (b, t) } else { (t, b) }
+    (resized(start_xf, hx, hy, w, h, false), clean_crop(Crop { l, t, r, b }))
+}
+
+/// Shortest move that brings one of an item's lines onto a target line, if within `threshold`.
+@derive(Copy) priv struct Pull { d: f32, found: bool }
+
+priv fn pull_to(best: Pull, from: f32, target: f32, threshold: f32) -> Pull {
+    let d = target - from
+    let limit = if best.found { std.f32.abs(best.d) } else { threshold }
+    if std.f32.abs(d) < limit || (!best.found && std.f32.abs(d) <= limit) { Pull { d, found: true } } else { best }
+}
+
+/// Best pull for the lines of one axis. `lo`/`mid`/`hi` say which of them may snap: edges go to edges and
+/// the canvas centre, centres to centres.
+priv fn axis_pull(
+    own: Bounds, vertical: bool, lo: bool, mid: bool, hi: bool, others: [Transform], canvas: f32, threshold: f32,
+) -> Pull {
+    let (a, z) = if vertical { (own.y0, own.y1) } else { (own.x0, own.x1) }
+    let m = (a + z) / 2.0
+    let best = Pull { d: 0.0, found: false }
+    let half = canvas / 2.0
+    let edges: [f32; 3] = [0.0, canvas, half]
+    for e in edges {
+        if lo { best = pull_to(best, a, e, threshold) }
+        if hi { best = pull_to(best, z, e, threshold) }
+    }
+    if mid { best = pull_to(best, m, half, threshold) }
+    for o in others {
+        if !(o.w > 0.0 && o.h > 0.0) { continue }
+        let b = bounds(o)
+        let (oa, oz) = if vertical { (b.y0, b.y1) } else { (b.x0, b.x1) }
+        if lo { best = pull_to(pull_to(best, a, oa, threshold), a, oz, threshold) }
+        if hi { best = pull_to(pull_to(best, z, oa, threshold), z, oz, threshold) }
+        if mid { best = pull_to(best, m, (oa + oz) / 2.0, threshold) }
+    }
+    best
+}
+
+/// Records the guide at `at`, unless this axis already has it or has two.
+priv fn push_guide(mut snap: Snap, vertical: bool, first: u64, at: f32, from: f32, to: f32) {
+    if snap.count >= 4 || snap.count - first >= 2 { return }
+    for i in first..snap.count {
+        let g = snap.guides[i]
+        if std.f32.abs((if vertical { g.y0 } else { g.x0 }) - at) < 0.5 { return }
+    }
+    snap.guides[snap.count] = if vertical {
+        Guide { x0: from, y0: at, x1: to, y1: at }
+    } else {
+        Guide { x0: at, y0: from, x1: at, y1: to }
+    }
+    snap.count = snap.count + 1
+}
+
+/// Adds guides for the lines of one axis that now coincide with a target.
+priv fn axis_guides(
+    mut snap: Snap, vertical: bool, lo: bool, mid: bool, hi: bool, others: [Transform], canvas_w: f32, canvas_h: f32,
+) {
+    let first = snap.count
+    let own = bounds(snap.xf)
+    let (a, z, canvas, span) = if vertical {
+        (own.y0, own.y1, canvas_h, canvas_w)
+    } else {
+        (own.x0, own.x1, canvas_w, canvas_h)
+    }
+    let m = (a + z) / 2.0
+    let half = canvas / 2.0
+    let edges: [f32; 3] = [0.0, canvas, half]
+    for e in edges {
+        if (lo && meets(a, e)) || (hi && meets(z, e)) || (mid && e == half && meets(m, e)) {
+            push_guide(mut snap, vertical, first, e, 0.0, span)
+        }
+    }
+    for o in others {
+        if !(o.w > 0.0 && o.h > 0.0) { continue }
+        let b = bounds(o)
+        let (oa, oz) = if vertical { (b.y0, b.y1) } else { (b.x0, b.x1) }
+        let from = if vertical { std.f32.min(own.x0, b.x0) } else { std.f32.min(own.y0, b.y0) }
+        let to = if vertical { std.f32.max(own.x1, b.x1) } else { std.f32.max(own.y1, b.y1) }
+        if (lo && meets(a, oa)) || (hi && meets(z, oa)) { push_guide(mut snap, vertical, first, oa, from, to) }
+        if (lo && meets(a, oz)) || (hi && meets(z, oz)) { push_guide(mut snap, vertical, first, oz, from, to) }
+        let om = (oa + oz) / 2.0
+        if mid && meets(m, om) { push_guide(mut snap, vertical, first, om, from, to) }
+    }
+}
+
+priv fn meets(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.05 }
+
+/// Snaps a moved item: its edges to the canvas edges and centre and to other items' edges, its centre to
+/// the canvas centre and other centres. `others` must leave out the item itself.
+pub fn snap_move(xf: Transform, others: [Transform], canvas_w: f32, canvas_h: f32, threshold: f32) -> Snap {
+    let own = bounds(xf)
+    let x = axis_pull(own, false, true, true, true, others, canvas_w, threshold)
+    let y = axis_pull(own, true, true, true, true, others, canvas_h, threshold)
+    let snap = Snap { xf: drag_move(xf, x.d, y.d), guides: [Guide {}; 4] }
+    if x.found { axis_guides(mut snap, false, true, true, true, others, canvas_w, canvas_h) }
+    if y.found { axis_guides(mut snap, true, true, true, true, others, canvas_w, canvas_h) }
+    snap
+}
+
+/// Snaps the edges being dragged by `handle`; `xf` is the result of `drag_resize` with the same `handle`,
+/// `keep_aspect` and `from_center`. Only items at quarter turns snap, since other edges are slanted.
+pub fn snap_resize(
+    xf: Transform, handle: Handle, others: [Transform], canvas_w: f32, canvas_h: f32, threshold: f32,
+    keep_aspect: bool, from_center: bool,
+) -> Snap {
+    let none = Snap { xf, guides: [Guide {}; 4] }
+    let (hx, hy) = handle_dir(handle)
+    let (c, s) = cos_sin(xf.rot)
+    if (c != 0.0 && s != 0.0) || (hx == 0.0 && hy == 0.0) || !(xf.w > 0.0 && xf.h > 0.0) { return none }
+    let ax = hx * c - hy * s
+    let ay = hx * s + hy * c
+    let own = bounds(xf)
+    let x = axis_pull(own, false, ax < 0.0, false, ax > 0.0, others, canvas_w, threshold)
+    let y = axis_pull(own, true, ay < 0.0, false, ay > 0.0, others, canvas_h, threshold)
+    if !x.found && !y.found { return none }
+    let snap = none
+    if keep_aspect {
+        // Both sides follow one scale, so only the nearer line can be met exactly.
+        let use_x = x.found && (!y.found || std.f32.abs(x.d) <= std.f32.abs(y.d))
+        let reach: f32 = if from_center { 2.0 } else { 1.0 }
+        let k = if use_x {
+            1.0 + x.d * ax * reach / (own.x1 - own.x0)
+        } else {
+            1.0 + y.d * ay * reach / (own.y1 - own.y0)
+        }
+        if clean_scale(xf, k) != k { return none }
+        snap.xf = resized(xf, hx, hy, xf.w * k, xf.h * k, from_center)
+    } else {
+        snap.xf = drag_resize(xf, handle, x.d, y.d, false, from_center)
+    }
+    if x.found { axis_guides(mut snap, false, ax < 0.0, false, ax > 0.0, others, canvas_w, canvas_h) }
+    if y.found { axis_guides(mut snap, true, ay < 0.0, false, ay > 0.0, others, canvas_w, canvas_h) }
+    snap
+}

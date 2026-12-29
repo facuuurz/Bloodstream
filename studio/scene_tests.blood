@@ -1,0 +1,125 @@
+namespace studio
+
+/// Alpha of `layers` composited over black at a canvas point, ignoring rotation and rounding.
+fn coverage(layers: Vec<Layer>, x: f32, y: f32) -> f32 {
+    let seen: f32 = 0.0
+    for l in layers {
+        if std.f32.abs(x - l.cx) <= l.w / 2.0 && std.f32.abs(y - l.cy) <= l.h / 2.0 { seen = 1.0 - (1.0 - seen) * (1.0 - l.a) }
+    }
+    seen
+}
+
+fn full(tex: u32) -> Vec<Layer> { [Layer { tex, cx: 960.0, cy: 540.0, w: 1920.0, h: 1080.0 }] }
+
+test "draw list carries crop, flips, rotation, opacity and radius" {
+    let p = Project.starter()
+    let s = p.program
+    let i = p.scenes[0].items[0].id
+    p.set_transform(s, i, Transform { cx: 10.0, cy: 20.0, w: 100.0, h: 50.0, rot: 90.0, flip_h: true })
+    p.set_crop(s, i, Crop { l: 0.25, t: 0.125, r: 0.5 })
+    p.set_opacity(s, i, 0.5)
+    p.set_radius(s, i, 900.0)
+    let out: Vec<Layer> = []
+    layers_for(p.scenes[0], { id => if id == i { 7 } else { 0 } }, mut out)
+    assert out == [Layer {
+        tex: 7, cx: 10.0, cy: 20.0, w: 100.0, h: 50.0, cos: 0.0, sin: 1.0
+        u0: 0.5, u1: 0.25, v0: 0.125, v1: 1.0, a: 0.5, radius: 25.0
+    }]
+}
+
+test "colours are solid layers and need no texture" {
+    let p = Project.starter()
+    let _ = p.add_item(p.program, .Color { rgba: 0xFF008080 }, "")
+    let _ = p.add_item(p.program, .Color { rgba: 0xFF000000 }, "invisible")
+    let out: Vec<Layer> = []
+    layers_for(p.scenes[0], { _ => 0 }, mut out)
+    assert out.len() == 1
+    assert out[0].flags == LAYER_SOLID && out[0].tex == 0
+    assert out[0].r == 1.0 && out[0].g == 0.0
+    assert near(out[0].a, 128.0 / 255.0, 0.0001)
+}
+
+test "nothing is drawn for hidden, empty or textureless items" {
+    let p = Project.starter()
+    let s = p.program
+    let i = p.scenes[0].items[0].id
+    let out: Vec<Layer> = []
+    layers_for(p.scenes[0], { _ => 1 }, mut out)
+    assert out.is_empty()
+    p.set_native_size(s, i, 1920, 1080)
+    layers_for(p.scenes[0], { _ => 0 }, mut out)
+    assert out.is_empty()
+    layers_for(p.scenes[0], { _ => 1 }, mut out)
+    assert out.len() == 1
+    p.set_visible(s, i, false)
+    layers_for(p.scenes[0], { _ => 1 }, mut out)
+    assert out.len() == 1
+}
+
+test "layers keep the scene order" {
+    let p = Project.starter()
+    let s = p.program
+    p.set_native_size(s, p.scenes[0].items[0].id, 1920, 1080)
+    let cam = p.add_item(s, .Webcam { device: "" }, "")
+    p.set_native_size(s, cam, 1280, 720)
+    let out: Vec<Layer> = []
+    layers_for(p.scenes[0], { id => id.to_u32() }, mut out)
+    assert out[1].tex == cam.to_u32()
+    assert out[0].w == 1920.0
+}
+
+test "transitions start at a and end at b" {
+    for kind in [TransitionKind.Fade, .SlideLeft, .SlideUp, .Zoom] {
+        let out: Vec<Layer> = []
+        transition_layers(full(1), full(2), Transition { kind }, 0.0, 1920.0, 1080.0, mut out)
+        assert out == full(1)
+        out.clear()
+        transition_layers(full(1), full(2), Transition { kind }, 1.0, 1920.0, 1080.0, mut out)
+        assert out == full(2)
+    }
+    let out: Vec<Layer> = []
+    transition_layers(full(1), full(2), Transition { kind: .Cut }, 0.1, 1920.0, 1080.0, mut out)
+    assert out == full(2)
+}
+
+test "opaque scenes never dip to black" {
+    for kind in [TransitionKind.Fade, .SlideLeft, .SlideUp, .Zoom] {
+        for i in 0..=50 {
+            let out: Vec<Layer> = []
+            transition_layers(full(1), full(2), Transition { kind }, i.to_f32() / 50.0, 1920.0, 1080.0, mut out)
+            for at in [(1.0f32, 1.0f32), (960.0f32, 540.0f32), (1919.0f32, 1079.0f32)] {
+                assert near(coverage(out, at.0, at.1), 1.0, 0.0001)
+            }
+        }
+    }
+}
+
+test "fade keeps a solid under a rising b" {
+    let last: f32 = 0.0
+    for i in 1..20 {
+        let out: Vec<Layer> = []
+        transition_layers(full(1), full(2), Transition { kind: .Fade }, i.to_f32() / 20.0, 1920.0, 1080.0, mut out)
+        assert out[0] == full(1)[0]
+        assert out[1].tex == 2 && out[1].a > last && out[1].a < 1.0
+        last = out[1].a
+    }
+}
+
+test "slides move both scenes together" {
+    let out: Vec<Layer> = []
+    transition_layers(full(1), full(2), Transition { kind: .SlideLeft }, 0.5, 1920.0, 1080.0, mut out)
+    assert out[0].cx == 0.0 && out[1].cx == 1920.0
+    out.clear()
+    transition_layers(full(1), full(2), Transition { kind: .SlideUp }, 0.25, 1920.0, 1080.0, mut out)
+    assert near(out[1].cy - out[0].cy, 1080.0, 0.01)
+    assert out[0].cy < 540.0 && out[0].cx == 960.0
+}
+
+test "easing is monotonic from 0 to 1" {
+    assert ease_move(0.0) == 0.0 && ease_move(1.0) == 1.0 && ease_move(0.5) == 0.5
+    assert ease_fade(0.0) == 0.0 && ease_fade(1.0) == 1.0
+    for i in 0..100 {
+        let a = i.to_f32() / 100.0
+        assert ease_move(a + 0.01) >= ease_move(a) && ease_fade(a + 0.01) >= ease_fade(a)
+    }
+}

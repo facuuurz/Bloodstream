@@ -1,0 +1,25 @@
+namespace mux
+
+test "every frame of a constant rate lasts a whole number of ticks" {
+    for (num, den) in [(30u32, 1u32), (60, 1), (30_000, 1001), (60_000, 1001), (24_000, 1001), (25, 1), (144, 1), (7, 1)] {
+        let scale = video_timescale(num, den)
+        assert scale >= 10_000
+        assert scale.to_u64() * den.to_u64() % num.to_u64() == 0
+        let step = scale.to_i64() * den.to_i64() / num.to_i64()
+        for i in 0..2000 {
+            let ns = i.to_i64() * 1_000_000_000 * den.to_i64() / num.to_i64()
+            assert ticks(ns, scale) == i.to_i64() * step
+        }
+    }
+    assert video_timescale(0, 1) == 90_000
+}
+
+test "tick conversion rounds to nearest, also below zero, and survives a week-long recording" {
+    assert ticks(500_000, 1000) == 1
+    assert ticks(499_999, 1000) == 0
+    assert ticks(-33_333_333, 90_000) == -3000
+    assert ms(-66_666_667) == -67
+    let week = 7i64 * 86_400
+    assert ticks(week * 1_000_000_000 + 33_333_333, 90_000) == week * 90_000 + 3000
+    assert ticks(week * 1_000_000_000, 4_000_000_000) == week * 4_000_000_000
+}

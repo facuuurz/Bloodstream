@@ -33,6 +33,9 @@ static int32_t fail(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnpr
 static size_t copy_out(const char *s, size_t n, uint8_t *out, size_t cap) { if (out && cap) memcpy(out, s, n < cap ? n : cap); return n; }
 static char *cstr(const uint8_t *s, size_t n) { char *p = malloc(n + 1); memcpy(p, s, n); p[n] = 0; return p; }
 
+// The engine, writer and uplink each hold a worker for the whole run, so the pool needs more slots than small CPUs have.
+__attribute__((constructor)) static void pool_floor(void) { setenv("BLOOD_THREADS", "8", 0); }
+
 int64_t bobs_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000LL + t.tv_nsec; }
 void bobs_wait_until(int64_t ns) { struct timespec t = { ns / 1000000000LL, ns % 1000000000LL }; while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL) == EINTR) {} }
 size_t bobs_error(uint8_t *out, size_t cap) { return copy_out(g_err, strlen(g_err), out, cap); }
@@ -233,7 +236,7 @@ int32_t bobs_venc_open(int32_t e, uint32_t w, uint32_t h, uint32_t fn, uint32_t 
     (void)e; const AVCodec *c = avcodec_find_encoder_by_name("libx264"); if (!c) return fail("libx264 is missing"); if (VC) return fail("the video encoder is already running");
     VC = avcodec_alloc_context3(c); VC->width = (int)(w & ~1u); VC->height = (int)(h & ~1u); VC->time_base = (AVRational){ 1, 1000000000 }; VC->framerate = (AVRational){ (int)fn, (int)fd }; VC->pix_fmt = AV_PIX_FMT_NV12; VC->bit_rate = kbps * 1000LL; VC->gop_size = (int)gop; VC->max_b_frames = 0; VC->thread_count = 1;
     VC->color_range = AVCOL_RANGE_MPEG; VC->colorspace = AVCOL_SPC_BT709; VC->color_primaries = AVCOL_PRI_BT709; VC->color_trc = AVCOL_TRC_BT709; VC->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-    av_opt_set(VC->priv_data, "preset", "ultrafast", 0); av_opt_set(VC->priv_data, "tune", "zerolatency", 0);
+    av_opt_set(VC->priv_data, "preset", "ultrafast", 0); av_opt_set(VC->priv_data, "tune", "zerolatency", 0); av_opt_set(VC->priv_data, "forced-idr", "1", 0);
     if (avcodec_open2(VC, c, NULL) < 0) { avcodec_free_context(&VC); return fail("x264 refused this format"); }
     for (int i = 0; i < FRAMES; i++) { VF[i] = av_frame_alloc(); VF[i]->format = AV_PIX_FMT_NV12; VF[i]->width = VC->width; VF[i]->height = VC->height; av_frame_get_buffer(VF[i], 0); }
     VP = av_packet_alloc(); vin = vout = 0; veos = vdone = false; return 0;
@@ -246,6 +249,8 @@ int32_t bobs_venc_submit(int64_t pts) {
     for (int y = 0; y < h / 2; y++) { uint8_t *d = f->data[1] + y * f->linesize[1]; const uint8_t *r = c + (size_t)((uint64_t)y * 2 * g_ch / (unsigned)h) * g_cw * 4; for (int x = 0; x < w / 2; x++) { const uint8_t *p = r + (size_t)((uint64_t)x * 2 * g_cw / (unsigned)w) * 4; d[x * 2] = (uint8_t)((-26 * p[2] - 87 * p[1] + 112 * p[0] + 32896) >> 8); d[x * 2 + 1] = (uint8_t)((112 * p[2] - 102 * p[1] - 10 * p[0] + 32896) >> 8); } }
     VT[vin % FRAMES] = pts; pthread_mutex_lock(&L); vin++; pthread_cond_signal(&C); pthread_mutex_unlock(&L); return 0;
 }
+static volatile bool g_force_key;
+void bobs_venc_key(void) { g_force_key = true; }
 void bobs_venc_eos(void) { pthread_mutex_lock(&L); veos = true; pthread_cond_signal(&C); pthread_mutex_unlock(&L); }
 static void drain(AVCodecContext *c, AVPacket *p, Q *q) { while (avcodec_receive_packet(c, p) >= 0) { push(q, p->data, p->size, p->pts, p->dts, p->flags & AV_PKT_FLAG_KEY); av_packet_unref(p); } }
 int32_t bobs_venc_take(uint8_t *out, size_t cap, bobs_pkt *k, uint32_t wait_ms) {
@@ -256,7 +261,7 @@ int32_t bobs_venc_take(uint8_t *out, size_t cap, bobs_pkt *k, uint32_t wait_ms) 
         pthread_mutex_lock(&L);
         if (vin == vout && !veos) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); t.tv_nsec += wait_ms * 1000000L; t.tv_sec += t.tv_nsec / 1000000000L; t.tv_nsec %= 1000000000L; pthread_cond_timedwait(&C, &L, &t); }
         bool have = vin != vout, end = veos; pthread_mutex_unlock(&L);
-        if (have) { AVFrame *f = VF[vout % FRAMES]; f->pts = VT[vout % FRAMES]; avcodec_send_frame(VC, f); pthread_mutex_lock(&L); vout++; pthread_mutex_unlock(&L); drain(VC, VP, &VQ); }
+        if (have) { AVFrame *f = VF[vout % FRAMES]; f->pts = VT[vout % FRAMES]; f->pict_type = g_force_key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE; g_force_key = false; avcodec_send_frame(VC, f); pthread_mutex_lock(&L); vout++; pthread_mutex_unlock(&L); drain(VC, VP, &VQ); }
         else if (end) { avcodec_send_frame(VC, NULL); drain(VC, VP, &VQ); vdone = true; }
         else return 0;
     }

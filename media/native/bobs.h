@@ -59,6 +59,7 @@ void     bobs_aout_close(void);
 
 int32_t  bobs_venc_open(int32_t encoder, uint32_t w, uint32_t h, uint32_t fps_num, uint32_t fps_den, uint32_t kbps, uint32_t gop); // encoder: row of LIST_ENCODERS, -1 best
 int32_t  bobs_venc_submit(int64_t pts);                       // program canvas; 1 when the queue is full (frame dropped)
+void     bobs_venc_key(void);                                 // makes the next frame a key frame
 void     bobs_venc_eos(void);
 int32_t  bobs_aenc_open(uint32_t kbps);
 int32_t  bobs_aenc_push(const float *pcm, size_t floats, int64_t pts); // 1024 stereo frames

@@ -1,0 +1,609 @@
+/// Projects and settings as versioned, readable JSON. Reading accepts anything that is JSON with a known
+/// `schema`: unknown fields are ignored, missing ones defaulted, bad numbers limited, broken ids repaired.
+namespace studio
+
+@derive(Copy, Eq, Show)
+pub enum StoreError {
+    /// Not JSON; `at` is the byte where reading stopped.
+    Syntax { at: u64 }
+    /// JSON, but without the `schema` number every file of ours has.
+    NotOurs
+    /// Written by a newer version.
+    TooNew { schema: u64 }
+}
+
+/// One line for the user.
+pub fn StoreError.message(e: StoreError) -> str {
+    match e {
+        .Syntax { at } => "The file is damaged (byte $at)."
+        .NotOurs => "This is not a Blood OBS file."
+        .TooNew { schema } => "This file was made by a newer version (format $schema)."
+    }
+}
+
+/// Longest name kept when reading; leaves room for a suffix after `MAX_NAME`.
+priv const MAX_STORED_NAME: u64 = 160
+
+// ---- Writing ----
+
+/// Compact JSON under construction. `key` starts a member; values follow it.
+priv struct Out { text: std.bytes.Bytes, fresh: bool = true }
+
+priv fn Out.new() -> Out { Out { text: std.bytes.Bytes.new() } }
+
+priv fn Out.next(mut o: Out) {
+    if !o.fresh { o.text.push_str(",") }
+    o.fresh = false
+}
+
+priv fn Out.open(mut o: Out, bracket: str) { o.text.push_str(bracket); o.fresh = true }
+
+priv fn Out.close(mut o: Out, bracket: str) { o.text.push_str(bracket); o.fresh = false }
+
+priv fn Out.key(mut o: Out, name: str) {
+    o.next()
+    std.json.push_str(mut o.text, name)
+    o.text.push_str(":")
+}
+
+priv fn Out.text(mut o: Out, name: str, v: str) { o.key(name); std.json.push_str(mut o.text, v) }
+
+priv fn Out.uint(mut o: Out, name: str, v: u64) { o.key(name); o.text.push_u64(v) }
+
+priv fn Out.flag(mut o: Out, name: str, v: bool) { o.key(name); o.text.push_str(if v { "true" } else { "false" }) }
+
+priv fn Out.num(mut o: Out, name: str, v: f32) {
+    o.key(name)
+    let x = clean(v, -1.0e9, 1.0e9, 0.0)
+    o.text.push_str("$x")
+}
+
+priv fn Out.finish(move o: Out) -> str {
+    let raw = std.text.from_utf8_lossy(o.text.view_of())
+    std.json.format_pretty(raw) ?? raw
+}
+
+priv fn show_rgba(rgba: u32) -> str {
+    let b = std.text.Builder.new()
+    b.push_ascii(35)
+    b.push_hex(rgba.to_u64(), 8, .Upper)
+    b.to_str()
+}
+
+priv fn write_kind(mut o: Out, kind: SourceKind) {
+    o.key("source")
+    o.open("{")
+    match kind {
+        .Display { monitor, cursor } => {
+            o.text("type", "display")
+            o.text("monitor", monitor)
+            o.flag("cursor", cursor)
+        }
+        .Window { title, exe, cursor } => {
+            o.text("type", "window")
+            o.text("title", title)
+            o.text("exe", exe)
+            o.flag("cursor", cursor)
+        }
+        .Webcam { device } => {
+            o.text("type", "webcam")
+            o.text("device", device)
+        }
+        .Image { path } => {
+            o.text("type", "image")
+            o.text("path", path)
+        }
+        .Media { path, looped } => {
+            o.text("type", "media")
+            o.text("path", path)
+            o.flag("looped", looped)
+        }
+        .Text { text, font, size, rgba } => {
+            o.text("type", "text")
+            o.text("text", text)
+            o.text("font", font)
+            o.uint("size", size.to_u64())
+            o.text("color", show_rgba(rgba))
+        }
+        .Color { rgba } => {
+            o.text("type", "color")
+            o.text("color", show_rgba(rgba))
+        }
+    }
+    o.close("}")
+}
+
+priv fn write_item(mut o: Out, it: Item) {
+    o.next()
+    o.open("{")
+    o.uint("id", it.id)
+    o.text("name", it.name)
+    write_kind(mut o, it.kind)
+    o.key("transform")
+    o.open("{")
+    o.num("cx", it.xf.cx)
+    o.num("cy", it.xf.cy)
+    o.num("w", it.xf.w)
+    o.num("h", it.xf.h)
+    o.num("rot", it.xf.rot)
+    o.flag("flip_h", it.xf.flip_h)
+    o.flag("flip_v", it.xf.flip_v)
+    o.close("}")
+    o.key("crop")
+    o.open("{")
+    o.num("l", it.crop.l)
+    o.num("t", it.crop.t)
+    o.num("r", it.crop.r)
+    o.num("b", it.crop.b)
+    o.close("}")
+    o.num("opacity", it.opacity)
+    o.num("radius", it.radius)
+    o.flag("visible", it.visible)
+    o.flag("locked", it.locked)
+    o.uint("native_w", it.native_w.to_u64())
+    o.uint("native_h", it.native_h.to_u64())
+    o.close("}")
+}
+
+priv fn write_channel(mut o: Out, c: Channel) {
+    o.next()
+    o.open("{")
+    o.uint("id", c.id)
+    o.text("name", c.name)
+    o.text("kind", if c.kind == .Mic { "mic" } else { "desktop" })
+    o.text("device", c.device)
+    o.num("db", c.db)
+    o.flag("muted", c.muted)
+    o.flag("monitor", c.monitor)
+    o.key("filters")
+    o.open("{")
+    o.flag("denoise", c.filters.denoise)
+    o.flag("gate", c.filters.gate)
+    o.num("gate_db", c.filters.gate_db)
+    o.flag("comp", c.filters.comp)
+    o.num("comp_db", c.filters.comp_db)
+    o.num("comp_ratio", c.filters.comp_ratio)
+    o.close("}")
+    o.close("}")
+}
+
+priv fn transition_name(k: TransitionKind) -> str {
+    match k {
+        .Cut => "cut"
+        .Fade => "fade"
+        .SlideLeft => "slide_left"
+        .SlideUp => "slide_up"
+        .Zoom => "zoom"
+    }
+}
+
+/// The project as indented JSON.
+pub fn to_json(p: Project) -> str {
+    let o = Out.new()
+    o.open("{")
+    o.uint("schema", SCHEMA.to_u64())
+    o.text("name", p.name)
+    o.uint("canvas_w", p.canvas_w.to_u64())
+    o.uint("canvas_h", p.canvas_h.to_u64())
+    o.uint("program", p.program)
+    o.uint("preview", p.preview)
+    o.flag("studio_mode", p.studio_mode)
+    o.key("transition")
+    o.open("{")
+    o.text("kind", transition_name(p.transition.kind))
+    o.uint("ms", p.transition.ms.to_u64())
+    o.close("}")
+    o.key("scenes")
+    o.open("[")
+    for s in p.scenes {
+        o.next()
+        o.open("{")
+        o.uint("id", s.id)
+        o.text("name", s.name)
+        o.uint("hotkey", s.hotkey.to_u64())
+        o.key("items")
+        o.open("[")
+        for it in s.items { write_item(mut o, it) }
+        o.close("]")
+        o.close("}")
+    }
+    o.close("]")
+    o.key("channels")
+    o.open("[")
+    for c in p.channels { write_channel(mut o, c) }
+    o.close("]")
+    o.uint("next_id", p.next_id)
+    o.close("}")
+    Out.finish(move o)
+}
+
+// ---- Reading ----
+
+priv fn get_text(n: std.json.DocNode, key: str, fallback: str) -> str {
+    let .Some(v) = n.get(key) else { return fallback.clone() }
+    v.as_str() ?? fallback.clone()
+}
+
+priv fn get_flag(n: std.json.DocNode, key: str, fallback: bool) -> bool {
+    let .Some(v) = n.get(key) else { return fallback }
+    v.as_bool() ?? fallback
+}
+
+/// A number of any size; ones past `f64` become an infinity of their sign for `clean` to limit.
+priv fn get_f64(n: std.json.DocNode, key: str, fallback: f64) -> f64 {
+    let .Some(v) = n.get(key) else { return fallback }
+    if !v.is_number() { return fallback }
+    if v.as_f64() is .Some(x) { return x }
+    let raw = v.raw_bytes()
+    if raw.len() > 0 && raw[0] == 45 { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+}
+
+priv fn get_f32(n: std.json.DocNode, key: str, fallback: f32) -> f32 {
+    get_f64(n, key, fallback.to_f64()).to_f32()
+}
+
+priv fn get_u32(n: std.json.DocNode, key: str, fallback: u32) -> u32 {
+    let x = get_f64(n, key, fallback.to_f64())
+    if x <= 0.0 { 0 } else if x >= 4294967295.0 { std.u32.MAX } else { x.to_u32() }
+}
+
+/// An id, or 0 when it is missing or not a whole positive number.
+priv fn get_id(n: std.json.DocNode, key: str) -> u64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    v.as_u64() ?? 0
+}
+
+/// `#RRGGBBAA` or `#RRGGBB`.
+priv fn get_rgba(n: std.json.DocNode, key: str, fallback: u32) -> u32 {
+    let text = get_text(n, key, "")
+    if text.len() != 7 && text.len() != 9 { return fallback }
+    if text.byte(0) != 35 { return fallback }
+    let x: u32 = 0
+    for i in 1..text.len() {
+        let d = std.num.digit_value(text.byte(i))
+        if d > 15 { return fallback }
+        x = (x << 4) | d.to_u32()
+    }
+    if text.len() == 7 { (x << 8) | 255 } else { x }
+}
+
+/// The source, or `.None` for a type this version does not know.
+priv fn read_kind(n: std.json.DocNode) -> Option<SourceKind> {
+    let name = get_text(n, "type", "")
+    if name == "display" {
+        return .Some(.Display { monitor: get_text(n, "monitor", ""), cursor: get_flag(n, "cursor", true) })
+    }
+    if name == "window" {
+        return .Some(.Window {
+            title: get_text(n, "title", ""), exe: get_text(n, "exe", ""), cursor: get_flag(n, "cursor", true)
+        })
+    }
+    if name == "webcam" { return .Some(.Webcam { device: get_text(n, "device", "") }) }
+    if name == "image" { return .Some(.Image { path: get_text(n, "path", "") }) }
+    if name == "media" {
+        return .Some(.Media { path: get_text(n, "path", ""), looped: get_flag(n, "looped", true) })
+    }
+    if name == "text" {
+        return .Some(.Text {
+            text: get_text(n, "text", ""), font: get_text(n, "font", "Segoe UI")
+            size: get_u32(n, "size", 48), rgba: get_rgba(n, "color", 0xFFFFFFFF)
+        })
+    }
+    if name == "color" { return .Some(.Color { rgba: get_rgba(n, "color", 0x000000FF) }) }
+    .None
+}
+
+priv fn read_item(n: std.json.DocNode) -> Option<Item> {
+    let .Some(source) = n.get("source") else { return .None }
+    let .Some(kind) = read_kind(source) else { return .None }
+    let it = Item { id: get_id(n, "id"), name: get_text(n, "name", ""), kind }
+    if n.get("transform") is .Some(x) {
+        it.xf = Transform {
+            cx: get_f32(x, "cx", 0.0), cy: get_f32(x, "cy", 0.0)
+            w: get_f32(x, "w", 0.0), h: get_f32(x, "h", 0.0), rot: get_f32(x, "rot", 0.0)
+            flip_h: get_flag(x, "flip_h", false), flip_v: get_flag(x, "flip_v", false)
+        }
+    }
+    if n.get("crop") is .Some(c) {
+        it.crop = Crop {
+            l: get_f32(c, "l", 0.0), t: get_f32(c, "t", 0.0), r: get_f32(c, "r", 0.0), b: get_f32(c, "b", 0.0)
+        }
+    }
+    it.opacity = get_f32(n, "opacity", 1.0)
+    it.radius = get_f32(n, "radius", 0.0)
+    it.visible = get_flag(n, "visible", true)
+    it.locked = get_flag(n, "locked", false)
+    it.native_w = get_u32(n, "native_w", 0)
+    it.native_h = get_u32(n, "native_h", 0)
+    .Some(it)
+}
+
+priv fn read_scene(n: std.json.DocNode) -> Scene {
+    let hotkey = get_u32(n, "hotkey", 0)
+    let s = Scene {
+        id: get_id(n, "id"), name: get_text(n, "name", ""), hotkey: if hotkey > 9 { 0u8 } else { hotkey.to_u8() }
+    }
+    if n.get("items") is .Some(list) {
+        let at = list.elems()
+        while at.next(list) is .Some(e) {
+            if read_item(e) is .Some(it) { s.items.push(it) }
+        }
+    }
+    s
+}
+
+priv fn read_channel(n: std.json.DocNode) -> Channel {
+    let c = Channel {
+        id: get_id(n, "id"), name: get_text(n, "name", "")
+        kind: if get_text(n, "kind", "desktop") == "mic" { .Mic } else { .Desktop }
+        device: get_text(n, "device", ""), db: get_f32(n, "db", 0.0)
+        muted: get_flag(n, "muted", false), monitor: get_flag(n, "monitor", false)
+    }
+    if n.get("filters") is .Some(f) {
+        let d = Filters {}
+        c.filters = Filters {
+            denoise: get_flag(f, "denoise", false)
+            gate: get_flag(f, "gate", false)
+            gate_db: get_f32(f, "gate_db", d.gate_db)
+            comp: get_flag(f, "comp", false)
+            comp_db: get_f32(f, "comp_db", d.comp_db)
+            comp_ratio: get_f32(f, "comp_ratio", d.comp_ratio)
+        }
+    }
+    c
+}
+
+priv fn read_transition(n: std.json.DocNode) -> Transition {
+    let name = get_text(n, "kind", "fade")
+    let kind: TransitionKind = .Fade
+    for k in [TransitionKind.Cut, .SlideLeft, .SlideUp, .Zoom] {
+        if name == transition_name(k) { kind = k }
+    }
+    Transition { kind, ms: get_u32(n, "ms", 300) }
+}
+
+priv fn parse_doc(text: str) -> Result<std.json.Doc, StoreError> {
+    try {
+        let doc = std.json.Doc.parse(text)?
+        Result.Ok(doc)
+    } catch {
+        e => Result.Err(StoreError.Syntax { at: e.offset() })
+    }
+}
+
+priv fn check_schema(root: std.json.DocNode) -> Option<StoreError> {
+    let schema = get_id(root, "schema")
+    if schema == 0 { return .Some(.NotOurs) }
+    if schema > SCHEMA.to_u64() { return .Some(.TooNew { schema }) }
+    .None
+}
+
+/// Reads a project. Whatever the input, the result is valid (see `Project.repair`) or an error.
+pub fn from_json(text: str) -> Result<Project, StoreError> {
+    let doc = parse_doc(text)?
+    let root = doc.root()
+    if check_schema(root) is .Some(e) { return .Err(e) }
+    let p = Project {
+        name: get_text(root, "name", "")
+        canvas_w: get_u32(root, "canvas_w", 1920)
+        canvas_h: get_u32(root, "canvas_h", 1080)
+        program: get_id(root, "program")
+        preview: get_id(root, "preview")
+        studio_mode: get_flag(root, "studio_mode", false)
+        next_id: get_id(root, "next_id")
+    }
+    if root.get("transition") is .Some(t) { p.transition = read_transition(t) }
+    if root.get("scenes") is .Some(list) {
+        let at = list.elems()
+        while at.next(list) is .Some(e) { if e.is_object() { p.scenes.push(read_scene(e)) } }
+    }
+    if root.get("channels") is .Some(list) {
+        let at = list.elems()
+        while at.next(list) is .Some(e) { if e.is_object() { p.channels.push(read_channel(e)) } }
+    }
+    p.repair()
+    .Ok(p)
+}
+
+/// Hands out unique names in one pass, however many are equal.
+priv struct Names { taken: Set<str>, next: Map<str, u64> }
+
+priv fn Names.new() -> Names { Names { taken: Set.new<str>(), next: Map.new<str, u64>() } }
+
+priv fn Names.claim(mut n: Names, wanted: str, fallback: str) -> str {
+    let name = clean_name(wanted, MAX_STORED_NAME)
+    if name.is_empty() { name = fallback.clone() }
+    if n.taken.insert(name.clone()) { return name }
+    let base = name_base(name).to_owned()
+    let i = n.next.lookup(base) ?? 2
+    let free = "$base $i"
+    while !n.taken.insert(free.clone()) { i = i + 1; free = "$base $i" }
+    n.next.insert(move base, i + 1)
+    free
+}
+
+/// Marks an id as used; 0 when it is unusable or taken.
+priv fn claim_id(mut seen: Set<u64>, mut top: u64, id: u64) -> u64 {
+    if id == 0 || id >= MAX_ID || !seen.insert(id) { return 0 }
+    top = std.num.max(top, id)
+    id
+}
+
+/// Restores every rule the edits rely on: at least one scene, unique ids and names, `program` and `preview`
+/// naming scenes, one scene per hotkey, and all numbers in range. A valid project is left as it is.
+pub fn Project.repair(mut p: Project) {
+    let name = clean_name(p.name, MAX_STORED_NAME)
+    p.name = if name.is_empty() { "Untitled" } else { name }
+    p.canvas_w = clean_side(p.canvas_w)
+    p.canvas_h = clean_side(p.canvas_h)
+    p.transition.ms = std.num.min(p.transition.ms, MAX_TRANSITION_MS)
+    if p.scenes.is_empty() { p.scenes.push(Scene { id: 0, name: "Scene 1" }) }
+
+    let seen = Set.new<u64>()
+    let top: u64 = 0
+    for s in mut p.scenes {
+        s.id = claim_id(mut seen, mut top, s.id)
+        for it in mut s.items { it.id = claim_id(mut seen, mut top, it.id) }
+    }
+    for c in mut p.channels { c.id = claim_id(mut seen, mut top, c.id) }
+    let next = if p.next_id > top && p.next_id < MAX_ID { p.next_id } else { top + 1 }
+
+    let scene_names = Names.new()
+    let hotkeys: [bool; 10] = [false; 10]
+    for s in mut p.scenes {
+        if s.id == 0 { s.id = next; next = next + 1 }
+        s.name = scene_names.claim(s.name, "Scene")
+        if s.hotkey > 9 { s.hotkey = 0 }
+        if s.hotkey > 0 {
+            if hotkeys[s.hotkey.to_u64()] { s.hotkey = 0 } else { hotkeys[s.hotkey.to_u64()] = true }
+        }
+        let names = Names.new()
+        for it in mut s.items {
+            if it.id == 0 { it.id = next; next = next + 1 }
+            it.name = names.claim(it.name, kind_name(it.kind))
+            repair_item(mut it)
+        }
+    }
+    let names = Names.new()
+    for c in mut p.channels {
+        if c.id == 0 { c.id = next; next = next + 1 }
+        c.name = names.claim(c.name, if c.kind == .Mic { "Microphone" } else { "Desktop audio" })
+        c.db = clean(c.db, MIN_DB, MAX_DB, 0.0)
+        c.filters = clean_filters(c.filters)
+    }
+    p.next_id = next
+    if p.scene(p.program).is_none() { p.program = p.scenes[0].id }
+    if !p.studio_mode || p.scene(p.preview).is_none() { p.preview = p.program }
+}
+
+priv fn repair_item(mut it: Item) {
+    it.xf = clean_transform(it.xf)
+    it.crop = clean_crop(it.crop)
+    it.opacity = clean(it.opacity, 0.0, 1.0, 1.0)
+    it.radius = clean(it.radius, 0.0, MAX_COORD, 0.0)
+    it.native_w = std.num.min(it.native_w, MAX_NATIVE)
+    it.native_h = std.num.min(it.native_h, MAX_NATIVE)
+    if it.kind is .Text { size, .. } {
+        let ok = std.num.clamp(size, 1, 2000)
+        if ok != size { it.kind = clean_kind(it.kind.clone()) }
+    }
+}
+
+// ---- Settings ----
+
+@derive(Copy, Eq) pub enum Container { Mp4, Mkv, FragmentedMp4 }
+
+@derive(Copy, Eq) pub enum StreamService { Twitch, YouTube, Custom }
+
+/// Output preferences, separate from projects. The stream key is a secret and is never part of this:
+/// `stream_url` is the server address alone.
+@derive(Eq)
+pub struct Settings {
+    /// Folder for recordings; `""` until the app picks one.
+    out_dir: str = ""
+    container: Container = .Mp4
+    /// One of 24, 25, 30, 50, 60.
+    fps: u32 = 60
+    out_w: u32 = 1920
+    out_h: u32 = 1080
+    video_kbps: u32 = 12000
+    audio_kbps: u32 = 192
+    /// Encoder name; `""` picks the best one available.
+    encoder: str = ""
+    /// Length of the replay buffer in seconds: 0 (off), 15, 30 or 60.
+    replay_s: u32 = 0
+    cursor_fx: bool = true
+    zoom: bool = false
+    keys: bool = false
+    service: StreamService = .Twitch
+    stream_url: str = "rtmp://live.twitch.tv/app"
+}
+
+pub fn Settings.default() -> Settings { Settings {} }
+
+priv fn container_name(c: Container) -> str {
+    match c {
+        .Mp4 => "mp4"
+        .Mkv => "mkv"
+        .FragmentedMp4 => "fragmented_mp4"
+    }
+}
+
+priv fn service_name(s: StreamService) -> str {
+    match s {
+        .Twitch => "twitch"
+        .YouTube => "youtube"
+        .Custom => "custom"
+    }
+}
+
+/// The settings as indented JSON.
+pub fn Settings.to_json(s: Settings) -> str {
+    let o = Out.new()
+    o.open("{")
+    o.uint("schema", SCHEMA.to_u64())
+    o.text("out_dir", s.out_dir)
+    o.text("container", container_name(s.container))
+    o.uint("fps", s.fps.to_u64())
+    o.uint("out_w", s.out_w.to_u64())
+    o.uint("out_h", s.out_h.to_u64())
+    o.uint("video_kbps", s.video_kbps.to_u64())
+    o.uint("audio_kbps", s.audio_kbps.to_u64())
+    o.text("encoder", s.encoder)
+    o.uint("replay_s", s.replay_s.to_u64())
+    o.flag("cursor_fx", s.cursor_fx)
+    o.flag("zoom", s.zoom)
+    o.flag("keys", s.keys)
+    o.text("service", service_name(s.service))
+    o.text("stream_url", s.stream_url)
+    o.close("}")
+    Out.finish(move o)
+}
+
+/// Reads settings with the same tolerance as `from_json`.
+pub fn Settings.from_json(text: str) -> Result<Settings, StoreError> {
+    let doc = parse_doc(text)?
+    let root = doc.root()
+    if check_schema(root) is .Some(e) { return .Err(e) }
+    let d = Settings.default()
+    let s = Settings {
+        out_dir: get_text(root, "out_dir", d.out_dir)
+        fps: get_u32(root, "fps", d.fps)
+        out_w: get_u32(root, "out_w", d.out_w)
+        out_h: get_u32(root, "out_h", d.out_h)
+        video_kbps: get_u32(root, "video_kbps", d.video_kbps)
+        audio_kbps: get_u32(root, "audio_kbps", d.audio_kbps)
+        encoder: get_text(root, "encoder", d.encoder)
+        replay_s: get_u32(root, "replay_s", d.replay_s)
+        cursor_fx: get_flag(root, "cursor_fx", d.cursor_fx)
+        zoom: get_flag(root, "zoom", d.zoom)
+        keys: get_flag(root, "keys", d.keys)
+        stream_url: get_text(root, "stream_url", d.stream_url)
+    }
+    let container = get_text(root, "container", "")
+    for c in [Container.Mp4, .Mkv, .FragmentedMp4] { if container == container_name(c) { s.container = c } }
+    let service = get_text(root, "service", "")
+    for v in [StreamService.Twitch, .YouTube, .Custom] { if service == service_name(v) { s.service = v } }
+    s.repair()
+    .Ok(s)
+}
+
+/// Limits every number to what the encoders accept, taking the nearest supported frame rate and length.
+pub fn Settings.repair(mut s: Settings) {
+    s.fps = nearest(s.fps, [24, 25, 30, 50, 60])
+    s.replay_s = nearest(s.replay_s, [0, 15, 30, 60])
+    s.out_w = clean_side(s.out_w)
+    s.out_h = clean_side(s.out_h)
+    s.video_kbps = std.num.clamp(s.video_kbps, 200, 200000)
+    s.audio_kbps = std.num.clamp(s.audio_kbps, 64, 320)
+}
+
+priv fn nearest(x: u32, allowed: [u32]) -> u32 {
+    let best = allowed[0]
+    for a in allowed {
+        let d = if a > x { a - x } else { x - a }
+        let e = if best > x { best - x } else { x - best }
+        if d < e { best = a }
+    }
+    best
+}

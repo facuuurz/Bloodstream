@@ -1,0 +1,135 @@
+namespace dsp
+
+/// How fast a meter falls once the sound stops, in dB per second.
+priv const METER_FALL_DB_PER_S: f32 = 20.0
+/// Frames a peak stays marked (1.2 s).
+priv const METER_HOLD_FRAMES: u64 = 57600
+/// Longest stretch summarised at once, in frames, so readings don't depend on the block size.
+priv const METER_CHUNK: u64 = 256
+/// Largest amplitude a meter counts (+60 dB), which keeps its sums finite.
+priv const METER_MAX: f32 = 1000.0
+
+/// A meter reading in dB. Silence reads [[FLOOR_DB]].
+@derive(Copy, Eq)
+pub struct Level {
+    pub peak_l: f32
+    pub peak_r: f32
+    pub rms_l: f32
+    pub rms_r: f32
+    /// Highest peak of the last 1.2 s.
+    pub hold_l: f32
+    pub hold_r: f32
+    /// Whether a sample reached full scale in the last 1.2 s.
+    pub clipped: bool
+}
+
+@derive(Copy)
+priv struct MeterChannel {
+    priv peak_db: f32 = -120.0
+    priv hold_db: f32 = -120.0
+    priv hold_left: u64 = 0
+    priv mean_square: f32 = 0.0
+}
+
+/// Per-channel level meter: peaks register at once and fall 20 dB per second, RMS follows with the
+/// same fall rate.
+@derive(Copy)
+pub struct Meter {
+    priv left: MeterChannel
+    priv right: MeterChannel
+    priv clip_left: u64
+}
+
+pub fn Meter.new() -> Meter {
+    Meter { left: MeterChannel {}, right: MeterChannel {}, clip_left: 0 }
+}
+
+/// Measures interleaved stereo without changing it.
+pub fn Meter.feed(mut m: Meter, pcm: [f32]) {
+    let frames = pcm.len() / 2
+    let at: u64 = 0
+    while at < frames {
+        let n = std.num.min(METER_CHUNK, frames - at)
+        m.feed_chunk(pcm[2 * at..2 * (at + n)])
+        at += n
+    }
+}
+
+/// The current reading.
+pub fn Meter.read(m: Meter) -> Level {
+    Level {
+        peak_l: m.left.peak_db
+        peak_r: m.right.peak_db
+        rms_l: lin_to_db(std.f32.sqrt(m.left.mean_square))
+        rms_r: lin_to_db(std.f32.sqrt(m.right.mean_square))
+        hold_l: m.left.hold_db
+        hold_r: m.right.hold_db
+        clipped: m.clip_left > 0
+    }
+}
+
+priv fn Meter.feed_chunk(mut m: Meter, pcm: [f32]) {
+    let zero = std.simd.f32x8.splat(0.0)
+    let max = std.simd.f32x8.splat(METER_MAX)
+    let finite_max = std.simd.f32x8.splat(std.f32.MAX)
+    let peaks = zero
+    let squares = zero
+    let n = pcm.len()
+    let i: u64 = 0
+    while i + 8 <= n {
+        let mag = std.simd.f32x8.abs(std.simd.f32x8.load_slice(pcm, i))
+        let v = std.simd.f32x8.min(std.simd.f32x8.select(mag <= finite_max, mag, zero), max)
+        peaks = std.simd.f32x8.max(peaks, v)
+        squares = squares + v * v
+        i += 8
+    }
+    let peak = std.simd.f32x8.to_array(peaks)
+    let square = std.simd.f32x8.to_array(squares)
+    let peak_l = std.f32.max(std.f32.max(peak[0], peak[2]), std.f32.max(peak[4], peak[6]))
+    let peak_r = std.f32.max(std.f32.max(peak[1], peak[3]), std.f32.max(peak[5], peak[7]))
+    let square_l = square[0] + square[2] + square[4] + square[6]
+    let square_r = square[1] + square[3] + square[5] + square[7]
+    while i + 1 < n {
+        let l = std.f32.min(finite(pcm[i]).abs(), METER_MAX)
+        let r = std.f32.min(finite(pcm[i + 1]).abs(), METER_MAX)
+        peak_l = std.f32.max(peak_l, l)
+        peak_r = std.f32.max(peak_r, r)
+        square_l += l * l
+        square_r += r * r
+        i += 2
+    }
+    let frames = n / 2
+    m.clip_left = if peak_l >= 1.0 || peak_r >= 1.0 {
+        METER_HOLD_FRAMES
+    } else {
+        m.clip_left - std.num.min(m.clip_left, frames)
+    }
+    let fall_db = METER_FALL_DB_PER_S * frames.to_f32() / RATE_F32
+    // The share of the old mean square that a fall of `fall_db` leaves.
+    let keep = fast_exp2(-fall_db * (2.0 / DB_PER_OCTAVE))
+    m.left.update(peak_l, square_l / frames.to_f32(), frames, fall_db, keep)
+    m.right.update(peak_r, square_r / frames.to_f32(), frames, fall_db, keep)
+}
+
+priv fn MeterChannel.update(
+    mut c: MeterChannel,
+    peak: f32,
+    mean_square: f32,
+    frames: u64,
+    fall_db: f32,
+    keep: f32,
+) {
+    let peak_db = lin_to_db(peak)
+    c.peak_db = std.f32.max(std.f32.max(c.peak_db - fall_db, peak_db), FLOOR_DB)
+    c.mean_square = mean_square + (c.mean_square - mean_square) * keep
+    if c.mean_square < 1.0e-13 { c.mean_square = 0.0 }
+    if peak_db >= c.hold_db {
+        c.hold_db = peak_db
+        c.hold_left = METER_HOLD_FRAMES
+    } else if c.hold_left > frames {
+        c.hold_left -= frames
+    } else {
+        c.hold_left = 0
+        c.hold_db = c.peak_db
+    }
+}

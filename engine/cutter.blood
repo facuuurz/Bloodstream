@@ -1,0 +1,57 @@
+/// Maps encoder time to file time: a file starts on a key frame, pauses vanish, and time never runs backwards.
+namespace engine
+
+pub struct Cutter {
+    /// Encoder time shown as 0 (or as the end of the last segment after a pause).
+    priv base: i64 = 0
+    priv cut_in: i64 = 0
+    priv open: bool = false
+    priv paused: bool = false
+    priv video_end: i64 = 0
+    priv audio_end: i64 = 0
+}
+
+pub fn Cutter.new() -> Cutter { Cutter {} }
+
+/// Packets are refused from now on until `resume` and the next key frame.
+pub fn Cutter.pause(mut c: Cutter) {
+    c.paused = true
+    c.open = false
+}
+
+pub fn Cutter.resume(mut c: Cutter) { c.paused = false }
+
+pub fn Cutter.is_paused(c: Cutter) -> bool { c.paused }
+
+/// True while the cutter waits for a key frame to start or continue the file.
+pub fn Cutter.wants_key(c: Cutter) -> bool { !c.paused && !c.open }
+
+/// Length of the file so far.
+pub fn Cutter.length(c: Cutter) -> i64 { c.video_end }
+
+/// File time of a packet, or `.None` when it falls outside the file.
+pub fn Cutter.admit(mut c: Cutter, track: mux.Track, pts: i64, dur: i64, key: bool) -> Option<i64> {
+    if c.paused { return .None }
+    match track {
+        .Video => {
+            if !c.open {
+                if !key { return .None }
+                c.base = pts - c.video_end
+                c.cut_in = pts
+                c.open = true
+            }
+            let at = pts - c.base
+            c.video_end = at + dur
+            .Some(at)
+        }
+        .Audio => {
+            if !c.open || pts < c.cut_in { return .None }
+            let at = pts - c.base
+            // A frame already written may reach past the cut; skip the overlap instead of stepping back.
+            if at < c.audio_end - dur / 2i64 { return .None }
+            let t = std.num.max(at, c.audio_end - dur / 2i64)
+            c.audio_end = t + dur
+            .Some(t)
+        }
+    }
+}

@@ -1,0 +1,91 @@
+namespace dsp
+
+/// Loudest sample a [[Limiter]] lets through: -1 dBFS.
+pub const CEILING: f32 = 0.891_250_9
+
+/// Look-ahead in frames (1.5 ms).
+priv const LOOKAHEAD: u64 = 72
+/// Frames the gain needs to get from one value to another; the peak itself plus the look-ahead.
+priv const LIMITER_SPAN: u64 = 73
+/// Slots in the limiter's circular buffers. A power of two above `LIMITER_SPAN`.
+priv const LIMITER_SLOTS: u64 = 128
+priv const LIMITER_RELEASE_MS: f32 = 80.0
+/// Gains are averaged as integers of this scale, so the running sum never drifts.
+priv const UNITY: f32 = 1_073_741_824.0
+
+/// Output safety limiter with a -1 dBFS ceiling. It sees peaks 1.5 ms ahead and turns down smoothly
+/// before they arrive; quieter audio passes bit for bit.
+pub struct Limiter {
+    /// Frames seen so far.
+    priv at: u64
+    priv release: f32
+    /// The delayed audio, interleaved.
+    priv delay: Vec<f32>
+    /// Gains needed by the last `LIMITER_SPAN` frames that could still be the smallest, rising from
+    /// `first` to `last`, with the frame each belongs to.
+    priv needed: Vec<f32>
+    priv needed_at: Vec<u64>
+    priv first: u64
+    priv last: u64
+    /// Smallest needed gain after the release.
+    priv envelope: f32
+    priv recent: Vec<u32>
+    priv recent_sum: u64
+}
+
+pub fn Limiter.new() -> Limiter {
+    Limiter {
+        at: 0
+        release: one_pole(LIMITER_RELEASE_MS)
+        delay: Vec.filled(2 * LIMITER_SLOTS, 0.0)
+        needed: Vec.filled(LIMITER_SLOTS, 1.0)
+        needed_at: Vec.filled(LIMITER_SLOTS, 0u64)
+        first: 0
+        last: 0
+        envelope: 1.0
+        recent: Vec.filled(LIMITER_SLOTS, UNITY.to_u32())
+        recent_sum: LIMITER_SPAN * UNITY.to_u64()
+    }
+}
+
+/// Frames the output lags behind the input.
+pub fn Limiter.latency_frames(l: Limiter) -> u64 { LOOKAHEAD }
+
+/// Limits interleaved stereo. NaN and infinite samples become silence.
+pub fn Limiter.process(mut l: Limiter, mut pcm: [f32]) {
+    for f in 0..pcm.len() / 2 {
+        let left = finite(pcm[2 * f])
+        let right = finite(pcm[2 * f + 1])
+        let write = l.at & (LIMITER_SLOTS - 1)
+        let read = (l.at + LIMITER_SLOTS - LOOKAHEAD) & (LIMITER_SLOTS - 1)
+        l.delay[2 * write] = left
+        l.delay[2 * write + 1] = right
+        let gain = l.advance(std.f32.max(left.abs(), right.abs()))
+        // The gain already fits; the clamp only absorbs rounding.
+        pcm[2 * f] = std.f32.clamp(l.delay[2 * read] * gain, -CEILING, CEILING)
+        pcm[2 * f + 1] = std.f32.clamp(l.delay[2 * read + 1] * gain, -CEILING, CEILING)
+    }
+}
+
+/// Takes the peak of the newest frame and returns the gain for the frame leaving the delay.
+///
+/// The envelope stays at or below what a peak needs for the `LIMITER_SPAN` frames that end when the
+/// peak leaves the delay, and the gain is the average of exactly those frames.
+priv fn Limiter.advance(mut l: Limiter, peak: f32) -> f32 {
+    let mask = LIMITER_SLOTS - 1
+    let need: f32 = if peak > CEILING { CEILING / peak } else { 1.0 }
+    while l.last > l.first && l.needed[(l.last - 1) & mask] >= need { l.last -= 1 }
+    l.needed[l.last & mask] = need
+    l.needed_at[l.last & mask] = l.at
+    l.last += 1
+    if l.needed_at[l.first & mask] + LIMITER_SPAN <= l.at { l.first += 1 }
+
+    l.envelope = std.f32.min(settle(l.envelope, 1.0, l.release), l.needed[l.first & mask])
+    let entering = (l.envelope * UNITY).to_u32()
+    let leaving = l.recent[(l.at + LIMITER_SLOTS - LIMITER_SPAN) & mask]
+    l.recent_sum = l.recent_sum + entering.to_u64() - leaving.to_u64()
+    l.recent[l.at & mask] = entering
+    l.at += 1
+    if l.recent_sum == LIMITER_SPAN * UNITY.to_u64() { return 1.0 }
+    (l.recent_sum.to_f64() / (LIMITER_SPAN.to_f64() * UNITY.to_f64())).to_f32()
+}

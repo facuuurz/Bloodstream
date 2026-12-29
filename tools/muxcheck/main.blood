@@ -1,0 +1,133 @@
+namespace muxcheck
+
+@derive(Copy, Eq) priv enum Kind { Mp4, Mkv, Flv }
+
+/// Every format behind one set of calls; only the writer that `kind` names is used.
+priv struct Output { kind: Kind, mp4: mux.Mp4Writer, mkv: mux.MkvWriter, body: Vec<u8> }
+
+priv fn Output.start(mut o: Output, clip: Clip, mut out: Vec<u8>) {
+    match o.kind {
+        .Mp4 => o.mp4.start(mut out),
+        .Mkv => o.mkv.start(mut out),
+        .Flv => flv_start(clip, mut out),
+    }
+}
+
+priv fn Output.packet(mut o: Output, p: mux.Packet, mut out: Vec<u8>) {
+    match o.kind {
+        .Mp4 => o.mp4.packet(p, mut out),
+        .Mkv => o.mkv.packet(p, mut out),
+        .Flv => flv_packet(p, mut o.body, mut out),
+    }
+}
+
+priv fn Output.finish(mut o: Output, mut out: Vec<u8>, mut patches: Vec<mux.Patch>) {
+    match o.kind {
+        .Mp4 => o.mp4.finish(mut out, mut patches),
+        .Mkv => o.mkv.finish(mut out, mut patches),
+        .Flv => {}
+    }
+}
+
+/// muxcheck mp4|fmp4|mkv|flv OUT WIDTH HEIGHT FPS_NUM FPS_DEN VIDEO.h264 TIMES AUDIO.aac [REPEAT]
+/// `-` leaves a track out. REPEAT plays the clip that many times over, for very long files.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 9 {
+            std.sys.Stdio.eprintln("usage: muxcheck mp4|fmp4|mkv|flv OUT WIDTH HEIGHT FPS_NUM FPS_DEN VIDEO TIMES AUDIO [REPEAT]")
+            return 2
+        }
+        try {
+            run(args)?
+            0
+        } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("muxcheck: $path: $kind"); 1 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("muxcheck: malformed input at $at"); 1 }
+            _ => { std.sys.Stdio.eprintln("muxcheck: number out of range"); 1 }
+        }
+    }
+}
+
+priv fn path_or_empty(s: str) -> str { if s == "-" { "" } else { s.clone() } }
+
+priv fn number(s: str) -> u32 fails { std.Malformed, std.Overflow } { std.num.parse_u64(s)?.to_u32() }
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let source = Source {
+        video: path_or_empty(args[6])
+        times: path_or_empty(args[7])
+        audio: path_or_empty(args[8])
+        width: number(args[2])?
+        height: number(args[3])?
+        fps_num: number(args[4])?
+        fps_den: number(args[5])?
+    }
+    let repeat = if args.len() > 9 { number(args[9])? } else { 1u32 }
+    let clip = load(source)?
+    let kind = if args[0] == "mp4" || args[0] == "fmp4" { Kind.Mp4 } else if args[0] == "mkv" { Kind.Mkv } else { Kind.Flv }
+    let output = Output {
+        kind
+        mp4: mux.Mp4Writer.new(clip.video, clip.audio, args[0] == "fmp4")
+        mkv: mux.MkvWriter.new(clip.video, clip.audio)
+        body: []
+    }
+
+    let fd = std.sys.Fs.open(args[1], .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let out: Vec<u8> = []
+    output.start(clip, mut out)
+    let span = 0i64
+    for p in clip.packets { span = std.num.max(span, p.pts + p.dur) }
+    // FLV has no negative times, so B-frame delay moves the whole clip.
+    let lead = if kind == .Flv && !clip.packets.is_empty() { std.num.max(0i64 - clip.packets[0].dts, 0) } else { 0i64 }
+    for p in mut clip.packets {
+        p.pts += lead
+        p.dts += lead
+    }
+    for _ in 0..repeat {
+        for p in mut clip.packets {
+            output.packet(p, mut out)
+            p.pts += span
+            p.dts += span
+            std.sys.Fs.write_all(fd, out)?
+            out.clear()
+        }
+    }
+    let patches: Vec<mux.Patch> = []
+    output.finish(mut out, mut patches)
+    std.sys.Fs.write_all(fd, out)?
+    for patch in patches { std.sys.Fs.write_at(fd, patch.at, patch.data)? }
+}
+
+priv fn flv_start(clip: Clip, mut out: Vec<u8>) {
+    mux.flv_file_header(clip.video.is_some(), clip.audio.is_some(), mut out)
+    let body: Vec<u8> = []
+    mux.flv_metadata(clip.video, clip.audio, 6000, 160, mut body)
+    mux.flv_file_tag(.Script, 0, body, mut out)
+    if clip.video is .Some(v) {
+        body.clear()
+        mux.flv_video_header(v, mut body)
+        mux.flv_file_tag(.Video, 0, body, mut out)
+    }
+    if clip.audio is .Some(a) {
+        body.clear()
+        mux.flv_audio_header(a, mut body)
+        mux.flv_file_tag(.Audio, 0, body, mut out)
+    }
+}
+
+priv fn flv_packet(p: mux.Packet, mut body: Vec<u8>, mut out: Vec<u8>) {
+    body.clear()
+    let ts = mux.ms(p.dts).to_u32()
+    match p.track {
+        .Video => {
+            mux.flv_video(p, mut body)
+            mux.flv_file_tag(.Video, ts, body, mut out)
+        }
+        .Audio => {
+            mux.flv_audio(p, mut body)
+            mux.flv_file_tag(.Audio, ts, body, mut out)
+        }
+    }
+}

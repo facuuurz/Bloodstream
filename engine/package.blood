@@ -1,0 +1,13 @@
+/// Real-time engine: capture, mixing, compositing, encoding and output, driven by commands from the UI.
+Package {
+    name: "engine"
+    version: "0.1.0"
+    caps: [.Fs, .Net, .Clock]
+    test_caps: [.Fs, .Net, .Clock, .Stdio, .Env, .Process]
+    deps: [
+        Dep { name: "studio" }
+        Dep { name: "mux" }
+        Dep { name: "dsp" }
+        Dep { name: "media", allow_ffi: true }
+    ]
+}

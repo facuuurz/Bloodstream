@@ -1,0 +1,229 @@
+namespace studio
+
+fn box_at(x: f32, y: f32, w: f32, h: f32) -> Transform { Transform { cx: x + w / 2.0, cy: y + h / 2.0, w, h } }
+
+test "corners and bounds of a quarter turn are exact" {
+    let xf = Transform { cx: 100.0, cy: 50.0, w: 40.0, h: 20.0, rot: 90.0 }
+    let c = corners(xf)
+    assert c[0] == Pt { x: 110.0, y: 30.0 }
+    assert c[2] == Pt { x: 90.0, y: 70.0 }
+    assert bounds(xf) == Bounds { x0: 90.0, y0: 30.0, x1: 110.0, y1: 70.0 }
+}
+
+test "bounds enclose every corner tightly" (seed: u64, mut t: std.Tape) {
+    for _ in 0..50 {
+        let xf = any_transform(mut t)
+        let b = bounds(xf)
+        let x0: f32 = 1.0e9
+        let y1: f32 = -1.0e9
+        for p in corners(xf) { x0 = std.f32.min(x0, p.x); y1 = std.f32.max(y1, p.y) }
+        assert near(b.x0, x0, 0.05)
+        assert near(b.y1, y1, 0.05)
+    }
+}
+
+test "hit test takes the topmost visible unlocked item and respects rotation" {
+    let p = Project.starter()
+    let s = p.program
+    let low = p.scenes[0].items[0].id
+    p.set_transform(s, low, box_at(0.0, 0.0, 100.0, 100.0))
+    let top = p.add_item(s, .Webcam { device: "" }, "Cam")
+    p.set_transform(s, top, Transform { rot: 45.0, ..box_at(0.0, 0.0, 100.0, 100.0) })
+    assert hit_test(p.scenes[0], 50.0, 50.0) == .Some(top)
+    assert hit_test(p.scenes[0], 3.0, 3.0) == .Some(low)
+    assert hit_test(p.scenes[0], 50.0, -15.0) == .Some(top)
+    assert hit_test(p.scenes[0], 200.0, 50.0) == .None
+    p.set_locked(s, top, true)
+    assert hit_test(p.scenes[0], 50.0, 50.0) == .Some(low)
+    p.set_visible(s, low, false)
+    assert hit_test(p.scenes[0], 50.0, 50.0) == .None
+}
+
+test "every handle is found at its own position" (seed: u64, mut t: std.Tape) {
+    let all: [Handle; 10] = [
+        .TopLeft, .Top, .TopRight, .Right, .BottomRight, .Bottom, .BottomLeft, .Left, .Rotate, .Body
+    ]
+    for _ in 0..30 {
+        let xf = Transform { w: any_f32(mut t, 60.0, 900.0), h: any_f32(mut t, 60.0, 900.0), ..any_transform(mut t) }
+        for h in all {
+            let at = handle_pos(xf, h, 6.0)
+            assert handle_at(xf, at.x, at.y, 6.0) == .Some(h)
+        }
+        assert handle_at(xf, xf.cx + 5000.0, xf.cy, 6.0) == .None
+    }
+}
+
+test "a tiny item can still be grabbed in the middle" {
+    let xf = box_at(100.0, 100.0, 10.0, 10.0)
+    assert handle_at(xf, 105.0, 105.0, 12.0) == .Some(.Body)
+    assert handle_at(xf, 95.0, 95.0, 12.0) == .Some(.TopLeft)
+}
+
+/// Index in `corners` of the corner that must not move for a corner or edge handle.
+fn fixed_corner(h: Handle) -> u64 {
+    match h {
+        .TopLeft | .Top | .Left => 2
+        .TopRight | .Right => 3
+        .BottomRight | .Bottom => 0
+        .BottomLeft => 1
+        .Rotate | .Body => 0
+    }
+}
+
+test "resize keeps the opposite corner fixed under rotation" (seed: u64, mut t: std.Tape) {
+    let all: [Handle; 8] = [.TopLeft, .Top, .TopRight, .Right, .BottomRight, .Bottom, .BottomLeft, .Left]
+    for _ in 0..100 {
+        let xf = any_transform(mut t)
+        let h = all[t.pick(8)]
+        let dx = any_f32(mut t, -3000.0, 3000.0)
+        let dy = any_f32(mut t, -3000.0, 3000.0)
+        let free = drag_resize(xf, h, dx, dy, false, false)
+        let was = corners(xf)[fixed_corner(h)]
+        let now = corners(free)[fixed_corner(h)]
+        assert near(was.x, now.x, 0.05) && near(was.y, now.y, 0.05)
+        assert free.w >= MIN_SIDE && free.h >= MIN_SIDE
+        assert free.rot == xf.rot && free.flip_h == xf.flip_h
+
+        let kept = drag_resize(xf, h, dx, dy, true, false)
+        assert near(kept.w / kept.h, xf.w / xf.h, xf.w / xf.h * 0.001)
+        assert kept.w >= MIN_SIDE * 0.999 && kept.h >= MIN_SIDE * 0.999
+        let corner = h == .TopLeft || h == .TopRight || h == .BottomRight || h == .BottomLeft
+        if corner {
+            let still = corners(kept)[fixed_corner(h)]
+            assert near(was.x, still.x, 0.05) && near(was.y, still.y, 0.05)
+        }
+
+        let centred = drag_resize(xf, h, dx, dy, t.bool(), true)
+        assert centred.cx == xf.cx && centred.cy == xf.cy
+    }
+}
+
+test "a dragged corner follows the pointer in the rotated frame" (seed: u64, mut t: std.Tape) {
+    for _ in 0..50 {
+        let xf = Transform { w: 400.0, h: 300.0, ..any_transform(mut t) }
+        let dx = any_f32(mut t, -100.0, 100.0)
+        let dy = any_f32(mut t, -100.0, 100.0)
+        let was = corners(xf)[2]
+        let now = corners(drag_resize(xf, .BottomRight, dx, dy, false, false))[2]
+        assert near(now.x, was.x + dx, 0.05) && near(now.y, was.y + dy, 0.05)
+        let mid = corners(drag_resize(xf, .BottomRight, dx, dy, false, true))[2]
+        assert near(mid.x, was.x + dx, 0.05) && near(mid.y, was.y + dy, 0.05)
+    }
+}
+
+test "edge resize changes one side only, or both with keep aspect" {
+    let xf = box_at(0.0, 0.0, 200.0, 100.0)
+    assert drag_resize(xf, .Right, 50.0, 30.0, false, false) == box_at(0.0, 0.0, 250.0, 100.0)
+    let kept = drag_resize(xf, .Right, 50.0, 30.0, true, false)
+    assert kept.w == 250.0
+    assert kept.h == 125.0
+    assert bounds(kept).x0 == 0.0
+    assert kept.cy == 50.0
+    assert drag_resize(xf, .Left, 500.0, 0.0, false, false) == box_at(192.0, 0.0, 8.0, 100.0)
+}
+
+test "rotate points the top at the pointer" {
+    let xf = box_at(0.0, 0.0, 100.0, 100.0)
+    assert drag_rotate(xf, 50.0, -100.0, false).rot == 0.0
+    assert near(drag_rotate(xf, 200.0, 50.0, false).rot, 90.0, 0.001)
+    assert near(drag_rotate(xf, -100.0, 50.0, false).rot, 270.0, 0.001)
+    assert drag_rotate(xf, 200.0, 58.0, true).rot == 90.0
+    assert near(drag_rotate(xf, 150.0, -40.0, true).rot, 45.0, 0.001)
+    assert drag_rotate(xf, 50.0, 50.0, true) == xf
+}
+
+/// Canvas position of a source point given in fractions of the whole source.
+fn source_point(xf: Transform, c: Crop, u: f32, v: f32) -> Pt {
+    let it = Item { id: 1, name: "x", kind: .Webcam { device: "" }, xf, crop: c }
+    let .Some(l) = item_layer(it, 1) else { return Pt { x: 0.0, y: 0.0 } }
+    let lx = ((u - l.u0) / (l.u1 - l.u0) - 0.5) * l.w
+    let ly = ((v - l.v0) / (l.v1 - l.v0) - 0.5) * l.h
+    to_canvas(xf, lx, ly)
+}
+
+test "alt-drag crops without moving the picture" (seed: u64, mut t: std.Tape) {
+    let all: [Handle; 8] = [.TopLeft, .Top, .TopRight, .Right, .BottomRight, .Bottom, .BottomLeft, .Left]
+    for _ in 0..100 {
+        let xf = Transform { w: 600.0, h: 400.0, ..any_transform(mut t) }
+        let c = Crop { l: any_f32(mut t, 0.0, 0.4), t: any_f32(mut t, 0.0, 0.4), r: any_f32(mut t, 0.0, 0.4), b: 0.1 }
+        let h = all[t.pick(8)]
+        let (now, cut) = drag_crop(xf, c, h, any_f32(mut t, -900.0, 900.0), any_f32(mut t, -900.0, 900.0))
+        assert cut.l >= 0.0 && cut.r >= 0.0 && cut.t >= 0.0 && cut.b >= 0.0
+        assert now.w >= MIN_SIDE - 0.01 && now.h >= MIN_SIDE - 0.01
+        for at in [(0.5f32, 0.5f32), (0.1f32, 0.9f32)] {
+            let was = source_point(xf, c, at.0, at.1)
+            let still = source_point(now, cut, at.0, at.1)
+            assert near(was.x, still.x, 0.5) && near(was.y, still.y, 0.5)
+        }
+    }
+}
+
+test "crop drag moves the grabbed edge and stops at the source edge" {
+    let xf = box_at(100.0, 0.0, 200.0, 100.0)
+    let (a, c) = drag_crop(xf, Crop {}, .Left, 50.0, 0.0)
+    assert a == box_at(150.0, 0.0, 150.0, 100.0)
+    assert c == Crop { l: 0.25 }
+    let (b, d) = drag_crop(a, c, .Left, -500.0, 0.0)
+    assert b == xf
+    assert d == Crop {}
+    let (e, f) = drag_crop(Transform { flip_h: true, ..xf }, Crop {}, .Left, 50.0, 0.0)
+    assert e.w == 150.0
+    assert f == Crop { r: 0.25 }
+}
+
+test "move snaps edges and centres to canvas and items" {
+    let none: Vec<Transform> = []
+    let s = snap_move(box_at(4.0, 300.0, 200.0, 100.0), none, 1920.0, 1080.0, 8.0)
+    assert s.xf == box_at(0.0, 300.0, 200.0, 100.0)
+    assert s.count == 1
+    assert s.guides[0] == Guide { x0: 0.0, y0: 0.0, x1: 0.0, y1: 1080.0 }
+
+    let mid = snap_move(box_at(863.0, 494.0, 200.0, 100.0), none, 1920.0, 1080.0, 8.0)
+    assert mid.xf.cx == 960.0
+    assert mid.xf.cy == 540.0
+    assert mid.count == 2
+
+    let far = snap_move(box_at(300.0, 300.0, 200.0, 100.0), none, 1920.0, 1080.0, 8.0)
+    assert far.xf == box_at(300.0, 300.0, 200.0, 100.0)
+    assert far.count == 0
+
+    let others = [box_at(500.0, 200.0, 200.0, 100.0)]
+    let beside = snap_move(box_at(297.0, 203.0, 200.0, 100.0), others, 1920.0, 1080.0, 8.0)
+    assert beside.xf == box_at(300.0, 200.0, 200.0, 100.0)
+    assert beside.count >= 2 && beside.count <= 4
+}
+
+test "a snapped move is stable and never exceeds the threshold" (seed: u64, mut t: std.Tape) {
+    for _ in 0..50 {
+        let others = [any_transform(mut t), any_transform(mut t)]
+        let xf = any_transform(mut t)
+        let s = snap_move(xf, others, 1920.0, 1080.0, 10.0)
+        assert std.f32.abs(s.xf.cx - xf.cx) <= 10.01 && std.f32.abs(s.xf.cy - xf.cy) <= 10.01
+        assert s.count <= 4
+        let again = snap_move(s.xf, others, 1920.0, 1080.0, 10.0)
+        assert near(again.xf.cx, s.xf.cx, 0.01) && near(again.xf.cy, s.xf.cy, 0.01)
+    }
+}
+
+test "resize snaps the dragged edges only" {
+    let none: Vec<Transform> = []
+    let xf = box_at(100.0, 100.0, 1815.0, 500.0)
+    let s = snap_resize(xf, .Right, none, 1920.0, 1080.0, 8.0, false, false)
+    assert s.xf == box_at(100.0, 100.0, 1820.0, 500.0)
+    assert s.count == 1
+    assert s.guides[0].x0 == 1920.0
+    assert snap_resize(xf, .Left, none, 1920.0, 1080.0, 8.0, false, false).xf == xf
+
+    let kept = snap_resize(box_at(0.0, 0.0, 955.0, 477.5), .BottomRight, none, 1920.0, 1080.0, 8.0, true, false)
+    assert near(kept.xf.w, 960.0, 0.01)
+    assert near(kept.xf.h, 480.0, 0.01)
+    assert near(bounds(kept.xf).x0, 0.0, 0.01)
+
+    let turned = Transform { cx: 960.0, cy: 1000.0, w: 154.0, h: 100.0, rot: 90.0 }
+    let down = snap_resize(turned, .Right, none, 1920.0, 1080.0, 8.0, false, false)
+    assert near(bounds(down.xf).y1, 1080.0, 0.01)
+    assert near(bounds(down.xf).y0, 923.0, 0.01)
+
+    let tilted = Transform { rot: 30.0, ..xf }
+    assert snap_resize(tilted, .Right, none, 1920.0, 1080.0, 8.0, false, false).xf == tilted
+}

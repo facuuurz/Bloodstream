@@ -1,0 +1,54 @@
+namespace mux
+
+test "video payloads carry the frame type and a signed composition time" {
+    let out: Vec<u8> = []
+    let p = frame(66_666_667, 0, true, 2)
+    flv_video(p, mut out)
+    assert std.bytes.eq(out, b"\x17\x01\x00\x00\x43\x55\x55")
+    out.clear()
+    p.key = false
+    p.pts = -1_000_000
+    flv_video(p, mut out)
+    assert std.bytes.eq(out[..5], b"\x27\x01\xff\xff\xff")
+}
+
+test "sequence headers wrap the decoder configurations" {
+    let out: Vec<u8> = []
+    flv_video_header(video(), mut out)
+    assert std.bytes.starts_with(out, b"\x17\x00\x00\x00\x00\x01\x42\xc0\x1e")
+    assert std.bytes.eq(out[5..], avcc_record(video()))
+    out.clear()
+    flv_audio_header(audio(), mut out)
+    assert std.bytes.eq(out, b"\xaf\x00\x11\x90")
+    out.clear()
+    flv_audio(sound(0), mut out)
+    assert std.bytes.eq(out, b"\xaf\x01\x01\x02\x03\x04")
+}
+
+test "metadata counts exactly the fields it writes" {
+    for (has_video, has_audio, fields) in [(true, true, 11u32), (true, false, 6), (false, true, 6)] {
+        let out: Vec<u8> = []
+        flv_metadata(if has_video { .Some(video()) } else { .None }, if has_audio { .Some(audio()) } else { .None }, 6000, 160, mut out)
+        assert std.bytes.starts_with(out, b"\x02\x00\x0aonMetaData\x08")
+        assert std.bytes.load_u32_be(out, 14) == fields
+        let at = 18u64
+        let seen = 0u32
+        while std.bytes.load_u16_be(out, at) != 0 {
+            at += 2 + std.bytes.load_u16_be(out, at).to_u64()
+            let kind = out[at]
+            at += if kind == 0 { 9u64 } else if kind == 1 { 2u64 } else { 3 + std.bytes.load_u16_be(out, at + 1).to_u64() }
+            seen += 1
+        }
+        assert seen == fields
+        assert std.bytes.eq(out[at..], b"\x00\x00\x09")
+    }
+}
+
+test "file tags split the timestamp and end with their own size" {
+    let out: Vec<u8> = []
+    flv_file_header(true, false, mut out)
+    assert std.bytes.eq(out, b"FLV\x01\x01\x00\x00\x00\x09\x00\x00\x00\x00")
+    out.clear()
+    flv_file_tag(.Audio, 0x0123_4567, b"\xaa\xbb", mut out)
+    assert std.bytes.eq(out, b"\x08\x00\x00\x02\x23\x45\x67\x01\x00\x00\x00\xaa\xbb\x00\x00\x00\x0d")
+}

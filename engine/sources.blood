@@ -1,0 +1,144 @@
+/// The live sources behind the project's items. Items that show the same device share one capture.
+namespace engine
+
+struct Live { key: str, tex: u32 = 0, w: u32 = 0, h: u32 = 0, retry: i64 = 0, wanted: bool = true }
+struct Bind { item: u64, live: u64, w: u32 = 0, h: u32 = 0 }
+
+pub struct Sources {
+    priv live: Vec<Live> = []
+    priv binds: Vec<Bind> = []
+    priv monitors: Vec<media.Device> = []
+}
+
+const RETRY_NS: i64 = 2000000000
+
+/// Identifies the capture an item needs; `.None` for items without one.
+fn key_of(kind: studio.SourceKind) -> Option<str> {
+    match kind {
+        .Display { monitor, cursor } => .Some("display:$monitor:$cursor")
+        .Window { title, exe, cursor } => .Some("window:$exe:$title:$cursor")
+        .Webcam { device } => .Some("webcam:$device")
+        .Image { path } => .Some("image:$path")
+        .Media { path, looped } => .Some("media:$path:$looped")
+        .Text { text, font, size, rgba } => .Some("text:$size:$rgba:$font:$text")
+        .Color { .. } => .None
+    }
+}
+
+/// Finds the window again: same program and title, then the same program, then the same title.
+fn find_window(title: str, exe: str) -> Option<u64> needs { media.Host } {
+    let all = media.list(.Windows)
+    let best: Option<u64> = .None
+    let score: u64 = 0
+    for w in all {
+        let s: u64 = (if w.extra == exe { 2u64 } else { 0u64 }) + (if w.name == title { if w.extra == exe { 2u64 } else { 1u64 } } else { 0u64 })
+        if s > score {
+            score = s
+            best = .Some(media.window_id(w.id))
+        }
+    }
+    best
+}
+
+fn open_source(kind: studio.SourceKind) -> u32 needs { media.Host } {
+    match kind {
+        .Display { monitor, cursor } => media.Host.src_monitor(monitor, if cursor { 1u32 } else { 0u32 })
+        .Window { title, exe, cursor } => match find_window(title, exe) {
+            .Some(id) => media.Host.src_window(id, if cursor { 1u32 } else { 0u32 })
+            .None => 0u32
+        }
+        .Webcam { device } => media.Host.src_webcam(device)
+        .Image { path } => media.Host.src_image(path)
+        .Media { path, looped } => media.Host.src_media(path, if looped { 1u32 } else { 0u32 })
+        .Text { text, font, size, rgba } => media.Host.src_text(text, font, size, rgba)
+        .Color { .. } => 0u32
+    }
+}
+
+/// Opens what the scenes on screen need, keeps what any scene still uses and closes the rest.
+pub fn Sources.sync(mut s: Sources, p: studio.Project, now: i64) needs { media.Host } {
+    if s.monitors.is_empty() { s.monitors = media.list(.Monitors) }
+    for l in mut s.live { l.wanted = false }
+    let old = std.mem.take(mut s.binds)
+    for sc in p.scenes {
+        let shown = sc.id == p.program || (p.studio_mode && sc.id == p.preview)
+        for it in sc.items {
+            let .Some(key) = key_of(it.kind) else { continue }
+            let ix = s.find(key)
+            if ix is .None && shown {
+                s.live.push(Live { key: key.clone() })
+                ix = .Some(s.live.len() - 1u64)
+            }
+            let .Some(i) = ix else { continue }
+            s.live[i].wanted = true
+            if s.live[i].tex == 0u32 && shown && now >= s.live[i].retry {
+                s.live[i].tex = open_source(it.kind)
+                s.live[i].retry = now + RETRY_NS
+            }
+            let b = Bind { item: it.id, live: i }
+            for o in old { if o.item == it.id && o.live == i { b.w = o.w; b.h = o.h } }
+            s.binds.push(move b)
+        }
+    }
+    let i: u64 = 0
+    while i < s.live.len() {
+        if s.live[i].wanted { i += 1; continue }
+        media.Host.src_close(s.live[i].tex)
+        let _ = s.live.remove(i) catch { std.NotFound {} => { break } }
+        for b in mut s.binds { if b.live > i { b.live -= 1u64 } }
+    }
+}
+
+priv fn Sources.find(s: Sources, key: str) -> Option<u64> {
+    for i in 0..s.live.len() { if s.live[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Texture an item draws with, 0 while it has none.
+pub fn Sources.tex(s: Sources, item: u64) -> u32 {
+    for b in s.binds { if b.item == item { return s.live[b.live].tex } }
+    0u32
+}
+
+/// Pulls new frames, reopens lost sources and reports size changes. Returns whether a reopen is due.
+pub fn Sources.pump(mut s: Sources, now: i64, events: std.sync.Channel<Event>) -> bool needs { media.Host } {
+    media.Host.pump()
+    let again = false
+    for l in mut s.live {
+        if l.tex == 0u32 { again = again || now >= l.retry; continue }
+        let info = media.Source {}
+        media.Host.src_info(l.tex, mut info)
+        if info.state == media.LOST {
+            media.Host.src_close(l.tex)
+            l.tex = 0u32
+            l.retry = now + RETRY_NS
+        } else {
+            l.w = info.w
+            l.h = info.h
+        }
+    }
+    for b in mut s.binds {
+        let w = s.live[b.live].w
+        let h = s.live[b.live].h
+        if w > 0u32 && (w != b.w || h != b.h) {
+            b.w = w
+            b.h = h
+            let _ = events.try_send(.Native { item: b.item, w, h })
+        }
+    }
+    again
+}
+
+/// The monitor a display item captures, for mapping the pointer onto it.
+pub fn Sources.monitor(s: Sources, name: str) -> Option<(f32, f32, f32, f32)> {
+    for m in s.monitors {
+        if m.id == name || (name.is_empty() && m.extra == "1") { return .Some((m.x.to_f32(), m.y.to_f32(), m.w.to_f32(), m.h.to_f32())) }
+    }
+    .None
+}
+
+pub fn Sources.close(mut s: Sources) needs { media.Host } {
+    for l in s.live { media.Host.src_close(l.tex) }
+    s.live.clear()
+    s.binds.clear()
+}

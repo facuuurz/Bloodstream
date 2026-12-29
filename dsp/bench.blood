@@ -1,0 +1,39 @@
+namespace dsp
+
+/// Frames in one engine block.
+priv const BENCH_FRAMES: u64 = 1024
+
+/// One 1024-frame block (21.33 ms of audio) through a strip with every filter on.
+pub fn bench_strip(mut b: std.perf.Bencher) -> u64 {
+    let strip = Strip.new()
+    strip.configure(StripConfig { denoise: true, gate: true, comp: true, comp_db: -30.0, ..StripConfig {} })
+    let source = bench_voice()
+    let block = Vec.filled(2 * BENCH_FRAMES, 0.0f32)
+    let at: u64 = 0
+    b.set_bytes_per_iter(8 * BENCH_FRAMES)
+    while b.step() {
+        let _ = std.slice.copy_from(mut block, source[at..at + 2 * BENCH_FRAMES])
+        strip.process(mut block)
+        at = (at + 2 * BENCH_FRAMES) % source.len()
+    }
+    block[0].to_bits().to_u64()
+}
+
+/// Just over a second of syllable-like harmonics over noise.
+priv fn bench_voice() -> Vec<f32> {
+    let frames = 48 * BENCH_FRAMES
+    let pcm = Vec.filled(2 * frames, 0.0f32)
+    let state: u64 = 1
+    for f in 0..frames {
+        let t = f.to_f32() / RATE_F32
+        let loudness = std.f32.max(std.f32.sin(std.f32.TAU * 3.0 * t), 0.0)
+        state = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+        let sample = 0.01 * ((state >> 40u64).to_f32() / 8388608.0 - 1.0)
+        for h in 1..12 {
+            sample += 0.2 * loudness * std.f32.sin(std.f32.TAU * 140.0 * h.to_f32() * t) / h.to_f32()
+        }
+        pcm[2 * f] = sample
+        pcm[2 * f + 1] = sample
+    }
+    pcm
+}

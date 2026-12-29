@@ -1,0 +1,357 @@
+/// Cinematic extras: automatic zoom on clicks, click ripples, a smoothed pointer and a shortcut overlay.
+/// Nothing here reads a clock. Callers pass `now_ns`, and the result does not depend on the frame rate.
+/// Pointer positions are fractions (0..1) of the whole captured display.
+namespace studio
+
+pub const ZOOM_IN: f32 = 1.8
+/// How long the view stays zoomed after the last click.
+pub const ZOOM_HOLD_NS: i64 = 2500000000
+/// Half the still zone's size, as a fraction of half the view: the pointer moves freely inside it.
+pub const DEAD_ZONE: f32 = 0.5
+pub const RIPPLE_NS: i64 = 550000000
+pub const KEYS_NS: i64 = 1500000000
+priv const KEYS_FADE_NS: i64 = 250000000
+priv const MAX_RIPPLES: u64 = 8
+
+priv fn seconds(ns: i64) -> f32 { ns.to_f64().to_f32() / 1000000000.0 }
+
+/// Critically damped spring: reaches its target as fast as possible without swinging past it.
+@derive(Copy) priv struct Spring { x: f32, v: f32 = 0.0 }
+
+/// Exact solution after `dt` seconds, so two half steps equal one whole step.
+priv fn Spring.after(s: Spring, target: f32, omega: f32, dt: f32) -> Spring {
+    let d = s.x - target
+    let k = s.v + omega * d
+    let decay = std.f32.exp(-omega * dt)
+    Spring { x: target + (d + k * dt) * decay, v: (s.v - omega * k * dt) * decay }
+}
+
+/// The part of the display to show: `zoom` >= 1 and the centre as fractions of the display.
+@derive(Copy, Eq) pub struct View { zoom: f32 = 1.0, cx: f32 = 0.5, cy: f32 = 0.5 }
+
+/// Zooms in at a click, follows the pointer while zoomed, and eases back out some time after the last click.
+@derive(Copy)
+pub struct Camera {
+    priv zoom: Spring
+    priv x: Spring
+    priv y: Spring
+    priv to_x: f32
+    priv to_y: f32
+    priv zoomed: bool
+    priv clicked: i64
+    priv now: i64
+    priv started: bool
+}
+
+pub fn Camera.new() -> Camera {
+    Camera {
+        zoom: Spring { x: 1.0 }, x: Spring { x: 0.5 }, y: Spring { x: 0.5 }
+        to_x: 0.5, to_y: 0.5, zoomed: false, clicked: 0, now: 0, started: false
+    }
+}
+
+priv fn Camera.glide(mut c: Camera, until: i64) {
+    let dt = seconds(until - c.now)
+    if !(dt > 0.0) { return }
+    let omega: f32 = if c.zoomed { 7.0 } else { 4.5 }
+    c.zoom = c.zoom.after(if c.zoomed { ZOOM_IN } else { 1.0 }, omega, dt)
+    c.x = c.x.after(c.to_x, omega, dt)
+    c.y = c.y.after(c.to_y, omega, dt)
+    c.now = until
+}
+
+/// Moves the state to `now`, passing the moment the zoom ends exactly. Time never runs backwards.
+priv fn Camera.advance(mut c: Camera, now: i64) {
+    if !c.started { c.started = true; c.now = now; return }
+    if now <= c.now { return }
+    if c.zoomed && now >= c.clicked + ZOOM_HOLD_NS {
+        c.glide(c.clicked + ZOOM_HOLD_NS)
+        c.zoomed = false
+        c.to_x = 0.5
+        c.to_y = 0.5
+    }
+    c.glide(now)
+}
+
+/// Centre limited so that a view of the given zoom stays inside the picture.
+priv fn inside(at: f32, zoom: f32) -> f32 {
+    let half = 0.5 / zoom
+    clean(at, half, 1.0 - half, 0.5)
+}
+
+/// Target centre that keeps `at` inside the still zone around `to`.
+priv fn follow(to: f32, at: f32) -> f32 {
+    let reach = DEAD_ZONE * 0.5 / ZOOM_IN
+    let next = if at > to + reach { at - reach } else if at < to - reach { at + reach } else { to }
+    inside(next, ZOOM_IN)
+}
+
+pub fn Camera.click(mut c: Camera, x: f32, y: f32, now_ns: i64) {
+    c.advance(now_ns)
+    let px = clean(x, 0.0, 1.0, 0.5)
+    let py = clean(y, 0.0, 1.0, 0.5)
+    if c.zoomed {
+        c.to_x = follow(c.to_x, px)
+        c.to_y = follow(c.to_y, py)
+    } else {
+        c.zoomed = true
+        c.to_x = inside(px, ZOOM_IN)
+        c.to_y = inside(py, ZOOM_IN)
+    }
+    c.clicked = c.now
+}
+
+pub fn Camera.pointer(mut c: Camera, x: f32, y: f32, now_ns: i64) {
+    c.advance(now_ns)
+    if !c.zoomed { return }
+    c.to_x = follow(c.to_x, clean(x, 0.0, 1.0, 0.5))
+    c.to_y = follow(c.to_y, clean(y, 0.0, 1.0, 0.5))
+}
+
+/// The view at `now_ns`, always inside the picture.
+pub fn Camera.step(mut c: Camera, now_ns: i64) -> View {
+    c.advance(now_ns)
+    let zoom = clean(c.zoom.x, 1.0, 4.0, 1.0)
+    View { zoom, cx: inside(c.x.x, zoom), cy: inside(c.y.x, zoom) }
+}
+
+/// Part of the texture range `from..to` (which may be swapped by a flip) shown at `zoom` around `at`.
+priv fn narrow(from: f32, to: f32, at: f32, zoom: f32) -> (f32, f32) {
+    let lo = std.f32.min(from, to)
+    let hi = std.f32.max(from, to)
+    let half = (hi - lo) / 2.0 / zoom
+    let mid = std.f32.max(lo + half, std.f32.min(at, hi - half))
+    let a = std.f32.max(lo, mid - half)
+    let b = std.f32.min(hi, mid + half)
+    if from <= to { (a, b) } else { (b, a) }
+}
+
+/// Zooms a layer by narrowing its texture range. A crop stays respected: the view moves inside it.
+pub fn apply_view(v: View, mut layer: Layer) {
+    let zoom = std.f32.max(v.zoom, 1.0)
+    let (u0, u1) = narrow(layer.u0, layer.u1, v.cx, zoom)
+    let (v0, v1) = narrow(layer.v0, layer.v1, v.cy, zoom)
+    layer.u0 = u0
+    layer.u1 = u1
+    layer.v0 = v0
+    layer.v1 = v1
+}
+
+/// Canvas point where `layer` shows the source position `(x, y)`, or `.None` when that part is cut off.
+pub fn source_to_canvas(layer: Layer, x: f32, y: f32) -> Option<Pt> {
+    let du = layer.u1 - layer.u0
+    let dv = layer.v1 - layer.v0
+    if du == 0.0 || dv == 0.0 { return .None }
+    let fx = (x - layer.u0) / du
+    let fy = (y - layer.v0) / dv
+    if !(fx >= 0.0 && fx <= 1.0 && fy >= 0.0 && fy <= 1.0) { return .None }
+    let lx = (fx - 0.5) * layer.w
+    let ly = (fy - 0.5) * layer.h
+    .Some(Pt { x: layer.cx + lx * layer.cos - ly * layer.sin, y: layer.cy + lx * layer.sin + ly * layer.cos })
+}
+
+@derive(Copy) priv struct Press { x: f32 = 0.0, y: f32 = 0.0, at: i64 = 0, live: bool = false }
+
+/// Expanding rings at clicks and a soft disc under the pointer. Allocates nothing after `new`.
+pub struct Ripples {
+    /// `0xRRGGBBAA` of the rings; their alpha also fades with age.
+    color: u32 = 0xFFD54AFF
+    highlight: bool = true
+    priv presses: [Press; 8]
+    priv next: u64 = 0
+    priv x: f32 = 0.5
+    priv y: f32 = 0.5
+    priv seen: bool = false
+    priv now: i64 = 0
+}
+
+pub fn Ripples.new() -> Ripples { Ripples { presses: [Press {}; 8] } }
+
+pub fn Ripples.press(mut r: Ripples, x: f32, y: f32, now_ns: i64) {
+    r.pointer(x, y)
+    r.presses[r.next] = Press { x: r.x, y: r.y, at: now_ns, live: true }
+    r.next = (r.next + 1) % MAX_RIPPLES
+}
+
+/// Moves the highlight.
+pub fn Ripples.pointer(mut r: Ripples, x: f32, y: f32) {
+    r.x = clean(x, 0.0, 1.0, 0.5)
+    r.y = clean(y, 0.0, 1.0, 0.5)
+    r.seen = true
+}
+
+/// Sets the time to draw and drops finished ripples.
+pub fn Ripples.step(mut r: Ripples, now_ns: i64) {
+    r.now = now_ns
+    for i in 0..MAX_RIPPLES {
+        if r.presses[i].live && now_ns - r.presses[i].at >= RIPPLE_NS { r.presses[i].live = false }
+    }
+}
+
+/// Appends the highlight and ripples over `base`, the layer that shows the display after `apply_view`.
+/// Their size follows the picture, so they grow with the zoom.
+pub fn Ripples.layers(r: Ripples, base: Layer, mut out: Vec<Layer>) {
+    let du = std.f32.abs(base.u1 - base.u0)
+    if !(du > 0.0) { return }
+    let unit = base.w / du * 0.02
+    let k = unpack_rgba(r.color)
+    let pulse: f32 = 0.0
+    for p in r.presses {
+        if !p.live || p.at > r.now { continue }
+        let t = clean(seconds(r.now - p.at) / seconds(RIPPLE_NS), 0.0, 1.0, 1.0)
+        let left: f32 = 1.0 - t
+        pulse = std.f32.max(pulse, left * left)
+        let .Some(at) = source_to_canvas(base, p.x, p.y) else { continue }
+        let radius = unit * (0.5 + 1.5 * (1.0 - left * left * left))
+        out.push(Layer {
+            flags: LAYER_RING, cx: at.x, cy: at.y, w: radius * 2.0, h: radius * 2.0, radius
+            stroke: std.f32.max(unit * 0.22 * left, 1.0)
+            r: k[0], g: k[1], b: k[2], a: k[3] * left * base.a
+        })
+    }
+    if !r.highlight || !r.seen { return }
+    if source_to_canvas(base, r.x, r.y) is .Some(at) {
+        let radius = unit * (1.0 - 0.25 * pulse)
+        out.push(Layer {
+            flags: LAYER_SOLID, cx: at.x, cy: at.y, w: radius * 2.0, h: radius * 2.0, radius
+            r: k[0], g: k[1], b: k[2], a: k[3] * (0.28 + 0.2 * pulse) * base.a
+        })
+    }
+}
+
+/// Pointer path without jitter: a spring that trails the real pointer by a few hundredths of a second.
+@derive(Copy)
+pub struct SmoothCursor {
+    priv x: Spring
+    priv y: Spring
+    priv to: Pt
+    priv now: i64
+    priv started: bool
+}
+
+pub fn SmoothCursor.new() -> SmoothCursor {
+    SmoothCursor { x: Spring { x: 0.0 }, y: Spring { x: 0.0 }, to: Pt { x: 0.0, y: 0.0 }, now: 0, started: false }
+}
+
+/// New real pointer position, in any unit. The first one is taken over at once. Non-finite input is ignored.
+pub fn SmoothCursor.pointer(mut s: SmoothCursor, x: f32, y: f32, now_ns: i64) {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return }
+    if !s.started {
+        s.started = true
+        s.now = now_ns
+        s.x = Spring { x }
+        s.y = Spring { x: y }
+    }
+    let _ = s.step(now_ns)
+    s.to = Pt { x, y }
+}
+
+pub fn SmoothCursor.step(mut s: SmoothCursor, now_ns: i64) -> Pt {
+    if s.started && now_ns > s.now {
+        let dt = seconds(now_ns - s.now)
+        s.x = s.x.after(s.to.x, 28.0, dt)
+        s.y = s.y.after(s.to.y, 28.0, dt)
+        s.now = now_ns
+    }
+    Pt { x: s.x.x, y: s.y.x }
+}
+
+/// Shows shortcuts such as `Ctrl + Shift + P` for a moment. Keys typed without Ctrl, Alt or Win never
+/// appear, and neither do the characters typed with AltGr or Alt codes, so passwords stay off the screen.
+pub struct KeyOverlay {
+    priv before: [u32; 8]
+    priv text: str = ""
+    priv shown: i64 = 0
+}
+
+pub fn KeyOverlay.new() -> KeyOverlay { KeyOverlay { before: [0u32; 8] } }
+
+priv fn key_down(keys: [u32; 8], vk: u32) -> bool { (keys[(vk / 32).to_u64()] >> (vk % 32)) & 1 == 1 }
+
+/// Feeds the state of all 256 Windows virtual keys: key `vk` is bit `vk % 32` of word `vk / 32`.
+/// A label appears when a key goes down while a modifier is held.
+pub fn KeyOverlay.update(mut k: KeyOverlay, keys: [u32; 8], now_ns: i64) {
+    let before = k.before
+    k.before = keys
+    let win = key_down(keys, 0x5B) || key_down(keys, 0x5C)
+    let shift = key_down(keys, 0x10) || key_down(keys, 0xA0) || key_down(keys, 0xA1)
+    let ctrl_l = key_down(keys, 0xA2)
+    let ctrl_r = key_down(keys, 0xA3)
+    let alt_l = key_down(keys, 0xA4)
+    let alt_r = key_down(keys, 0xA5)
+    let ctrl = ctrl_l || ctrl_r || key_down(keys, 0x11)
+    let alt = alt_l || alt_r || key_down(keys, 0x12)
+    // Windows reports AltGr as left Ctrl + right Alt. Without left/right keys Ctrl + Alt could be AltGr too.
+    if ctrl && alt && !ctrl_r && !alt_l { ctrl = false; alt = false }
+    if !ctrl && !alt && !win { return }
+    for vk in 8u32..256 {
+        if !key_down(keys, vk) || key_down(before, vk) { continue }
+        // Alt + numeric keypad enters characters by code.
+        if alt && !ctrl && !win && vk >= 0x60 && vk <= 0x69 { continue }
+        let name = key_name(vk)
+        if name.is_empty() { continue }
+        let label = ""
+        if win { label.push("Win + ") }
+        if ctrl { label.push("Ctrl + ") }
+        if alt { label.push("Alt + ") }
+        if shift { label.push("Shift + ") }
+        label.push(name)
+        k.text = label
+        k.shown = now_ns
+        return
+    }
+}
+
+/// The label to draw at `now_ns`, `""` for none.
+pub fn KeyOverlay.label(k: KeyOverlay, now_ns: i64) -> view str {
+    if k.alpha(now_ns) > 0.0 { k.text } else { "" }
+}
+
+/// Opacity of the label: solid, then a short fade out.
+pub fn KeyOverlay.alpha(k: KeyOverlay, now_ns: i64) -> f32 {
+    if k.text.is_empty() || now_ns < k.shown { return 0.0 }
+    clean(seconds(KEYS_NS - (now_ns - k.shown)) / seconds(KEYS_FADE_NS), 0.0, 1.0, 0.0)
+}
+
+/// Name of a Windows virtual key on a US layout; `""` for modifiers, mouse buttons and unknown keys.
+priv fn key_name(vk: u32) -> str {
+    if (vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5A) { return std.text.from_scalar(vk) }
+    if vk >= 0x60 && vk <= 0x69 { return "Num ${vk - 0x60}" }
+    if vk >= 0x70 && vk <= 0x87 { return "F${vk - 0x6F}" }
+    match vk {
+        0x08 => "Backspace"
+        0x09 => "Tab"
+        0x0D => "Enter"
+        0x13 => "Pause"
+        0x1B => "Esc"
+        0x20 => "Space"
+        0x21 => "Page Up"
+        0x22 => "Page Down"
+        0x23 => "End"
+        0x24 => "Home"
+        0x25 => "Left"
+        0x26 => "Up"
+        0x27 => "Right"
+        0x28 => "Down"
+        0x2C => "Print Screen"
+        0x2D => "Insert"
+        0x2E => "Delete"
+        0x6A => "Num *"
+        0x6B => "Num +"
+        0x6D => "Num -"
+        0x6E => "Num ."
+        0x6F => "Num /"
+        0xBA => ";"
+        0xBB => "="
+        0xBC => ","
+        0xBD => "-"
+        0xBE => "."
+        0xBF => "/"
+        0xC0 => "`"
+        0xDB => "["
+        0xDC => "\\"
+        0xDD => "]"
+        0xDE => "'"
+        _ => ""
+    }
+}
