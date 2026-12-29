@@ -1,0 +1,12 @@
+.blood/
+/dist/
+/build/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.mp4
+*.mkv
