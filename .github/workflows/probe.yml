@@ -12,13 +12,15 @@ jobs:
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
-      - name: Tool versions
+      - name: Enable Media Foundation (Server only)
         run: |
-          clang --version; Get-Command lld-link -ErrorAction SilentlyContinue | Format-List Source; Get-Command ffmpeg -ErrorAction SilentlyContinue | Format-List Source
-          Get-CimInstance Win32_Processor | Format-List Name,NumberOfLogicalProcessors
-          Get-WindowsFeature *Media* -ErrorAction SilentlyContinue | Format-Table Name,InstallState
+          dism /online /enable-feature /featurename:ServerMediaFoundation /all /norestart | Out-Host
+          Test-Path C:\Windows\System32\mfplat.dll
+          Get-Command ffmpeg -ErrorAction SilentlyContinue | Format-List Source
+          exit 0
       - uses: ./.github/actions/setup-blood
       - name: Capability probe
+        continue-on-error: true
         run: |
           clang -O1 -Wno-everything tools/probe/winprobe.c -o winprobe.exe -ld3d11 -ld3d12 -ldxgi -lmfplat -lmf -lmfuuid -lole32 -luser32 -luuid -ladvapi32
           ./winprobe.exe

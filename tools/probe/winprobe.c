@@ -12,8 +12,10 @@
 #include <mfidl.h>
 #include <mferror.h>
 #include <mmdeviceapi.h>
-#include <functiondiscoverykeys_devpkey.h>
 #include <stdio.h>
+
+static const GUID CLSID_Enum = {0xBCDE0395,0xE52F,0x467C,{0x8E,0x3D,0xC4,0x57,0x92,0x91,0x69,0x2E}};
+static const GUID IID_Enum = {0xA95664D2,0x9614,0x4F35,{0xA7,0x46,0xDE,0x8D,0xB6,0x36,0x17,0xE6}};
 
 static void enc(const char *name, GUID major, GUID sub, UINT32 flags) {
     MFT_REGISTER_TYPE_INFO out = { major, sub };
@@ -74,7 +76,7 @@ int main(void) {
     enc("aac", MFMediaType_Audio, MFAudioFormat_AAC, MFT_ENUM_FLAG_ALL);
     IMFAttributes *at = NULL; MFCreateAttributes(&at, 1); IMFAttributes_SetGUID(at, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
     IMFActivate **cams = NULL; UINT32 nc = 0; hr = MFEnumDeviceSources(at, &cams, &nc); printf("cameras hr=%08lx count=%u\n", hr, nc);
-    IMMDeviceEnumerator *en = NULL; hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&en); printf("mmdevice hr=%08lx\n", hr);
+    IMMDeviceEnumerator *en = NULL; hr = CoCreateInstance(&CLSID_Enum, NULL, CLSCTX_ALL, &IID_Enum, (void **)&en); printf("mmdevice hr=%08lx\n", hr);
     for (int flow = 0; en && flow < 2; flow++) {
         IMMDeviceCollection *c = NULL; UINT n = 0; hr = IMMDeviceEnumerator_EnumAudioEndpoints(en, flow ? eCapture : eRender, DEVICE_STATE_ACTIVE, &c);
         if (c) IMMDeviceCollection_GetCount(c, &n); printf("%s endpoints hr=%08lx count=%u\n", flow ? "capture" : "render", hr, n);
