@@ -34,6 +34,7 @@ int32_t  bobs_secret_set(const uint8_t *name, size_t nn, const uint8_t *val, siz
 size_t   bobs_secret_get(const uint8_t *name, size_t nn, uint8_t *out, size_t cap);
 size_t   bobs_pick(uint32_t kind, const uint8_t *title, size_t n, uint8_t *out, size_t cap); // file dialog on the calling thread; kind 0 image, 1 video, 2 folder; 0 when cancelled
 void     bobs_reveal(const uint8_t *path, size_t n);          // opens a folder in Explorer
+void     bobs_cloak(uint32_t on);                            // keeps this program's windows out of screen captures
 uint64_t bobs_preview_take(uint32_t target, uint64_t seen, uint8_t *out, size_t cap, uint32_t *w, uint32_t *h); // newest frame number, or `seen`
 
 // --- engine ---

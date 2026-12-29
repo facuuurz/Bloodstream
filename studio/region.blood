@@ -1,0 +1,24 @@
+/// Region capture: a rectangle drawn on the canvas becomes the visible part of a source.
+namespace studio
+
+/// Crops an upright item to the canvas rectangle between two corners. Returns false when the item is missing,
+/// tilted, or the rectangle covers less than 8 pixels of it.
+pub fn Project.crop_to(mut p: Project, scene: u64, item: u64, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    let xf = Transform {}
+    let crop = Crop {}
+    match p.item_view(scene, item) {
+        .Some(it) => { xf = it.xf; crop = it.crop }
+        .None => return false
+    }
+    if xf.rot != 0.0 { return false }
+    let l = std.f32.max(std.f32.min(x0, x1), xf.cx - xf.w * 0.5)
+    let r = std.f32.min(std.f32.max(x0, x1), xf.cx + xf.w * 0.5)
+    let t = std.f32.max(std.f32.min(y0, y1), xf.cy - xf.h * 0.5)
+    let b = std.f32.min(std.f32.max(y0, y1), xf.cy + xf.h * 0.5)
+    if !(r - l >= 8.0 && b - t >= 8.0) { return false }
+    let a = drag_crop(xf, crop, .TopLeft, l - (xf.cx - xf.w * 0.5), t - (xf.cy - xf.h * 0.5))
+    let z = drag_crop(a.0, a.1, .BottomRight, r - (xf.cx + xf.w * 0.5), b - (xf.cy + xf.h * 0.5))
+    p.set_transform(scene, item, z.0)
+    p.set_crop(scene, item, z.1)
+    true
+}

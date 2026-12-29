@@ -29,3 +29,9 @@ void bobs_reveal(const uint8_t *path, size_t n) {
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ShellExecuteW(NULL, L"open", L"explorer.exe", w, NULL, SW_SHOWNORMAL);
     free(w);
 }
+static BOOL CALLBACK cloak_window(HWND w, LPARAM on) {
+    DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
+    if (pid == GetCurrentProcessId() && IsWindowVisible(w)) SetWindowDisplayAffinity(w, on ? 0x11 /* WDA_EXCLUDEFROMCAPTURE */ : WDA_NONE);
+    return TRUE;
+}
+void bobs_cloak(uint32_t on) { EnumWindows(cloak_window, (LPARAM)on); }

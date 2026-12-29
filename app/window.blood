@@ -42,9 +42,44 @@ fn load(ps: Paths) -> App needs { std.sys.Fs } {
     a
 }
 
-fn save(a: App, ps: Paths) -> bool needs { std.sys.Fs } {
+/// A collection's name as a file name.
+pub fn file_name(name: str) -> str {
+    let out = ""
+    for c in letters(name) {
+        if out.len() > 80u64 { break }
+        let b: [u8] = c
+        if b[0] < 32u8 || "<>:\"/\\|?*.".contains(c) { out.push("_") } else { out.push(c) }
+    }
+    let t = out.trim().clone()
+    if t.is_empty() { "Untitled" } else { t }
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+/// `name`, or `name 2`, `name 3` and so on when a collection already has it.
+fn free_name(dir: str, name: str) -> str needs { std.sys.Fs } {
+    if !exists("$dir/${file_name(name)}.json") { return name.clone() }
+    let n: u64 = 2
+    while n < 1000u64 && exists("$dir/${file_name("$name $n")}.json") { n += 1 }
+    "$name $n"
+}
+
+/// Saves the session and the open collection. `kept` is the collection file this session owns.
+fn save(mut a: App, ps: Paths, mut kept: str) -> bool needs { std.sys.Fs } {
+    let dir = "${ps.config}/collections"
     try {
-        std.sys.Fs.make_dir_all(ps.config)?
+        std.sys.Fs.make_dir_all(dir)?
+        let want = file_name(a.p.name)
+        if want != kept {
+            if exists("$dir/$want.json") {
+                let name = free_name(dir, a.p.name)
+                a.p.rename(name)
+                want = file_name(name)
+            }
+            if !kept.is_empty() && exists("$dir/$kept.json") { std.sys.Fs.rename("$dir/$kept.json", "$dir/$want.json")? }
+            kept = want.clone()
+        }
+        std.sys.Fs.write_atomic("$dir/$kept.json", studio.to_json(a.p))?
         std.sys.Fs.write_atomic("${ps.config}/project.json", studio.to_json(a.p))?
         std.sys.Fs.write_atomic("${ps.config}/settings.json", a.set.to_json())?
         true
@@ -75,7 +110,16 @@ fn file_title(path: str) -> str {
     out
 }
 
-fn grant(mut a: App, w: Wish, port: engine.Port) needs { media.Host, std.sys.Fs, std.sys.Clock } {
+/// Replaces the open project and its history.
+fn App.swap(mut a: App, move p: studio.Project) {
+    a.hist = studio.History.new(p)
+    a.p = move p
+    a.sel = 0
+    a.sync()
+    a.out.push(.Format { f: a.format() })
+}
+
+fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.sys.Fs, std.sys.Clock } {
     let sc = a.scene_id()
     match w {
         .StartRecording => {
@@ -112,8 +156,38 @@ fn grant(mut a: App, w: Wish, port: engine.Port) needs { media.Host, std.sys.Fs,
             if media.Host.secret_set(key_name(a), a.key) == 0 { a.has_key = true; a.say("Stream key saved", false) } else { a.say(media.last_error(), true) }
             a.key = ""
         }
+        .Cloak => media.Host.cloak(if a.set.cloak { 1u32 } else { 0u32 })
+        .ListCollections => {
+            let _ = save(mut a, ps, mut kept)
+            a.collections.clear()
+            try {
+                for e in std.sys.Fs.list("${ps.config}/collections")? {
+                    if e.name.ends_with(".json") { a.collections.push(e.name[0u64..(e.name.len() - 5u64)].clone()) }
+                }
+            } catch { std.sys.IoError { .. } => {} }
+            a.collections.sort()
+        }
+        .NewCollection => {
+            let _ = save(mut a, ps, mut kept)
+            let p = studio.Project.starter()
+            p.rename(free_name("${ps.config}/collections", "Untitled"))
+            kept = file_name(p.name)
+            a.swap(move p)
+            a.say("New collection", false)
+        }
+        .LoadCollection(name) => {
+            let _ = save(mut a, ps, mut kept)
+            if read_text("${ps.config}/collections/$name.json") is .Some(t) {
+                match studio.from_json(t) {
+                    .Ok(q) => {
+                        kept = name.clone()
+                        a.swap(q.clone())
+                    }
+                    .Err(e) => a.say("That collection could not be read: ${e.message()}", true)
+                }
+            } else { a.say("That collection could not be opened", true) }
+        }
     }
-    let _ = port
 }
 
 fn hear(mut a: App, ev: engine.Event) {
@@ -179,13 +253,14 @@ fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns
     let a = load(ps)
     let first = a.p.clone()
     let trace = std.sys.Env.var_non_empty("BLOOD_OBS_TRACE") is .Some(_)
-    let code = engine.launch(first, false) { port => window_loop(mut a, ps, port, trace) }
-    let _ = save(a, ps)
+    let kept = file_name(a.p.name)
+    let code = engine.launch(first, false) { port => window_loop(mut a, ps, port, trace, mut kept) }
+    let _ = save(mut a, ps, mut kept)
     if code == 2u8 { print("Blood OBS could not open a window. It needs Direct3D 12 on Windows 10 or later.") }
     code
 }
 
-fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, media.Host, ui.WindowHost } {
+fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, media.Host, ui.WindowHost } {
     let sh = ui.Window.open(START_W, START_H, "Blood OBS", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     let _ = sh.set_min_size(1100.0, 640.0)
@@ -199,6 +274,9 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool) -> u8 need
     a.out.push(.Replay { seconds: a.set.replay_s })
     a.effects()
     a.dirty = false
+    if a.set.cloak { a.wishes.push(.Cloak) }
+    let hot = studio.Hotkeys.new()
+    let last_keys: i64 = 0
     let last_ui: i64 = 0
     // Without a GPU every pixel costs CPU time that capture needs, so the preview gets smaller and calmer.
     let lite = false
@@ -217,9 +295,21 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool) -> u8 need
         if !open { break }
         let t1 = media.Host.now()
         while port.next_event() is .Some(e) { hear(mut a, e) }
+        if a.set.hotkeys && a.now - last_keys > 12000000i64 {
+            last_keys = a.now
+            let i = media.Input {}
+            media.Host.input_read(mut i)
+            match hot.poll(i.keys) {
+                .Some(.Record) => a.record()
+                .Some(.Pause) => a.pause()
+                .Some(.Replay) => a.replay()
+                .Some(.Scene(d)) => a.scene_digit(d)
+                .None => {}
+            }
+        }
         while !a.wishes.is_empty() {
             let all = std.mem.take(mut a.wishes)
-            for q in all { grant(mut a, q, port) }
+            for q in all { grant(mut a, q, ps, mut kept) }
         }
         let cmds = std.mem.take(mut a.out)
         for c in move cmds { port.send(move c) }
@@ -236,6 +326,7 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool) -> u8 need
             }
         }
         if lite { scale *= 0.6 }
+        scale *= a.view_z
         let tw = std.num.min((pw * scale).to_u32() & 0xFFFFFFFEu32, a.p.canvas_w)
         let th = std.num.min((ph * scale).to_u32() & 0xFFFFFFFEu32, a.p.canvas_h)
         if tw != a.pv_w || th != a.pv_h {
@@ -265,7 +356,7 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool) -> u8 need
             last_stats = a.now
         }
         if a.dirty && a.now - last_save > 1000000000i64 {
-            if !save(a, ps) && last_save == 0 { a.say("Settings cannot be saved in ${ps.config}", true) }
+            if !save(mut a, ps, mut kept) && last_save == 0 { a.say("Settings cannot be saved in ${ps.config}", true) }
             a.dirty = false
             last_save = a.now
         }

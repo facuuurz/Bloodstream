@@ -1,0 +1,20 @@
+/// Shortcuts that work while another program has the keyboard: Ctrl + Alt and a key.
+namespace studio
+
+@derive(Copy, Eq) pub enum Hotkey { Record, Pause, Replay, Scene(u8) }
+
+pub struct Hotkeys { priv before: [u32; 8] = [0xFFFFFFFFu32; 8] }
+
+pub fn Hotkeys.new() -> Hotkeys { Hotkeys {} }
+
+/// The shortcut that went down since the last call. AltGr counts as Ctrl + Alt in Windows, so the right Alt key
+/// never triggers one: people type `@` with it.
+pub fn Hotkeys.poll(mut h: Hotkeys, keys: [u32; 8]) -> Option<Hotkey> {
+    let before = h.before
+    h.before = keys
+    if key_down(keys, 0xA5) || !key_down(keys, 0xA4) || !(key_down(keys, 0xA2) || key_down(keys, 0xA3)) { return .None }
+    let named: [(u32, Hotkey); 3] = [(0x52u32, .Record), (0x50u32, .Pause), (0x42u32, .Replay)]
+    for n in named { if key_down(keys, n.0) && !key_down(before, n.0) { return .Some(n.1) } }
+    for d in 1..10u32 { if key_down(keys, 0x30u32 + d) && !key_down(before, 0x30u32 + d) { return .Some(.Scene(d.to_u8())) } }
+    .None
+}

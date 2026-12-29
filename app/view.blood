@@ -47,7 +47,7 @@ pub fn fit(aw: f32, ah: f32, cw: u32, ch: u32) -> (f32, f32) {
 pub fn picture(a: App, w: f32, h: f32) -> (f32, f32) {
     let n: f32 = if a.p.studio_mode { 2.0 } else { 1.0 }
     let aw = (w - SIDE - 24.0 * (n + 1.0)) / n
-    let ah = h - TOP - DOCK - FOOT - if a.p.studio_mode { 76.0 } else { 40.0 }
+    let ah = h - TOP - DOCK - FOOT - if a.p.studio_mode { 80.0 } else { 48.0 }
     fit(std.f32.max(aw, 64.0), std.f32.max(ah, 64.0), a.p.canvas_w, a.p.canvas_h)
 }
 
@@ -108,11 +108,13 @@ fn top_bar(a: App, mut v: ui.View<Msg>) {
         v.spacer("gap0", fixed(10.0), fixed(1.0))
         let ps = v.style(look_style(.Plain, false, ui.Insets.xy(8.0, 5.0)).with_color(MUTED()))
         v.button_styled("project", a.p.name, ps, .Open(.Rename(.Project)))
+        icon_button(mut v, "files", .Folder, "Scene collections", false, false, .Open(.Collections))
         v.spacer("gap1", fixed(8.0), fixed(1.0))
         icon_button(mut v, "undo", .Undo, "Undo", false, !a.hist.can_undo(), .Undo)
         icon_button(mut v, "redo", .Redo, "Redo", false, !a.hist.can_redo(), .Redo)
         v.space()
         let tall = a.p.canvas_h > a.p.canvas_w
+        button(mut v, "zoom", "${(a.view_z * 100.0 + 0.5).to_u32()}%", if a.view_z > 1.0 { .On } else { .Plain }, fixed(62.0), .ZoomStep)
         icon_button(mut v, "wide", .Wide, "Landscape canvas", !tall, false, .Vertical(false))
         icon_button(mut v, "tall", .Tall, "Vertical canvas", tall, false, .Vertical(true))
         button(mut v, "layouts", "Layouts", .Plain, .Hug, .Open(.Layouts))
@@ -151,14 +153,25 @@ fn transition_name(k: studio.TransitionKind) -> str {
 fn stage(a: App, mut v: ui.View<Msg>, key: str, slot: u64, pw: f32, ph: f32, edit: bool) {
     let hot = slot == 0u64 && (a.io.file || a.stream.on)
     let st = v.style(ui.Style { bg: .Some(rgb(0x000000u32)), border_w: 1.0, border: .Some(if hot { BLOOD() } else { SEAM() }) })
+    let z = if edit { a.view_z } else { 1.0 }
+    let grow = v.style(ui.Style { scale: z, anchor_x: a.view_x, anchor_y: a.view_y })
+    // Where the enlarged picture's top left corner lies, in points.
+    let ox = -a.view_x * pw * (z - 1.0)
+    let oy = -a.view_y * ph * (z - 1.0)
     v.stack(key, ui.Box { w: fixed(pw), h: fixed(ph), style: st }) { mut v =>
-        if !a.live[slot].is_none() { v.image("live", ui.Size { w: pw, h: ph }, a.live[slot]) }
+        v.stack("frame", ui.Box { w: fixed(pw), h: fixed(ph), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if !a.live[slot].is_none() { v.image_styled("live", ui.Size { w: pw, h: ph }, a.live[slot], grow) }
+        }
         if edit {
-            let k = pw / a.p.canvas_w.to_f32()
-            v.canvas("marks", ui.Size { w: pw, h: ph }) { mut c, _ => marks(a, mut c, k) }
+            let k = pw * z / a.p.canvas_w.to_f32()
+            v.canvas("marks", ui.Size { w: pw, h: ph }) { mut c, _ => marks(a, mut c, k, ox, oy, pw, ph) }
             v.on_input { move ev =>
-                let x = ev.x / k
-                let y = ev.y / k
+                let x = (ev.x - ox) / k
+                let y = (ev.y - oy) / k
+                if ev.kind is .Wheel { dx, dy, .. } {
+                    if ev.mods.cmd && dy != 0.0 { return .Send(.Magnify { x: ev.x / pw, y: ev.y / ph, turn: dy }) }
+                    return .Send(.Pan { dx: dx / pw, dy: dy / ph })
+                }
                 let phase: Option<Phase> = match ev.kind {
                     .Down { button, .. } => if button == .Left { .Some(.Down) } else { .None }
                     .Move => .Some(.Move)
@@ -183,35 +196,53 @@ fn stage(a: App, mut v: ui.View<Msg>, key: str, slot: u64, pw: f32, ph: f32, edi
 
 fn scene_empty(a: App) -> bool { if a.p.scene_view(a.scene_id()) is .Some(s) { s.items.is_empty() } else { true } }
 
-fn outline(mut c: ui.canvas.Ctx, xf: studio.Transform, k: f32, ink: ui.Color, w: f32) {
+/// Draws in canvas pixels: `k` points per pixel from the corner (`ox`, `oy`).
+@derive(Copy) struct Plane { k: f32, ox: f32, oy: f32 }
+fn Plane.at(p: Plane, x: f32, y: f32) -> ui.canvas.Pt { pt(x * p.k + p.ox, y * p.k + p.oy) }
+
+fn outline(mut c: ui.canvas.Ctx, xf: studio.Transform, pl: Plane, ink: ui.Color, w: f32) {
     let q = studio.corners(xf)
     for i in 0..4u64 {
         let n = (i + 1u64) % 4u64
-        c.line(pt(q[i].x * k, q[i].y * k), pt(q[n].x * k, q[n].y * k), flat(w, ink))
+        c.line(pl.at(q[i].x, q[i].y), pl.at(q[n].x, q[n].y), flat(w, ink))
     }
 }
 
-/// Selection box, handles, hover outline and snap guides, in points.
-fn marks(a: App, mut c: ui.canvas.Ctx, k: f32) {
+/// Selection box, handles, hover outline, snap guides and the region being drawn.
+fn marks(a: App, mut c: ui.canvas.Ctx, k: f32, ox: f32, oy: f32, pw: f32, ph: f32) {
+    let pl = Plane { k, ox, oy }
     // Handles may leave the picture a little, never reach the panels.
-    c.set_clip(ui.Rect.new(-18.0, -44.0, a.p.canvas_w.to_f32() * k + 36.0, a.p.canvas_h.to_f32() * k + 62.0))
+    c.set_clip(ui.Rect.new(-12.0, -24.0, pw + 24.0, ph + 36.0))
+    if a.area.armed {
+        let r = a.area
+        let ink = rgb(0xFFFFFFu32)
+        if r.on {
+            let q: [(f32, f32); 4] = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
+            for i in 0..4u64 {
+                let n = (i + 1u64) % 4u64
+                c.line(pl.at(q[i].0, q[i].1), pl.at(q[n].0, q[n].1), flat(3.0, rgb(0x000000u32).with_alpha(0.5)))
+                c.line(pl.at(q[i].0, q[i].1), pl.at(q[n].0, q[n].1), ui.canvas.StrokeStyle { width: 1.5, ink, dash_period: 8.0, dash_duty: 0.6 })
+            }
+        } else if a.selected() is .Some(it) { outline(mut c, it.xf, pl, AMBER(), 2.0) }
+        return
+    }
     if a.hover != a.sel && !a.drag.on {
-        if a.p.item_view(a.scene_id(), a.hover) is .Some(it) { outline(mut c, it.xf, k, TEXT().with_alpha(0.45), 1.0) }
+        if a.p.item_view(a.scene_id(), a.hover) is .Some(it) { outline(mut c, it.xf, pl, TEXT().with_alpha(0.45), 1.0) }
     }
     if a.selected() is .Some(it) {
         if it.visible {
             let ink = if it.locked { MUTED() } else { BLOOD_HOT() }
-            outline(mut c, it.xf, k, ink, 1.6)
+            outline(mut c, it.xf, pl, ink, 1.6)
             if !it.locked {
                 let tol = 9.0 / k
                 let top = studio.handle_pos(it.xf, .Top, tol)
                 let rot = studio.handle_pos(it.xf, .Rotate, tol)
-                c.line(pt(top.x * k, top.y * k), pt(rot.x * k, rot.y * k), flat(1.2, ink))
+                c.line(pl.at(top.x, top.y), pl.at(rot.x, rot.y), flat(1.2, ink))
                 let all: [studio.Handle; 9] = [.TopLeft, .Top, .TopRight, .Right, .BottomRight, .Bottom, .BottomLeft, .Left, .Rotate]
                 for hd in all {
                     let p = studio.handle_pos(it.xf, hd, tol)
-                    let at = pt(p.x * k, p.y * k)
-                    let to = pt(p.x * k + 0.01, p.y * k)
+                    let at = pl.at(p.x, p.y)
+                    let to = pt(at.x + 0.01, at.y)
                     c.line(at, to, pen(10.0, ink))
                     c.line(at, to, pen(6.5, rgb(0xFFFFFFu32)))
                 }
@@ -220,7 +251,7 @@ fn marks(a: App, mut c: ui.canvas.Ctx, k: f32) {
     }
     for i in 0..a.guide_n {
         let g = a.guides[i]
-        c.line(pt(g.x0 * k, g.y0 * k), pt(g.x1 * k, g.y1 * k), ui.canvas.StrokeStyle { width: 1.0, ink: AMBER(), dash_period: 7.0, dash_duty: 0.6 })
+        c.line(pl.at(g.x0, g.y0), pl.at(g.x1, g.y1), ui.canvas.StrokeStyle { width: 1.0, ink: AMBER(), dash_period: 7.0, dash_duty: 0.6 })
     }
 }
 
@@ -245,14 +276,16 @@ fn inspector(a: App, mut v: ui.View<Msg>) {
         let q = it.xf
         v.text("geo", "${q.w.to_i32()} x ${q.h.to_i32()} at ${(q.cx - q.w * 0.5).to_i32()}, ${(q.cy - q.h * 0.5).to_i32()}   ${q.rot.to_i32()}°",
             v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(12.0, ui.FACE_REGULAR) }, color: .Some(MUTED()) }))
-        let half = (inner - 6.0) / 2.0
+        let third = (inner - 12.0) / 3.0
         v.row("p1", ui.Box { gap: 6.0 }) { mut v =>
-            button(mut v, "fit", "Fit", .Solid, fixed(half), .Place(.Fit))
-            button(mut v, "fill", "Fill", .Solid, fixed(half), .Place(.Fill))
+            button(mut v, "fit", "Fit", .Solid, fixed(third), .Place(.Fit))
+            button(mut v, "fill", "Fill", .Solid, fixed(third), .Place(.Fill))
+            button(mut v, "center", "Center", .Solid, fixed(third), .Align(.Center))
         }
         v.row("p2", ui.Box { gap: 6.0 }) { mut v =>
-            button(mut v, "center", "Center", .Solid, fixed(half), .Align(.Center))
-            button(mut v, "reset", "Reset", .Solid, fixed(half), .Place(.Reset))
+            button(mut v, "region", "Region", if a.area.armed { .On } else { .Solid }, fixed(third), .Region)
+            button(mut v, "reset", "Reset", .Solid, fixed(third), .Place(.Reset))
+            button(mut v, "more", "More", .Solid, fixed(third), .Open(.Props))
         }
         labelled(mut v, "op", "Opacity", "${(it.opacity * 100.0 + 0.5).to_u32()}%")
         slider(mut v, "ops", "Opacity", inner, it.opacity, 0.0, 1.0, .Opacity(1.0)) { x => .Opacity(x) }

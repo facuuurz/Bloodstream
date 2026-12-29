@@ -76,14 +76,15 @@ void bobs_stats_read(const uint8_t *dir, size_t n, bobs_stats *o) {
     o->cpus = (uint32_t)sysconf(_SC_NPROCESSORS_ONLN);
 }
 void bobs_input_read(bobs_input *o) {
-    static Display *d; Window r, c; int x = 0, y = 0, wx, wy; unsigned m = 0; char keys[32]; memset(o, 0, sizeof *o);
+    static _Thread_local Display *d; Window r, c; int x = 0, y = 0, wx, wy; unsigned m = 0; char keys[32]; memset(o, 0, sizeof *o);
     if (!d) d = XOpenDisplay(NULL);
     if (!d) return;
     XQueryPointer(d, DefaultRootWindow(d), &r, &c, &x, &y, &wx, &wy, &m); o->x = (float)x; o->y = (float)y;
     if (m & Button1Mask) { o->buttons |= 1; o->keys[0] |= 2; }
     if (m & Button3Mask) { o->buttons |= 2; o->keys[0] |= 4; }
     if (m & ShiftMask) o->keys[0] |= 1u << 16;
-    if (m & ControlMask) o->keys[0] |= 1u << 17;
+    if (m & ControlMask) { o->keys[0] |= 1u << 17; o->keys[5] |= 1u << 2; }
+    if (m & Mod1Mask) { o->keys[0] |= 1u << 18; o->keys[5] |= 1u << 4; }
     XQueryKeymap(d, keys);
     for (int k = 8; k < 256; k++) if (keys[k / 8] & (1 << (k % 8))) { KeySym s = XLookupKeysym(&(XKeyEvent){ .type = KeyPress, .display = d, .keycode = (unsigned)k }, 0); if (s >= 'a' && s <= 'z') { int v = (int)s - 32; o->keys[v >> 5] |= 1u << (v & 31); } }
 }
@@ -99,6 +100,7 @@ size_t bobs_secret_get(const uint8_t *name, size_t nn, uint8_t *out, size_t cap)
 }
 
 size_t bobs_pick(uint32_t k, const uint8_t *t, size_t n, uint8_t *o, size_t c) { (void)k; (void)t; (void)n; (void)o; (void)c; return 0; }
+void bobs_cloak(uint32_t on) { (void)on; }
 void bobs_reveal(const uint8_t *p, size_t n) { (void)p; (void)n; }
 
 // --- sources ---

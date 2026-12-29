@@ -1,0 +1,41 @@
+namespace studio
+
+test "a region crops the source to what was drawn" {
+    let p = Project.starter()
+    let sc = p.edited_scene()
+    let id = p.add_item(sc, .Display { monitor: "", cursor: true }, "Screen")
+    p.set_native_size(sc, id, 1920u32, 1080u32)
+    assert p.crop_to(sc, id, 1440.0, 270.0, 480.0, 810.0)
+    let .Some(it) = p.item_view(sc, id) else { assert false; return }
+    assert near(it.crop.l, 0.25, 0.01) && near(it.crop.r, 0.25, 0.01) && near(it.crop.t, 0.25, 0.01) && near(it.crop.b, 0.25, 0.01)
+    assert near(it.xf.w, 960.0, 0.01) && near(it.xf.h, 540.0, 0.01) && near(it.xf.cx, 960.0, 0.01) && near(it.xf.cy, 540.0, 0.01)
+}
+
+test "a region outside the source or too small changes nothing" {
+    let p = Project.starter()
+    let sc = p.edited_scene()
+    let id = p.add_item(sc, .Display { monitor: "", cursor: true }, "Screen")
+    p.set_native_size(sc, id, 1920u32, 1080u32)
+    assert !p.crop_to(sc, id, 10.0, 10.0, 14.0, 200.0)
+    assert !p.crop_to(sc, id, 3000.0, 0.0, 4000.0, 500.0)
+    let .Some(it) = p.item_view(sc, id) else { assert false; return }
+    assert it.crop == Crop {}
+}
+
+fn vks_down(vks: [u32]) -> [u32; 8] {
+    let k: [u32; 8] = [0u32; 8]
+    for vk in vks { k[(vk / 32u32).to_u64()] = k[(vk / 32u32).to_u64()] | (1u32 << (vk % 32u32)) }
+    k
+}
+
+test "global shortcuts fire once per press and ignore AltGr" {
+    let h = Hotkeys {}
+    assert h.poll(vks_down([])) is .None
+    assert h.poll(vks_down([0xA2u32, 0xA4u32])) is .None
+    assert h.poll(vks_down([0xA2u32, 0xA4u32, 0x52u32])) == Option<Hotkey>.Some(.Record)
+    assert h.poll(vks_down([0xA2u32, 0xA4u32, 0x52u32])) is .None
+    assert h.poll(vks_down([0xA2u32, 0xA4u32, 0x33u32])) == Option<Hotkey>.Some(.Scene(3u8))
+    // AltGr + 2 types @ on Spanish keyboards.
+    assert h.poll(vks_down([0xA2u32, 0xA5u32, 0x32u32])) is .None
+    assert h.poll(vks_down([0xA2u32, 0x50u32])) is .None
+}

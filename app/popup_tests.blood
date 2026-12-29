@@ -27,3 +27,62 @@ test "the first click after closing a menu with Escape still counts" {
     click(mut a, mut w, 114.0, 656.0)
     assert a.p.scenes.len() == 2
 }
+
+fn with_screen() -> App {
+    let a = App.new(studio.Project.starter(), studio.Settings.default())
+    let sc = a.scene_id()
+    let id = a.p.add_item(sc, .Display { monitor: "", cursor: true }, "Screen")
+    a.p.set_native_size(sc, id, 1920u32, 1080u32)
+    a.sel = id
+    a.changed("")
+    a
+}
+
+fn stroke(mut a: App, x0: f32, y0: f32, x1: f32, y1: f32) {
+    go(mut a, .Canvas { phase: .Down, x: x0, y: y0, px: 1.0, shift: false, ctrl: false, alt: false })
+    go(mut a, .Canvas { phase: .Move, x: x1, y: y1, px: 1.0, shift: false, ctrl: false, alt: false })
+    go(mut a, .Canvas { phase: .Up, x: x1, y: y1, px: 1.0, shift: false, ctrl: false, alt: false })
+}
+
+test "drawing a region crops the source and fits it" {
+    let a = with_screen()
+    go(mut a, .Region)
+    assert a.area.armed
+    stroke(mut a, 480.0, 270.0, 1440.0, 810.0)
+    assert !a.area.armed
+    let .Some(it) = a.selected() else { assert false; return }
+    assert std.f32.abs(it.crop.l - 0.25) < 0.01 && std.f32.abs(it.crop.b - 0.25) < 0.01
+    assert std.f32.abs(it.xf.w - 1920.0) < 1.0
+    go(mut a, .Undo)
+    let .Some(back) = a.selected() else { assert false; return }
+    assert back.crop == studio.Crop {}
+}
+
+test "zooming keeps the point under the pointer still" {
+    let a = with_screen()
+    go(mut a, .Magnify { x: 0.2, y: 0.8, turn: -1.0 })
+    go(mut a, .Magnify { x: 0.2, y: 0.8, turn: -1.0 })
+    assert a.view_z > 1.5
+    // The point drawn at 0.2 is still the picture's 0.2.
+    let seen = a.view_x + (0.2 - a.view_x) / a.view_z
+    assert std.f32.abs(seen - 0.2) < 0.001
+    for _i in 0..6u64 { go(mut a, .Magnify { x: 0.5, y: 0.5, turn: 1.0 }) }
+    assert a.view_z == 1.0 && a.view_x == 0.5
+}
+
+test "source properties change the source and undo" {
+    let a = with_screen()
+    go(mut a, .ItemCursor(false))
+    assert a.kind_of() == Option<studio.SourceKind>.Some(.Display { monitor: "", cursor: false })
+    go(mut a, .FlipH)
+    assert a.xf_of().flip_h
+    go(mut a, .Undo)
+    go(mut a, .Undo)
+    assert a.kind_of() == Option<studio.SourceKind>.Some(.Display { monitor: "", cursor: true })
+}
+
+test "collection names become safe file names" {
+    assert file_name("Clase 3: intro/fin") == "Clase 3_ intro_fin"
+    assert file_name("  ") == "Untitled"
+    assert file_name("..") == "__"
+}

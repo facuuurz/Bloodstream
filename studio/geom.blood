@@ -9,7 +9,7 @@ pub const MAX_COORD: f32 = 65536.0
 /// Least fraction of a source a crop leaves visible.
 pub const MIN_VISIBLE: f32 = 0.0001
 /// The rotate handle floats this many tolerances above the top edge.
-pub const ROTATE_ARM: f32 = 4.0
+pub const ROTATE_ARM: f32 = 2.0
 
 @derive(Copy, Eq) pub struct Pt { x: f32, y: f32 }
 

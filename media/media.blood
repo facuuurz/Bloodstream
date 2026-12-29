@@ -38,6 +38,7 @@ shareable extern service Host {
     fn aout_write(pcm: [f32]) -> () = "bobs_aout_write"
     fn aout_close() -> () = "bobs_aout_close"
 
+    fn cloak(on: u32) -> () = "bobs_cloak"
     fn venc_open(encoder: i32, w: u32, h: u32, fps_num: u32, fps_den: u32, kbps: u32, gop: u32) -> i32 = "bobs_venc_open"
     fn venc_submit(pts: i64) -> i32 = "bobs_venc_submit"
     fn venc_key() -> () = "bobs_venc_key"

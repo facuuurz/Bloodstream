@@ -82,6 +82,7 @@ fn popups(a: App, mut v: ui.View<Msg>, _w: f32, _h: f32) {
         .AddSource => sheet(mut v, "pop", "Add a source", 400.0) { mut v =>
             v.col("l", ui.Box { gap: 2.0 }) { mut v =>
                 choice(mut v, 0u64, .Screen, "Display", "A whole monitor", 364.0, .Open(.Displays))
+                choice(mut v, 7u64, .Layout, "Screen region", "Draw the part of the screen to show", 364.0, .AddRegion)
                 choice(mut v, 1u64, .Window, "Window", "One app, even when covered", 364.0, .Open(.Windows))
                 choice(mut v, 2u64, .Camera, "Webcam", "", 364.0, .Open(.Webcams))
                 choice(mut v, 3u64, .Image, "Image", "PNG, JPEG, BMP, GIF, TIFF", 364.0, .AskImage)
@@ -116,6 +117,75 @@ fn popups(a: App, mut v: ui.View<Msg>, _w: f32, _h: f32) {
         .Rename(_) => sheet(mut v, "pop", "Rename", 420.0) { mut v => entry(a, mut v, "Name", "Rename") }
         .Filters(id) => if a.p.channel_view(id) is .Some(c) { filters(mut v, c) }
         .Settings => settings(a, mut v)
+        .Props => props(a, mut v)
+        .Collections => sheet(mut v, "pop", "Scene collections", 440.0) { mut v =>
+            say(mut v, "n", "Each collection keeps its own scenes, sources and audio.", 12.5, ui.FACE_REGULAR, MUTED())
+            v.scroll("list", ui.Box { h: fixed(clampf(a.collections.len().to_f32() * 46.0, 46.0, 320.0)), gap: 2.0 }) { mut v =>
+                for i in 0..a.collections.len() {
+                    let here = a.collections[i] == file_name(a.p.name)
+                    choice(mut v, i, if here { .Check } else { .Folder }, a.collections[i], if here { "Open now" } else { "" }, 404.0, if here { .Close } else { .OpenCollection(i) })
+                }
+            }
+            v.row("new", ui.Box {}) { mut v => button(mut v, "add", "New collection", .Primary, .Hug, .NewCollection) }
+        }
+    }
+}
+
+const SWATCHES: [u32; 10] = [0xFFFFFFFFu32, 0x0B0C0FFFu32, 0xE5263CFFu32, 0xFF7A45FFu32, 0xF5C542FFu32, 0x3FCF8EFFu32, 0x2FB8C6FFu32, 0x4C8DFFFFu32, 0x8E6BFFFFu32, 0xE66BB8FFu32]
+const FONTS: [str; 4] = ["Segoe UI", "Georgia", "Consolas", "Impact"]
+
+fn swatches(mut v: ui.View<Msg>, now: u32) {
+    v.col("sw", ui.Box { gap: 6.0 }) { mut v =>
+        say(mut v, "l", "Color", 12.5, ui.FACE_REGULAR, MUTED())
+        v.row("r", ui.Box { gap: 7.0 }) { mut v =>
+            for i in 0..10u64 {
+                let on = SWATCHES[i] >> 8 == now >> 8
+                let st = v.style(ui.Style { radius: 15.0, bg: .Some(rgb(SWATCHES[i] >> 8)), border_w: if on { 3.0 } else { 1.0 }, border: .Some(if on { BLOOD_HOT() } else { rgb(0x4A505Cu32) }) })
+                v.row_ix(i, ui.Box { w: fixed(30.0), h: fixed(30.0), style: st }) { mut v => v.on_click(.ItemColor((SWATCHES[i] & 0xFFFFFF00u32) | (now & 0xFFu32))); v.describe_click_label("Color") }
+            }
+        }
+    }
+}
+
+/// Everything about one source that does not fit beside the canvas.
+fn props(a: App, mut v: ui.View<Msg>) {
+    let .Some(it) = a.selected() else { return }
+    sheet(mut v, "pop", it.name, 460.0) { mut v =>
+        match it.kind {
+            .Display { cursor, .. } => {
+                toggle(mut v, "cur", "Show the mouse pointer", cursor, .ItemCursor(!cursor))
+                v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another display", .Solid, .Hug, .Repick) }
+            }
+            .Window { cursor, .. } => {
+                toggle(mut v, "cur", "Show the mouse pointer", cursor, .ItemCursor(!cursor))
+                v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another window", .Solid, .Hug, .Repick) }
+            }
+            .Webcam { .. } => v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another webcam", .Solid, .Hug, .Repick) }
+            .Media { looped, .. } => toggle(mut v, "loop", "Play again at the end", looped, .ItemLoop(!looped))
+            .Text { text, font: face, size, rgba } => {
+                text_input(mut v, "text", "Text", text) { move s => .ItemText(move s) }
+                let on: u64 = 9
+                for i in 0..4u64 { if FONTS[i] == face { on = i } }
+                options(mut v, "font", "Font", FONTS, on) { i => .ItemFont(FONTS[i]) }
+                labelled(mut v, "sl", "Letter size", "$size px")
+                slider(mut v, "ss", "Letter size", 424.0, size.to_f32(), 16.0, 400.0, .ItemSize(96.0)) { x => .ItemSize(x) }
+                swatches(mut v, rgba)
+            }
+            .Color { rgba } => swatches(mut v, rgba)
+            .Image { path } => clip(mut v, "path", path, 424.0, 12.0, ui.FACE_REGULAR, MUTED())
+        }
+        v.col("al", ui.Box { gap: 6.0 }) { mut v =>
+            say(mut v, "l", "Align to the canvas", 12.5, ui.FACE_REGULAR, MUTED())
+            v.row("r", ui.Box { gap: 6.0 }) { mut v =>
+                let all: [(str, studio.Align); 6] = [("Left", .Left), ("Center", .HCenter), ("Right", .Right), ("Top", .Top), ("Middle", .VCenter), ("Bottom", .Bottom)]
+                for x in all { button(mut v, x.0, x.0, .Solid, .Fill, .Align(x.1)) }
+            }
+        }
+        v.row("fl", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, "h", "Flip left to right", if it.xf.flip_h { .On } else { .Solid }, .Fill, .FlipH)
+            button(mut v, "v", "Flip upside down", if it.xf.flip_v { .On } else { .Solid }, .Fill, .FlipV)
+            button(mut v, "s", "Stretch to fill", .Solid, .Fill, .Place(.Stretch))
+        }
     }
 }
 
@@ -156,7 +226,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
         v.row("tabs", ui.Box { gap: 4.0 }) { mut v =>
             for t in tabs { button(mut v, t.1, t.1, if a.tab == t.0 { .On } else { .Plain }, .Hug, .Settings(t.0)) }
         }
-        v.col("body", ui.Box { h: fixed(330.0), gap: 14.0, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+        v.col("body", ui.Box { h: fixed(330.0), gap: if a.tab == .Keys { 7.0 } else { 14.0 }, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
             if a.busy() && a.tab is .Output | .Video {
                 say(mut v, "busy", "Format changes apply once recording, streaming and the replay buffer stop.", 12.5, ui.FACE_REGULAR, AMBER())
             }
@@ -195,6 +265,8 @@ fn settings(a: App, mut v: ui.View<Msg>) {
                     toggle(mut v, "cur", "Highlight cursor and clicks", a.set.cursor_fx, .Cursor(!a.set.cursor_fx))
                     toggle(mut v, "keys", "Show keyboard shortcuts", a.set.keys, .Keys(!a.set.keys))
                     say(mut v, "kn", "Only combinations with Ctrl, Alt or Win appear. Normal typing is never shown.", 12.0, ui.FACE_REGULAR, FAINT())
+                    toggle(mut v, "cloak", "Hide this window from recordings", a.set.cloak, .Cloak(!a.set.cloak))
+                    say(mut v, "cn", "Screen captures show what is behind Blood OBS instead.", 12.0, ui.FACE_REGULAR, FAINT())
                 }
                 .Stream => {
                     let on: u64 = match a.set.service { .Twitch => 0u64, .YouTube => 1u64, .Custom => 2u64 }
@@ -206,12 +278,15 @@ fn settings(a: App, mut v: ui.View<Msg>) {
                     text_input(mut v, "key", "Stream key", masked(a)) { move s => .Key(move s) }
                     v.row("sv2", ui.Box {}) { mut v => button(mut v, "save", "Save", .Primary, fixed(90.0), .TextOk) }
                 }
-                .Keys => for k in KEYS {
+                .Keys => {
+                    toggle(mut v, "gl", "Ctrl + Alt + R, P, B and 1 to 9 work while other programs are in front", a.set.hotkeys, .Hotkeys(!a.set.hotkeys))
+                    for k in KEYS {
                     v.row(k.1, ui.Box { align: .Center }) { mut v =>
                         say(mut v, "w", k.1, 13.0, ui.FACE_REGULAR, TEXT())
                         v.space()
                         say(mut v, "k", k.0, 12.5, ui.FACE_MEDIUM, MUTED())
                     }
+                }
                 }
             }
         }

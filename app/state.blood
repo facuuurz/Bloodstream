@@ -5,7 +5,7 @@ namespace app
 @derive(Copy, Eq) pub enum Tab { Output, Video, Effects, Stream, Keys }
 
 @derive(Copy, Eq)
-pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition }
+pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition, Props, Collections }
 
 /// What the rename box edits.
 @derive(Copy, Eq) pub enum Named { Project, Scene(u64), Item(u64) }
@@ -46,7 +46,28 @@ pub enum Msg {
     Layout(studio.Layout)
     /// Pointer on the canvas, in canvas pixels; `px` is the size of a screen point there.
     Canvas { phase: Phase, x: f32, y: f32, px: f32, shift: bool, ctrl: bool, alt: bool }
+    /// Ctrl + wheel over the picture: `x` and `y` are fractions of it.
+    Magnify { x: f32, y: f32, turn: f32 }
+    /// Wheel over an enlarged picture.
+    Pan { dx: f32, dy: f32 }
+    /// The next step of 100, 150, 200 and 300 percent.
+    ZoomStep
+    /// Arms or disarms drawing a region.
+    Region
+    AddRegion
     AddDevice(u64)
+    /// Lets the user choose another device for the selected source.
+    Repick
+    FlipH
+    FlipV
+    ItemCursor(bool)
+    ItemLoop(bool)
+    ItemText(str)
+    ItemFont(str)
+    ItemSize(f32)
+    ItemColor(u32)
+    NewCollection
+    OpenCollection(u64)
     AddColor
     AddText
     AskImage
@@ -73,6 +94,8 @@ pub enum Msg {
     Cursor(bool)
     Zoom(bool)
     Keys(bool)
+    Hotkeys(bool)
+    Cloak(bool)
     Service(studio.StreamService)
     DropChannel(u64)
     Draft(str)
@@ -94,7 +117,14 @@ pub enum Wish {
     /// Reload the device list the open popup shows.
     Devices(media.List)
     SaveKey
+    Cloak
+    ListCollections
+    LoadCollection(str)
+    NewCollection
 }
+
+/// A rectangle being drawn to crop the selected source.
+@derive(Copy) struct Region { armed: bool = false, on: bool = false, x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
 
 /// A drag on the canvas: what it started from and what it does.
 @derive(Copy)
@@ -118,6 +148,14 @@ pub struct App {
     encoders: Vec<media.Device> = []
     gpu: str = ""
     drag: Drag = Drag {}
+    area: Region = Region {}
+    /// Enlargement of the picture in the window and the point it grows from, as fractions of the picture.
+    view_z: f32 = 1.0
+    view_x: f32 = 0.5
+    view_y: f32 = 0.5
+    /// Set while the device list replaces the selected source instead of adding one.
+    repick: bool = false
+    collections: Vec<str> = []
     guides: [studio.Guide; 4] = [studio.Guide { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }; 4]
     guide_n: u64 = 0
     hover: u64 = 0
@@ -209,6 +247,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Nop => {}
         .Open(p) => {
             a.popup = p
+            a.repick = false
             match p {
                 .Displays => a.wishes.push(.Devices(.Monitors))
                 .Windows => a.wishes.push(.Devices(.Windows))
@@ -216,6 +255,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
                 .Mics => a.wishes.push(.Devices(.Mics))
                 .Speakers => a.wishes.push(.Devices(.Speakers))
                 .Text => { a.draft = "" }
+                .Collections => a.wishes.push(.ListCollections)
                 .Rename(n) => { a.draft = a.name_of(n) }
                 _ => {}
             }
@@ -235,12 +275,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Transition(k) => { let ms = a.p.transition.ms; a.p.set_transition(k, ms); a.changed("") }
         .TransitionMs(ms) => { let k = a.p.transition.kind; a.p.set_transition(k, ms); a.changed("trans") }
         .PickScene(id) => { a.p.select_scene(id); a.sel = 0; a.changed("scene") }
-        .SceneDigit(d) => {
-            let hit: u64 = 0
-            for i in 0..a.p.scenes.len() { if a.p.scenes[i].hotkey == d { hit = a.p.scenes[i].id } }
-            if hit == 0 && d > 0u8 && d.to_u64() <= a.p.scenes.len() { hit = a.p.scenes[d.to_u64() - 1u64].id }
-            if hit > 0 { a.p.select_scene(hit); a.sel = 0; a.changed("scene") }
-        }
+        .SceneDigit(d) => a.scene_digit(d)
         .AddScene => {
             let n = a.p.scenes.len() + 1u64
             let id = a.p.add_scene("Scene $n")
@@ -251,7 +286,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .CopyScene => { let id = a.p.duplicate_scene(sc); if id > 0 { a.p.select_scene(id) }; a.sel = 0; a.changed("") }
         .DropScene => { if a.p.remove_scene(sc) { a.sel = 0; a.changed("") } else { a.say("A project needs at least one scene", true) } }
         .MoveScene(d) => { a.p.move_scene(sc, d); a.changed("") }
-        .Pick(id) => { a.sel = id }
+        .Pick(id) => { a.sel = id; a.area = Region {} }
         .Eye(id) => { let on = if a.p.item_view(sc, id) is .Some(it) { !it.visible } else { true }; a.p.set_visible(sc, id, on); a.changed("") }
         .Lock(id) => { let on = if a.p.item_view(sc, id) is .Some(it) { !it.locked } else { true }; a.p.set_locked(sc, id, on); a.changed("") }
         .DropItem => if sel > 0 && a.p.remove_item(sc, sel) { a.sel = 0; a.changed("") }
@@ -280,7 +315,58 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             if a.p.apply_layout(sc, l) { a.changed("") } else { a.say("Layouts need a screen or a webcam in the scene", true) }
         }
         .Canvas { phase, x, y, px, shift, ctrl, alt } => a.pointer(phase, x, y, px, shift, ctrl, alt)
-        .AddDevice(i) => a.add_device(i)
+        .Magnify { x, y, turn } => a.zoom_at(x, y, clampf(a.view_z * (if turn < 0.0 { 1.25 } else { 0.8 }), 1.0, 8.0))
+        .Pan { dx, dy } => if a.view_z > 1.01 {
+            let k = 1.0 / (a.view_z - 1.0)
+            a.view_x = clampf(a.view_x + dx * k, 0.0, 1.0)
+            a.view_y = clampf(a.view_y + dy * k, 0.0, 1.0)
+        }
+        .ZoomStep => {
+            let next: f32 = if a.view_z < 1.4 { 1.5 } else if a.view_z < 1.9 { 2.0 } else if a.view_z < 2.9 { 3.0 } else { 1.0 }
+            a.zoom_at(0.5, 0.5, next)
+        }
+        .Region => {
+            let on = !a.area.armed
+            a.area = Region { armed: on && a.selected() is .Some(_) }
+            if on && !a.area.armed { a.say("Select a source first", true) }
+        }
+        .AddRegion => {
+            let id = a.p.add_item(sc, .Display { monitor: "", cursor: true }, "Region")
+            a.added(id)
+            a.area = Region { armed: true }
+        }
+        .AddDevice(i) => if a.repick { a.replace_device(i) } else { a.add_device(i) }
+        .Repick => {
+            let (pop, list): (Popup, media.List) = match a.kind_of() {
+                .Some(.Window { .. }) => (Popup.Windows, media.List.Windows)
+                .Some(.Webcam { .. }) => (Popup.Webcams, media.List.Webcams)
+                _ => (Popup.Displays, media.List.Monitors)
+            }
+            a.popup = pop
+            a.repick = true
+            a.wishes.push(.Devices(list))
+        }
+        .FlipH => { let xf = a.xf_of(); a.p.set_transform(sc, sel, studio.Transform { flip_h: !xf.flip_h, ..xf }); a.changed("") }
+        .FlipV => { let xf = a.xf_of(); a.p.set_transform(sc, sel, studio.Transform { flip_v: !xf.flip_v, ..xf }); a.changed("") }
+        .ItemCursor(on) => match a.kind_of() {
+            .Some(.Display { monitor, .. }) => a.rekind(.Display { monitor: monitor.clone(), cursor: on }, "")
+            .Some(.Window { title, exe, .. }) => a.rekind(.Window { title: title.clone(), exe: exe.clone(), cursor: on }, "")
+            _ => {}
+        }
+        .ItemLoop(on) => if a.kind_of() is .Some(.Media { path, .. }) { a.rekind(.Media { path: path.clone(), looped: on }, "") }
+        .ItemText(t) => if a.kind_of() is .Some(.Text { font, size, rgba, .. }) { a.rekind(.Text { text: move t, font: font.clone(), size, rgba }, "text$sel") }
+        .ItemFont(f) => if a.kind_of() is .Some(.Text { text, size, rgba, .. }) { a.rekind(.Text { text: text.clone(), font: move f, size, rgba }, "") }
+        .ItemSize(x) => if a.kind_of() is .Some(.Text { text, font, rgba, .. }) { a.rekind(.Text { text: text.clone(), font: font.clone(), size: x.to_u32(), rgba }, "size$sel") }
+        .ItemColor(c) => match a.kind_of() {
+            .Some(.Text { text, font, size, .. }) => a.rekind(.Text { text: text.clone(), font: font.clone(), size, rgba: c }, "")
+            .Some(.Color { .. }) => a.rekind(.Color { rgba: c }, "")
+            _ => {}
+        }
+        .NewCollection => if a.busy() { a.say("Stop recording before changing the collection", true) } else { a.popup = .None; a.wishes.push(.NewCollection) }
+        .OpenCollection(i) => if a.busy() { a.say("Stop recording before changing the collection", true) } else if i < a.collections.len() {
+            a.popup = .None
+            a.wishes.push(.LoadCollection(a.collections[i].clone()))
+        }
         .AddColor => { let id = a.p.add_item(sc, .Color { rgba: 0xC8102EFFu32 }, "Color"); a.added(id) }
         .AddText => { a.popup = .Text; a.draft = "" }
         .AskImage => { a.popup = .None; a.wishes.push(.PickImage) }
@@ -311,9 +397,9 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             a.p.set_channel_filters(id, f)
             a.changed("filter$id")
         }
-        .Record => if a.io.file { a.out.push(.StopFile) } else { a.wishes.push(.StartRecording) }
-        .Pause => if a.io.file { a.out.push(.PauseFile { on: !a.io.paused }) }
-        .Replay => if a.set.replay_s == 0u32 { a.say("Turn on the replay buffer in Settings > Output", true) } else { a.wishes.push(.SaveReplay) }
+        .Record => a.record()
+        .Pause => a.pause()
+        .Replay => a.replay()
         .Stream => if a.stream.on { a.out.push(.StopStream) } else if a.has_key || !a.key.is_empty() || a.set.service == .Custom { a.wishes.push(.StartStream) } else {
             a.popup = .Settings
             a.tab = .Stream
@@ -331,6 +417,8 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Cursor(on) => { a.set.cursor_fx = on; a.effects() }
         .Zoom(on) => { a.set.zoom = on; a.effects() }
         .Keys(on) => { a.set.keys = on; a.effects() }
+        .Hotkeys(on) => { a.set.hotkeys = on; a.dirty = true }
+        .Cloak(on) => { a.set.cloak = on; a.dirty = true; a.wishes.push(.Cloak) }
         .Service(s) => {
             a.set.service = s
             match s {
@@ -350,6 +438,17 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
     }
     move cmds
 }
+
+fn App.scene_digit(mut a: App, d: u8) {
+    let hit: u64 = 0
+    for i in 0..a.p.scenes.len() { if a.p.scenes[i].hotkey == d { hit = a.p.scenes[i].id } }
+    if hit == 0 && d > 0u8 && d.to_u64() <= a.p.scenes.len() { hit = a.p.scenes[d.to_u64() - 1u64].id }
+    if hit > 0 { a.p.select_scene(hit); a.sel = 0; a.changed("scene") }
+}
+
+fn App.record(mut a: App) { if a.io.file { a.out.push(.StopFile) } else { a.wishes.push(.StartRecording) } }
+fn App.pause(mut a: App) { if a.io.file { a.out.push(.PauseFile { on: !a.io.paused }) } }
+fn App.replay(mut a: App) { if a.set.replay_s == 0u32 { a.say("Turn on the replay buffer in Settings > Output", true) } else { a.wishes.push(.SaveReplay) } }
 
 fn App.name_of(a: App, n: Named) -> str {
     match n {
@@ -403,8 +502,61 @@ fn App.add_device(mut a: App, i: u64) {
     if made > 0u64 { a.added(made) }
 }
 
+fn App.replace_device(mut a: App, i: u64) {
+    if i >= a.devices.len() { return }
+    let id = a.devices[i].id.clone()
+    let name = a.devices[i].name.clone()
+    let exe = a.devices[i].extra.clone()
+    a.popup = .None
+    a.repick = false
+    match a.kind_of() {
+        .Some(.Display { cursor, .. }) => a.rekind(.Display { monitor: id, cursor }, "")
+        .Some(.Window { cursor, .. }) => { a.p.rename_item(a.scene_id(), a.sel, name); a.rekind(.Window { title: name.clone(), exe, cursor }, "") }
+        .Some(.Webcam { .. }) => a.rekind(.Webcam { device: id }, "")
+        _ => {}
+    }
+}
+
+fn App.kind_of(a: App) -> Option<studio.SourceKind> { if a.selected() is .Some(it) { .Some(it.kind.clone()) } else { .None } }
+fn App.xf_of(a: App) -> studio.Transform { if a.selected() is .Some(it) { it.xf } else { studio.Transform {} } }
+
+fn App.rekind(mut a: App, move k: studio.SourceKind, tag: str) {
+    a.p.set_kind(a.scene_id(), a.sel, move k)
+    a.changed(tag)
+}
+
+/// Enlarges the picture to `z` and keeps what is at the fraction (`x`, `y`) of the frame in place.
+fn App.zoom_at(mut a: App, x: f32, y: f32, z: f32) {
+    let ux = a.view_x + (x - a.view_x) / a.view_z
+    let uy = a.view_y + (y - a.view_y) / a.view_z
+    a.view_z = z
+    if z > 1.01 {
+        a.view_x = clampf((ux * z - x) / (z - 1.0), 0.0, 1.0)
+        a.view_y = clampf((uy * z - y) / (z - 1.0), 0.0, 1.0)
+    } else { a.view_z = 1.0; a.view_x = 0.5; a.view_y = 0.5 }
+}
+
+/// Drawing a region over the selected source, then showing just that part, as large as it fits.
+fn App.draw_region(mut a: App, phase: Phase, x: f32, y: f32) {
+    let sc = a.scene_id()
+    match phase {
+        .Down => { a.area = Region { armed: true, on: true, x0: x, y0: y, x1: x, y1: y } }
+        .Move => if a.area.on { a.area.x1 = x; a.area.y1 = y }
+        .Cancel => { a.area = Region {} }
+        .Up => {
+            let r = a.area
+            a.area = Region {}
+            if a.p.crop_to(sc, a.sel, r.x0, r.y0, x, y) {
+                a.p.fit_to_canvas(sc, a.sel)
+                a.changed("")
+            } else { a.say("Draw a rectangle over the source, with the source upright", true) }
+        }
+    }
+}
+
 /// Selection, moving, resizing, rotating and cropping on the canvas.
 fn App.pointer(mut a: App, phase: Phase, x: f32, y: f32, px: f32, shift: bool, ctrl: bool, alt: bool) {
+    if a.area.armed { a.draw_region(phase, x, y); return }
     let sc = a.scene_id()
     match phase {
         .Down => {
