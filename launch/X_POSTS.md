@@ -8,7 +8,7 @@ Who records the recorder?
 
 I built Blood OBS: a native recording and streaming studio for Windows, written in Blood.
 
-3.1 MB. No Electron. No browser inside.
+3.1 MB. Open source. No Electron, no browser inside.
 
 Then I pointed it at itself.
 
@@ -23,7 +23,7 @@ A whole recording studio in one 3.1 MB file:
 • replay buffer
 • zoom where you click
 
-Written in Blood. It's an early preview. Break it and tell me how.
+Written in Blood, open source (MIT). It's an early preview. Break it and tell me how.
 
 github.com/facuuurz/Blood-OBS
 
@@ -33,7 +33,7 @@ I gave an AI one day to build an OBS alternative in Blood, a language that hasn'
 
 It wrote the editor, the compositor, the MP4 muxer, the RTMP client and the tests. The video below is the real app.
 
-Early preview, Windows, 3.1 MB.
+Early preview, open source, Windows, 3.1 MB.
 
 github.com/facuuurz/Blood-OBS
 
