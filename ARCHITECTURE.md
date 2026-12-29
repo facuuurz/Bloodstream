@@ -4,7 +4,7 @@ Blood OBS is one native process. Everything that decides something is Blood; C o
 system calls Blood cannot make itself (COM-based capture, GPU, codec and audio APIs).
 
 ```
- UI thread (Blood, pkg/ui)                     Engine thread (Blood)                     C host (native/)
+ UI thread (Blood, pkg/ui)                     Engine thread (Blood)                     C host (media/native)
 ┌──────────────────────────┐  EngineCmd   ┌──────────────────────────────┐  extern   ┌─────────────────────┐
 │ app/   window, panels,   │ ───────────▶ │ app/engine                   │ ────────▶ │ D3D11 compositor    │
 │ canvas editor, settings  │              │  tick → audio → compose →    │           │ WGC / DXGI capture  │
@@ -19,7 +19,7 @@ system calls Blood cannot make itself (COM-based capture, GPU, codec and audio A
 | `mux` | Blood | none | MP4, Matroska and FLV writers, H.264/AAC bitstream parsing |
 | `rtmp` | Blood | none | RTMP protocol state machine (bytes in, bytes out) |
 | `dsp` | Blood | none | Gain, gate, compressor, limiter, noise suppression, mixing, meters |
-| `media` | Blood + C | FFI | Typed wrapper over `native/bobs.h` |
+| `media` | Blood + C | FFI | Typed wrapper over `media/native/bobs.h` |
 | `app` | Blood | files, clock, network, tasks | Engine loop, UI, command line, wiring |
 
 Pure packages declare `caps: []`: the compiler refuses any file, network or clock access in them, so every

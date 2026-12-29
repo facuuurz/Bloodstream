@@ -1,4 +1,4 @@
-/// The draw list handed to the compositor. `Layer` is C ABI: `bobs_layer` in `native/bobs.h` mirrors it.
+/// The draw list handed to the compositor. `Layer` is C ABI: `bobs_layer` in `media/native/bobs.h` mirrors it.
 namespace studio
 
 /// Solid shape, `tex` ignored.
