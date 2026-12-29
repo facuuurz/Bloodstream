@@ -276,6 +276,13 @@ fn inspector(a: App, mut v: ui.View<Msg>) {
         let q = it.xf
         v.text("geo", "${q.w.to_i32()} x ${q.h.to_i32()} at ${(q.cx - q.w * 0.5).to_i32()}, ${(q.cy - q.h * 0.5).to_i32()}   ${q.rot.to_i32()}°",
             v.style(ui.Style { font: ui.Font { tabular_digits: true, ..font(12.0, ui.FACE_REGULAR) }, color: .Some(MUTED()) }))
+        if a.is_missing(it.id) {
+            let w = missing_why(it.kind)
+            v.col("gone", ui.Box { gap: 2.0 }) { mut v =>
+                say(mut v, "a", w.0, 12.5, ui.FACE_MEDIUM, AMBER())
+                if !w.1.is_empty() { say(mut v, "b", w.1, 12.5, ui.FACE_MEDIUM, AMBER()) }
+            }
+        }
         let third = (inner - 12.0) / 3.0
         v.row("p1", ui.Box { gap: 6.0 }) { mut v =>
             button(mut v, "fit", "Fit", .Solid, fixed(third), .Place(.Fit))
@@ -380,7 +387,7 @@ fn sources(a: App, mut v: ui.View<Msg>) {
                     let on = it.id == a.sel
                     v.row_ix(it.id, ui.Box { h: fixed(32.0), align: .Center, gap: 8.0, style: v.style(row_style(on)) }) { mut v =>
                         v.on_click(.Pick(it.id))
-                        icon(mut v, "g", glyph_of(it.kind), 15.0, if on { BLOOD_HOT() } else { MUTED() })
+                        icon(mut v, "g", glyph_of(it.kind), 15.0, if a.is_missing(it.id) { AMBER() } else if on { BLOOD_HOT() } else { MUTED() })
                         clip(mut v, "n", it.name, 146.0, 13.0, ui.FACE_REGULAR, if it.visible { TEXT() } else { FAINT() })
                         v.space()
                         icon_button(mut v, "eye", if it.visible { .Eye } else { .EyeOff }, "Show or hide", false, false, .Eye(it.id))
@@ -402,6 +409,7 @@ fn mixer(a: App, mut v: ui.View<Msg>, w: f32) {
         }
         let inner = std.f32.max(w - 28.0, 120.0)
         v.scroll("list", ui.Box { h: .Fill, gap: 12.0, style: v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 10.0 } }) }) { mut v =>
+            if a.p.channels.is_empty() { say(mut v, "none", "Recordings will be silent. Add a microphone or desktop audio above.", 12.5, ui.FACE_REGULAR, FAINT()) }
             for c in a.p.channels {
                 let lv = engine.ChannelLevel {}
                 for l in a.st.levels { if l.id == c.id { lv = l } }

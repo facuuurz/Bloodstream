@@ -132,7 +132,10 @@ static void reader_pump(Src *s) {
 static void reader_stop(Src *s) {
     Reader *r = s->priv;
     InterlockedExchange(&r->quit, 1);
-    if (r->thread) { WaitForSingleObject(r->thread, INFINITE); CloseHandle(r->thread); }
+    if (r->thread) {
+        DWORD done = WaitForSingleObject(r->thread, 3000); CloseHandle(r->thread);
+        if (done != WAIT_OBJECT_0) return; // a stuck camera driver still uses this memory: leave it to the thread
+    }
     free(r->px); free(r->name); free(r);
 }
 static uint32_t reader_start(const uint8_t *id, size_t n, bool file, bool looped) {

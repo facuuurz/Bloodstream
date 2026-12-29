@@ -198,6 +198,7 @@ fn run_engine(
         st.encoding = e.encoding
         st.zoom = e.view.zoom
         e.mixer.read(mut st)
+        e.src.missing(mut st.missing)
         status.with { mut s => s = st }
     }
     if e.encoding {

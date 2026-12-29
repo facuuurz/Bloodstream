@@ -228,6 +228,24 @@ fn App.effects(mut a: App) {
     a.dirty = true
 }
 
+/// Whether an item on screen has nothing to show at the moment.
+pub fn App.is_missing(a: App, item: u64) -> bool {
+    for id in a.st.missing { if id == item && item > 0u64 { return true } }
+    false
+}
+
+/// Two short lines on why a source shows nothing.
+pub fn missing_why(k: studio.SourceKind) -> (str, str) {
+    match k {
+        .Display { .. } => ("This display is not connected.", "")
+        .Window { .. } => ("That window is not open.", "It returns when the app does.")
+        .Webcam { .. } => ("The camera is not connected,", "or another app is using it.")
+        .Image { .. } => ("The picture cannot be opened.", "Was it moved or renamed?")
+        .Media { .. } => ("The video cannot be opened.", "Was it moved or renamed?")
+        .Text { .. } | .Color { .. } => ("This source has a problem.", "")
+    }
+}
+
 /// True while the encoder runs, when format changes would break the file.
 pub fn App.busy(a: App) -> bool { a.st.encoding }
 

@@ -66,6 +66,8 @@ pub struct Status {
     master: dsp.Level = SILENT
     levels: [ChannelLevel; 8] = [ChannelLevel {}; 8]
     zoom: f32 = 1.0
+    /// Items whose source is not available now; 0 fills the rest.
+    missing: [u64; 16] = [0u64; 16]
 }
 
 /// Output progress, rewritten by the writer.

@@ -1,7 +1,7 @@
 /// The live sources behind the project's items. Items that show the same device share one capture.
 namespace engine
 
-struct Live { key: str, tex: u32 = 0, w: u32 = 0, h: u32 = 0, retry: i64 = 0, wanted: bool = true }
+struct Live { key: str, tex: u32 = 0, w: u32 = 0, h: u32 = 0, retry: i64 = 0, wanted: bool = true, bad: bool = false }
 struct Bind { item: u64, live: u64, w: u32 = 0, h: u32 = 0 }
 
 pub struct Sources {
@@ -74,6 +74,7 @@ pub fn Sources.sync(mut s: Sources, p: studio.Project, now: i64) needs { media.H
             if s.live[i].tex == 0u32 && shown && now >= s.live[i].retry {
                 s.live[i].tex = open_source(it.kind)
                 s.live[i].retry = now + RETRY_NS
+                if s.live[i].tex == 0u32 { s.live[i].bad = true }
             }
             let b = Bind { item: it.id, live: i }
             for o in old { if o.item == it.id && o.live == i { b.w = o.w; b.h = o.h } }
@@ -111,8 +112,10 @@ pub fn Sources.pump(mut s: Sources, now: i64, events: std.sync.Channel<Event>) -
         if info.state == media.LOST {
             media.Host.src_close(l.tex)
             l.tex = 0u32
+            l.bad = true
             l.retry = now + RETRY_NS
         } else {
+            if info.state == media.LIVE { l.bad = false }
             l.w = info.w
             l.h = info.h
         }
@@ -127,6 +130,16 @@ pub fn Sources.pump(mut s: Sources, now: i64, events: std.sync.Channel<Event>) -
         }
     }
     again
+}
+
+/// Items on screen whose source could not be opened or went away, up to the length of `out`.
+pub fn Sources.missing(s: Sources, mut out: [u64; 16]) {
+    let n: u64 = 0
+    for i in 0..16u64 { out[i] = 0 }
+    for b in s.binds {
+        // Stays set while a camera is tried again, until a picture arrives.
+        if s.live[b.live].bad && n < 16u64 { out[n] = b.item; n += 1 }
+    }
 }
 
 /// The monitor a display item captures, for mapping the pointer onto it.

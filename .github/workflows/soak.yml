@@ -1,0 +1,25 @@
+name: Soak
+# Ten minutes of recording with every output on. Runs only when asked for.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["ci/soak"]
+permissions:
+  contents: write
+jobs:
+  soak:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-blood
+      - run: |
+          dism /online /enable-feature /featurename:ServerMediaFoundation /all /norestart | Select-Object -Last 2
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+          exit 0
+      - run: blood build app.main -o blood-obs.exe
+      - run: |
+          $m = Start-Process pwsh -ArgumentList '-NoProfile','-File','tools/ci/mover.ps1' -PassThru; Start-Sleep 4
+          python tools/ci/soak.py ./blood-obs.exe out 600 | Tee-Object out-soak.txt; $c = $LASTEXITCODE; Stop-Process $m; exit $c
