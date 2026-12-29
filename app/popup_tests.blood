@@ -86,3 +86,32 @@ test "collection names become safe file names" {
     assert file_name("  ") == "Untitled"
     assert file_name("..") == "__"
 }
+
+test "scene shortcuts move between scenes and choose the scene" {
+    let a = with_screen()
+    go(mut a, .AddScene)
+    let second = a.scene_id()
+    go(mut a, .SceneKey(7u8))
+    go(mut a, .MoveScene(-1i64))
+    assert a.p.scenes[0].id == second && a.p.scenes[0].hotkey == 7u8
+    go(mut a, .PickScene(a.p.scenes[1].id))
+    go(mut a, .SceneDigit(7u8))
+    assert a.scene_id() == second
+}
+
+test "a channel can move to another device without losing its settings" {
+    let a = with_screen()
+    let id = a.p.channels[1].id
+    go(mut a, .Fader { id, db: -9.0 })
+    go(mut a, .Rewire(id))
+    assert a.popup == .Mics
+    a.devices.push(media.Device { id: "usb", name: "USB microphone" })
+    go(mut a, .Device { mic: true, ix: 0u64 })
+    assert a.p.channels.len() == 2u64
+    let .Some(c) = a.p.channel_view(id) else { assert false; return }
+    assert c.device == "usb" && c.name == "USB microphone" && c.db == -9.0
+    // The next choice adds a channel again.
+    go(mut a, .Open(.Mics))
+    go(mut a, .Device { mic: true, ix: 0u64 })
+    assert a.p.channels.len() == 3u64
+}

@@ -5,6 +5,7 @@
 In `main`, not in the 0.1.0 download.
 
 - Video files play with their sound. One of two Windows test runs passed (sound and picture 20 to 60 ms apart); in the other the video did not open. Opening picture and sound one after the other should fix that, but no Windows machine was left to confirm it
+- Shortcut and place in the list for each scene, another device for an audio channel, audio quality
 - `probe`, a diagnostic command that follows a pixel and the sound level without encoding
 
 ## 0.1.0 (2026-12-29), first preview
