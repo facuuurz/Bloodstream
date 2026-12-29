@@ -259,6 +259,7 @@ const START_H: f32 = 900.0
 
 /// Opens the studio and runs until the window closes.
 fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, media.Host, ui.WindowHost } {
+    if media.Host.only_one() == 0 { return 0u8 }
     let ps = paths()
     let a = load(ps)
     let first = a.p.clone()
@@ -266,7 +267,7 @@ fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns
     let kept = file_name(a.p.name)
     let code = engine.launch(first, false) { port => window_loop(mut a, ps, port, trace, mut kept) }
     let _ = save(mut a, ps, mut kept)
-    if code == 2u8 { print("Blood OBS could not open a window. It needs Direct3D 12 on Windows 10 or later.") }
+    if code == 2u8 { media.Host.alert("Blood OBS could not open a window. It needs Windows 10 or later with Direct3D 12. Updating the graphics driver often helps.") }
     code
 }
 

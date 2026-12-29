@@ -29,6 +29,14 @@ void bobs_reveal(const uint8_t *path, size_t n) {
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ShellExecuteW(NULL, L"open", L"explorer.exe", w, NULL, SW_SHOWNORMAL);
     free(w);
 }
+void bobs_alert(const uint8_t *text, size_t n) { WCHAR *w = wide(text, n); MessageBoxW(NULL, w ? w : L"", L"Blood OBS", MB_OK | MB_ICONERROR); free(w); }
+int32_t bobs_only_one(void) {
+    CreateMutexW(NULL, FALSE, L"Local\\Blood OBS studio"); // kept until the process ends
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return 1;
+    HWND w = FindWindowW(NULL, L"Blood OBS");
+    if (w) { if (IsIconic(w)) ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); }
+    return 0;
+}
 static BOOL CALLBACK cloak_window(HWND w, LPARAM on) {
     DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
     if (pid == GetCurrentProcessId() && IsWindowVisible(w)) SetWindowDisplayAffinity(w, on ? 0x11 /* WDA_EXCLUDEFROMCAPTURE */ : WDA_NONE);
