@@ -15,6 +15,7 @@ blood-obs devices               list monitors, windows, cameras, audio devices a
   --pause A,B      pause at A s and resume at B s of wall time
   --replay N       keep a replay buffer of N s and save it next to OUT at the end
   --key K          stream key, when URL does not end with it
+  --project FILE   scenes and audio from a saved collection; its canvas size wins over --size
   --fx             cursor effects, auto-zoom and shortcut labels
   --software       use the software renderer
 "
@@ -33,6 +34,7 @@ struct Opts {
     pause: Option<(u32, u32)> = .None
     replay: u32 = 0
     fx: bool = false
+    project: str = ""
     software: bool = false
 }
 
@@ -60,6 +62,7 @@ fn parse(args: [str]) -> Opts {
         else if args[i] == "--fps" { o.fps = number_of(next) }
         else if args[i] == "--kbps" { o.kbps = number_of(next) }
         else if args[i] == "--replay" { o.replay = number_of(next) }
+        else if args[i] == "--project" { o.project = next }
         else if args[i] == "--key" { o.key = next }
         else if args[i] == "--pause" { o.pause = .Some(pair(next, ",")) }
         else if args[i] == "--size" {
@@ -125,6 +128,13 @@ fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, s
     let o = parse(args)
     let p = studio.Project.starter()
     p.set_canvas(o.w, o.h)
+    if !o.project.is_empty() {
+        let ok = false
+        if read_text(o.project) is .Some(t) { if studio.from_json(t) is .Ok(q) { p = q.clone(); ok = true } }
+        if !ok { print("problem\tthe project ${o.project} could not be read"); return 1u8 }
+        o.w = p.canvas_w
+        o.h = p.canvas_h
+    }
     let edit = p.clone()
     engine.launch(p, o.software) { port => script(port, mut edit, o) }
 }

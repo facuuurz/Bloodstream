@@ -49,8 +49,13 @@ static void ask_borderless(void) {
     static const GUID IID_AccessStatics = { 0x743ed370, 0x06ec, 0x5040, { 0xa5, 0x8a, 0x90, 0x1f, 0x0f, 0x75, 0x70, 0x95 } };
     if (asked) return;
     asked = true;
-    IUnknown *f = factory(L"Windows.Graphics.Capture.GraphicsCaptureAccess", &IID_AccessStatics), *op = NULL;
-    if (f && SUCCEEDED(SLOT(f, REQUEST, INT32, IUnknown **)(f, BORDERLESS, &op))) Sleep(30); // resolves at once for desktop apps
+    IUnknown *f = factory(L"Windows.Graphics.Capture.GraphicsCaptureAccess", &IID_AccessStatics), *op = NULL; void *info = NULL;
+    static const GUID IID_AsyncInfo = { 0x00000036, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    if (f && SUCCEEDED(SLOT(f, REQUEST, INT32, IUnknown **)(f, BORDERLESS, &op)) && op && SUCCEEDED(IUnknown_QueryInterface(op, &IID_AsyncInfo, &info))) {
+        INT32 status = 0; // answered by a system process, without a prompt for desktop apps
+        for (int i = 0; i < 100 && status == 0; i++) { if (FAILED(SLOT(info, 7, INT32 *)(info, &status))) break; if (status == 0) Sleep(10); }
+        RELEASE(info);
+    }
     RELEASE(op); RELEASE(f);
 }
 static HRESULT rt_device(IUnknown **out) {

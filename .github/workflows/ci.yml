@@ -51,6 +51,13 @@ jobs:
           "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item blood-obs.exe).Length)"
       - name: Record the real desktop
         run: pwsh -NoProfile -File tools/ci/record.ps1
+      - name: Every kind of source
+        if: success() || failure()
+        run: |
+          $b = Start-Process pwsh -ArgumentList '-NoProfile','-File','tools/ci/blue.ps1' -PassThru; Start-Sleep 4
+          ./blood-obs.exe devices | Select-String "Blood OBS blue"
+          python tools/ci/sources.py ./blood-obs.exe out/sources --window "Blood OBS blue" "pwsh.exe"
+          $code = $LASTEXITCODE; Stop-Process $b; Remove-Item out/sources/*.mp4; exit $code
       - name: Stream to a local server
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/stream.ps1
