@@ -91,7 +91,12 @@ fn new_file(a: App, prefix: str, ext: str) -> str needs { std.sys.Clock, std.sys
     let t = std.sys.Clock.wall()
     let dt = std.time.local(t) catch { std.sys.IoError { .. } => std.time.utc(t) }
     try { std.sys.Fs.make_dir_all(a.set.out_dir)? } catch { std.sys.IoError { .. } => {} }
-    "${a.set.out_dir}/$prefix ${std.time.format_civil(dt, "%Y-%m-%d %H-%M-%S")}.$ext"
+    // Two files may start within the same second; the first one must not be overwritten.
+    let base = "${a.set.out_dir}/$prefix ${std.time.format_civil(dt, "%Y-%m-%d %H-%M-%S")}"
+    if !exists("$base.$ext") { return "$base.$ext" }
+    let n: u64 = 2
+    while n < 1000u64 && exists("$base ($n).$ext") { n += 1 }
+    "$base ($n).$ext"
 }
 
 fn key_name(a: App) -> str { match a.set.service { .Twitch => "twitch", .YouTube => "youtube", .Custom => "custom" } }
