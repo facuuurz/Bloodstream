@@ -35,6 +35,8 @@ struct Opts {
     replay: u32 = 0
     fx: bool = false
     project: str = ""
+    at_x: u32 = 0
+    at_y: u32 = 0
     software: bool = false
 }
 
@@ -62,6 +64,11 @@ fn parse(args: [str]) -> Opts {
         else if args[i] == "--fps" { o.fps = number_of(next) }
         else if args[i] == "--kbps" { o.kbps = number_of(next) }
         else if args[i] == "--replay" { o.replay = number_of(next) }
+        else if args[i] == "--at" {
+            let p = pair(next, ",")
+            o.at_x = p.0
+            o.at_y = p.1
+        }
         else if args[i] == "--project" { o.project = next }
         else if args[i] == "--key" { o.key = next }
         else if args[i] == "--pause" { o.pause = .Some(pair(next, ",")) }
@@ -128,6 +135,16 @@ fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, s
     media.Host.console()
     if args[0] == "devices" { return devices() }
     if args[0] == "levels" { return levels(if args.len() > 1u64 { std.num.clamp(number_of(args[1]), 1u32, 3600u32) } else { 5u32 }) }
+    if args[0] == "probe" && args.len() > 1u64 {
+        let o = parse(args)
+        let p = studio.Project.starter()
+        let ok = false
+        if read_text(o.out) is .Some(t) { if studio.from_json(t) is .Ok(q) { p = q.clone(); ok = true } }
+        if !ok { print("problem\tthe project ${o.out} could not be read"); return 1u8 }
+        let w = p.canvas_w
+        let h = p.canvas_h
+        return engine.launch(p, o.software) { port => probe(port, o, w, h) }
+    }
     if (args[0] != "record" && args[0] != "stream") || args.len() < 2u64 {
         print(HELP)
         return if args[0] == "help" { 0u8 } else { 2u8 }
@@ -144,6 +161,43 @@ fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, s
     }
     let edit = p.clone()
     engine.launch(p, o.software) { port => script(port, mut edit, o) }
+}
+
+/// Diagnostics without an encoder: follows the color of one canvas pixel and whether anything is heard,
+/// printing the time in ms of every change. `probe PROJECT --at X,Y --seconds N`.
+fn probe(l: engine.Port, o: Opts, w: u32, h: u32) -> u8 needs { std.sys.Stdio, media.Host } {
+    l.send(.PreviewSize { w, h })
+    let px: Vec<u8> = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let seen: u64 = 0
+    let was: [u8; 3] = [0u8; 3]
+    let heard = false
+    let quiet: i64 = 0
+    let t0 = media.Host.now()
+    let at = (std.num.min(o.at_y, h - 1u32).to_u64() * w.to_u64() + std.num.min(o.at_x, w - 1u32).to_u64()) * 4u64
+    while media.Host.now() - t0 < o.seconds.to_i64() * 1000000000i64 {
+        media.Host.wait_until(media.Host.now() + 4000000i64)
+        let ms = (media.Host.now() - t0) / 1000000i64
+        while l.next_event() is .Some(ev) { if ev is .Problem { text } { print("$ms\tproblem\t$text") } }
+        let gw: u32 = 0
+        let gh: u32 = 0
+        let got = media.Host.preview_take(0u32, seen, mut px, mut gw, mut gh)
+        if got != seen && gw == w && gh == h {
+            seen = got
+            let far = false
+            for i in 0..3u64 { if std.num.max(px[at + i], was[i]) - std.num.min(px[at + i], was[i]) > 24u8 { far = true } }
+            if far {
+                was = [px[at], px[at + 1u64], px[at + 2u64]]
+                print("$ms\tcolor\t${was[2]},${was[1]},${was[0]}")
+            }
+        }
+        let loud = l.status().master.peak_l > -30.0
+        if loud { quiet = ms }
+        if loud && !heard { heard = true; print("$ms\tsound\ton") }
+        if heard && ms - quiet > 60i64 { heard = false; print("$quiet\tsound\toff") }
+    }
+    let s = l.status()
+    print("frames ${s.frames} fps ${s.fps}/${s.target_fps}")
+    0u8
 }
 
 /// Drives one recording from start to finish and reports it. Exit code 0 means a file was completed.

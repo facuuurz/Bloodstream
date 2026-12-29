@@ -15,13 +15,17 @@ A GitHub `windows-2025` machine: Windows Server 2025, 2 virtual CPUs, **no graph
 | Script | What it proves |
 |---|---|
 | `tools/ci/record.ps1` | Records the moving desktop through both capture paths to MP4, crash-safe MP4 and MKV, with a pause. ffprobe checks codec, size, length and audio track; every frame is decoded; frames must differ |
-| `tools/ci/sources.py` | Display color, transparency, image, playing video, Unicode text and window capture, by the color of their pixels in the recording |
+| `tools/ci/sources.py` | Display color, transparency, image, playing video, Unicode text and window capture, by the color of their pixels in the recording. The sound of the video has to start and stop with its picture |
 | `tools/ci/stream.ps1` | Streams to a local RTMP server and through TLS, and refuses a certificate nobody trusts |
 | `tools/ci/studio.ps1` | Drives the window with a real mouse and keyboard: record, menus, scenes, drag, undo, settings, stop, close; adds a picture through the file dialog and a typed text; then checks the saved project and the file |
 | `tools/ci/package.ps1` | The zip: the unpacked program records, and it needs no DLL a clean Windows lacks |
 | `tools/ci/soak.py` | On request: ten minutes with every output on, watching memory and the length of sound and picture |
 
 `tools/ci/monkey.py` clicks, drags and types at random. On the Linux development host 1,700 random actions in three runs caused no crash.
+
+The free Actions allowance of the owner's account ran out on 29 December at 10:44. Commits after `95c820c` have not run on Windows. Start the workflow by hand once there are minutes again.
+
+Wine runs the Windows build too, with Direct3D 11 in software: `probe` confirmed colors, pictures and the chroma key there. Wine has no H.264 encoder, and its video reader does not work with this code.
 
 ## 3. Real hardware: **not done yet**
 

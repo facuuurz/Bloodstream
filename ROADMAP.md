@@ -13,7 +13,7 @@ Ordered by what stands between this preview and a program to rely on.
 
 - Game capture for exclusive full-screen games
 - HEVC and AV1
-- Sound from video files, per-application audio, more than one track per file
+- Per-application audio, more than one track per file
 - Audio offset per channel
 - Any font and color for text, scrolling text, color correction
 - Choosing which key does what

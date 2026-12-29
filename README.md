@@ -60,7 +60,7 @@ About 8,800 lines of Blood hold the editor, engine, audio chain, containers, RTM
 - Hardware encoding (NVENC, AMF, Quick Sync) goes through Windows and has never been seen working on a real card. The status bar names the encoder in use.
 - Desktop audio, microphones and webcams have not been tried on real Windows hardware.
 - No HDR, no game capture for exclusive full screen, no browser source, no plug-ins.
-- Video files play without their sound.
+- In the 0.1.0 download, video files play without their sound.
 - Blood is a pre-alpha language, pinned here to version 0.0.26.
 
 [What is tested and how](TESTING.md) · [Measurements](BENCHMARKS.md) · [Roadmap](ROADMAP.md) · [Research](RESEARCH.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
