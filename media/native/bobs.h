@@ -67,6 +67,12 @@ int32_t  bobs_aenc_open(uint32_t kbps);
 int32_t  bobs_aenc_push(const float *pcm, size_t floats, int64_t pts); // 1024 stereo frames
 void     bobs_aenc_eos(void);
 
+// --- uplink: one TLS connection (the operating system's TLS stack, certificate and host name checked) ---
+int32_t  bobs_tls_open(const uint8_t *host, size_t n, uint32_t port, uint32_t timeout_ms);
+int32_t  bobs_tls_send(const uint8_t *p, size_t n);
+int64_t  bobs_tls_recv(uint8_t *out, size_t cap, uint32_t wait_ms); // bytes; 0 nothing yet, -1 closed or failed
+void     bobs_tls_close(void);
+
 // --- writer ---
 int32_t  bobs_venc_take(uint8_t *out, size_t cap, bobs_pkt *pkt, uint32_t wait_ms); // 1 packet, 0 nothing yet, 2 end, -7 buffer too small (pkt->size)
 int32_t  bobs_aenc_take(uint8_t *out, size_t cap, bobs_pkt *pkt);

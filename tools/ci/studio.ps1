@@ -30,24 +30,24 @@ $h = [IntPtr]::Zero
 while ($h -eq [IntPtr]::Zero -and $sw.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 20; $h = [U]::FindWindowW([NullString]::Value, "Blood OBS") }
 if ($h -eq [IntPtr]::Zero) { Get-Content "$shots\studio.*"; throw "the studio window never opened" }
 "window after $([int]$sw.Elapsed.TotalMilliseconds) ms"
-Start-Sleep 3; [U]::SetForegroundWindow($h) | Out-Null; [U]::MoveWindow($h, 200, 60, 1456, 939, $true) | Out-Null; Start-Sleep 2
+Start-Sleep 3; [U]::SetForegroundWindow($h) | Out-Null; [U]::MoveWindow($h, 200, 60, 1256, 779, $true) | Out-Null; Start-Sleep 2
 $r = New-Object U+RECT; [U]::GetClientRect($h, [ref]$r) | Out-Null; $W = $r.R; $Ht = $r.B; "client $W x $Ht"
 function Go($x, $y) { $q = New-Object U+POINT; $q.X = $x; $q.Y = $y; [U]::ClientToScreen($h, [ref]$q) | Out-Null; [U]::SetCursorPos($q.X, $q.Y) | Out-Null; Start-Sleep -Milliseconds 120 }
-function Click($x, $y) { Go $x $y; [U]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120; [U]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700 }
+function Click($x, $y) { Go $x $y; [U]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120; [U]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 2600 }
 function Drag($x0, $y0, $x1, $y1) { Go $x0 $y0; [U]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); for ($i = 1; $i -le 12; $i++) { Go ([int]($x0 + ($x1 - $x0) * $i / 12)) ([int]($y0 + ($y1 - $y0) * $i / 12)) }; [U]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700 }
 Shot "ui-1-open"
 $dock = $Ht - 26 - 236
 Click ($W - 114) ($dock + 14 + 19)            # Start recording
 Start-Sleep 3
 Click 322 ($dock + 19); Shot "ui-2-add"      # Add source
-[System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 500
+[System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 2600
 Click 114 ($dock + 19); Start-Sleep 1         # Add scene
 Shot "ui-3-scene"
-[System.Windows.Forms.SendKeys]::SendWait("^1"); Start-Sleep 1
+[System.Windows.Forms.SendKeys]::SendWait("^1"); Start-Sleep 3
 Drag 600 300 520 260; Shot "ui-4-drag"
-[System.Windows.Forms.SendKeys]::SendWait("^z"); Start-Sleep -Milliseconds 500
+[System.Windows.Forms.SendKeys]::SendWait("^z"); Start-Sleep 3
 Click ($W - 27) 23; Shot "ui-5-settings"
-[System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 500
+[System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 2600
 Click ($W - 150) ($dock + 14 + 19); Start-Sleep 3; Shot "ui-6-saved"
 $q = Get-Process -Id $p.Id; "memory while open: $([int]($q.WorkingSet64 / 1MB)) MB"
 $p.CloseMainWindow() | Out-Null

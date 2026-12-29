@@ -17,22 +17,52 @@ struct Broken { why: str, fatal: bool = false }
 
 fn net(e: std.sys.IoError) -> Broken { Broken { why: "network: ${e.kind}" } }
 
-fn flush(fd: std.os.Fd, mut c: rtmp.Client, mut out: Vec<u8>) -> u64 needs { std.sys.Net } fails { Broken } {
+/// The connection: a plain socket, or the system's TLS stack when `fd` is `.None`.
+linear struct Pipe { fd: Option<std.os.Fd>, buf: Vec<u8>, inbox: std.bytes.Bytes }
+
+fn Pipe.open(u: rtmp.Url) -> Pipe needs { media.Host, std.sys.Net, std.sys.Dns } fails { Broken } {
+    if u.tls {
+        let r = media.Host.tls_open(u.host, u.port.to_u32(), 8000u32)
+        if r != 0 { fail Broken { why: media.last_error(), fatal: r == -2 } }
+        return Pipe { fd: .None, buf: Vec.filled<u8>(16384u64, 0u8), inbox: std.bytes.Bytes.new() }
+    }
+    Pipe { fd: .Some(dial(u.host, u.port)?), buf: [], inbox: std.bytes.Bytes.new() }
+}
+
+fn Pipe.close(move p: Pipe) needs { media.Host, std.sys.Net } {
+    let Pipe { fd, .. } = move p
+    match move fd { .Some(h) => std.sys.Net.close_quiet(move h), .None => media.Host.tls_close() }
+}
+
+fn Pipe.send(p: Pipe, bytes: [u8]) needs { media.Host, std.sys.Net } fails { Broken } {
+    if bytes.is_empty() { return }
+    if p.fd is .Some(fd) { try { std.sys.Net.send(fd, bytes)? } catch { e => fail net(e) } }
+    else if media.Host.tls_send(bytes) != 0 { fail Broken { why: media.last_error() } }
+}
+
+fn flush(p: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) -> u64 needs { media.Host, std.sys.Net } fails { Broken } {
     out.clear()
     c.take_output(mut out)
-    let n = out.len()
-    if n > 0u64 { try { std.sys.Net.send(fd, out)? } catch { e => fail net(e) } }
-    n
+    p.send(out)?
+    out.len()
 }
 
 /// Reads what the server sent; waits for it when `block`.
-fn hear(fd: std.os.Fd, mut c: rtmp.Client, mut buf: std.bytes.Bytes, block: bool) needs { std.sys.Net } fails { Broken } {
-    try {
-        if !block && std.sys.Net.readable(fd)? == 0u64 { return }
-        buf.clear()
-        if std.sys.Net.recv(fd, mut buf)? == 0u64 { fail Broken { why: "the server closed the connection" } }
-        c.feed(buf.view_of())
-    } catch { std.sys.IoError { kind, .. } => fail Broken { why: "network: $kind" }, Broken { why, fatal } => fail Broken { why, fatal } }
+fn hear(mut p: Pipe, mut c: rtmp.Client, block: bool) needs { media.Host, std.sys.Net } fails { Broken } {
+    let gone = false
+    if p.fd is .Some(fd) {
+        try {
+            if !block && std.sys.Net.readable(fd)? == 0u64 { return }
+            p.inbox.clear()
+            gone = std.sys.Net.recv(fd, mut p.inbox)? == 0u64
+            if !gone { c.feed(p.inbox.view_of()) }
+        } catch { e => fail net(e) }
+    } else {
+        let n = media.Host.tls_recv(mut p.buf, if block { 8000u32 } else { 0u32 })
+        gone = n < 0i64 || (block && n == 0i64)
+        if n > 0i64 { c.feed(p.buf.view_of()[0u64..n.to_u64()]) }
+    }
+    if gone { fail Broken { why: "the server closed the connection" } }
     if c.state() == .Failed { fail Broken { why: c.error(), fatal: true } }
 }
 
@@ -51,19 +81,17 @@ fn dial(host: str, port: u16) -> std.os.Fd from {} needs { std.sys.Net, std.sys.
 }
 
 /// One connection from handshake to stop. Returns `true` when the worker should also quit.
-fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>, mut st: Stream) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Broken } {
-    let .Some(u) = rtmp.parse_url(t.url) else { fail Broken { why: "that server address is not an rtmp:// URL", fatal: true } }
-    if u.tls { fail Broken { why: "rtmps:// is not supported yet", fatal: true } }
+fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>, mut st: Stream) -> bool needs { media.Host, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Broken } {
+    let .Some(u) = rtmp.parse_url(t.url) else { fail Broken { why: "that server address is not an rtmp:// or rtmps:// URL", fatal: true } }
     let app = if u.stream.is_empty() { u.app.clone() } else { if t.key.is_empty() { u.app.clone() } else { "${u.app}/${u.stream}" } }
     let key = if t.key.is_empty() { u.stream.clone() } else { t.key.clone() }
-    let fd = dial(u.host, u.port)?
-    defer std.sys.Net.close_quiet(move fd)
+    let link = Pipe.open(u)?
+    defer link.close()
     let c = rtmp.Client.new(app, u.tc_url(), key, 8192u32)
     let out: Vec<u8> = []
-    let inbox = std.bytes.Bytes.new()
     while c.state() != .Publishing {
-        let _ = flush(fd, mut c, mut out)?
-        if c.state() != .Publishing { hear(fd, mut c, mut inbox, true)? }
+        let _ = flush(link, mut c, mut out)?
+        if c.state() != .Publishing { hear(mut link, mut c, true)? }
     }
     let body: Vec<u8> = []
     mux.flv_metadata(.Some(t.v.clone()), .Some(t.a.clone()), t.v_kbps, t.a_kbps, mut body)
@@ -74,7 +102,7 @@ fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>,
     body.clear()
     mux.flv_audio_header(t.a, mut body)
     c.send_audio(0u32, body)
-    let _ = flush(fd, mut c, mut out)?
+    let _ = flush(link, mut c, mut out)?
 
     st.link = .Live
     let base: Option<i64> = .None
@@ -90,14 +118,14 @@ fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>,
                     body.clear()
                     let ts = ((p.dts - b) / 1000000i64).to_u32()
                     if p.track == .Video { mux.flv_video(p, mut body); c.send_video(ts, body) } else { mux.flv_audio(p, mut body); c.send_audio(ts, body) }
-                    sent += flush(fd, mut c, mut out)?
+                    sent += flush(link, mut c, mut out)?
                 }
-                hear(fd, mut c, mut inbox, false)?
+                hear(mut link, mut c, false)?
             }
             .Dropped => { st.dropped += 1u64 }
             .Start { .. } => {}
-            .Stop => { goodbye(fd, mut c, mut out); return false }
-            .Quit => { goodbye(fd, mut c, mut out); return true }
+            .Stop => { goodbye(link, mut c, mut out); return false }
+            .Quit => { goodbye(link, mut c, mut out); return true }
         }
         let now = std.sys.Clock.now()
         if now - mark >= 1000000000u64 {
@@ -111,15 +139,15 @@ fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>,
     true
 }
 
-fn goodbye(fd: std.os.Fd, mut c: rtmp.Client, mut out: Vec<u8>) needs { std.sys.Net } {
+fn goodbye(link: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) needs { media.Host, std.sys.Net } {
     c.close()
-    let _ = flush(fd, mut c, mut out) catch { Broken { .. } => 0u64 }
-    try { std.sys.Net.shutdown_write(fd)? } catch { std.sys.IoError { .. } => {} }
+    let _ = flush(link, mut c, mut out) catch { Broken { .. } => 0u64 }
+    if link.fd is .Some(fd) { try { std.sys.Net.shutdown_write(fd)? } catch { std.sys.IoError { .. } => {} } }
 }
 
 const MAX_RETRIES: u32 = 20
 
-fn uplink_run(ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream: std.sync.Mutex<Stream>) needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+fn uplink_run(ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream: std.sync.Mutex<Stream>) needs { media.Host, std.sys.Net, std.sys.Dns, std.sys.Clock } {
     while true {
         let up = ups.recv() catch { std.sync.ChannelClosed {} => { return } }
         match move up {
@@ -135,7 +163,7 @@ fn uplink_run(ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream
 }
 
 /// Publishes until told to stop, reconnecting with growing pauses. Returns `true` to quit the worker.
-fn on_air(t: Target, ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream: std.sync.Mutex<Stream>) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+fn on_air(t: Target, ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream: std.sync.Mutex<Stream>) -> bool needs { media.Host, std.sys.Net, std.sys.Dns, std.sys.Clock } {
     let st = Stream { on: true, link: .Connecting }
     while true {
         stream.with { mut s => s = st }

@@ -13,7 +13,12 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
 #include <math.h>
+#include <netdb.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -22,6 +27,7 @@
 #include <sys/ipc.h>
 #include <sys/resource.h>
 #include <sys/shm.h>
+#include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
@@ -227,6 +233,26 @@ size_t bobs_ain_read(uint32_t h, float *out, size_t cap) {
 }
 void bobs_ain_close(uint32_t h) { if (h && h <= 16) In[h].used = false; }
 int32_t bobs_aout_open(void) { return 0; } void bobs_aout_write(const float *p, size_t n) { (void)p; (void)n; } void bobs_aout_close(void) {}
+
+// --- TLS through OpenSSL ---
+static SSL_CTX *g_tc; static SSL *g_ts; static int g_tf = -1;
+void bobs_tls_close(void) { if (g_ts) { SSL_shutdown(g_ts); SSL_free(g_ts); g_ts = NULL; } if (g_tf >= 0) close(g_tf); g_tf = -1; }
+int32_t bobs_tls_open(const uint8_t *host, size_t n, uint32_t port, uint32_t ms) {
+    bobs_tls_close(); signal(SIGPIPE, SIG_IGN); char *h = cstr(host, n), svc[8]; snprintf(svc, 8, "%u", port); struct addrinfo hint = { .ai_socktype = SOCK_STREAM }, *a = NULL;
+    if (!g_tc) { g_tc = SSL_CTX_new(TLS_client_method()); SSL_CTX_set_default_verify_paths(g_tc); SSL_CTX_set_verify(g_tc, SSL_VERIFY_PEER, NULL); }
+    if (getaddrinfo(h, svc, &hint, &a)) { free(h); return fail("no address for that server"); }
+    for (struct addrinfo *i = a; i && g_tf < 0; i = i->ai_next) { int f = socket(i->ai_family, SOCK_STREAM, 0); struct timeval tv = { ms / 1000, 0 }; setsockopt(f, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv); setsockopt(f, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); if (!connect(f, i->ai_addr, i->ai_addrlen)) g_tf = f; else close(f); }
+    freeaddrinfo(a); if (g_tf < 0) { free(h); return fail("the server did not answer"); }
+    g_ts = SSL_new(g_tc); SSL_set_fd(g_ts, g_tf); SSL_set_tlsext_host_name(g_ts, h); SSL_set1_host(g_ts, h); free(h);
+    if (SSL_connect(g_ts) != 1) { long v = SSL_get_verify_result(g_ts); bobs_tls_close(); fail(v == X509_V_ERR_HOSTNAME_MISMATCH ? "the server's certificate is for another host" : v ? "the server's certificate is not trusted" : "TLS handshake failed"); return v ? -2 : -1; }
+    return 0;
+}
+int32_t bobs_tls_send(const uint8_t *p, size_t n) { while (n) { int k = g_ts ? SSL_write(g_ts, p, (int)n) : -1; if (k <= 0) return fail("the connection was lost"); p += k; n -= (size_t)k; } return 0; }
+int64_t bobs_tls_recv(uint8_t *out, size_t cap, uint32_t ms) {
+    if (!g_ts) return -1;
+    if (!SSL_pending(g_ts)) { struct pollfd q = { g_tf, POLLIN, 0 }; if (poll(&q, 1, (int)ms) == 0) return 0; }
+    int k = SSL_read(g_ts, out, (int)cap); if (k > 0) return k; if (SSL_get_error(g_ts, k) == SSL_ERROR_WANT_READ) return 0; fail("the server closed the connection"); return -1;
+}
 
 // --- encoders ---
 #define FRAMES 8

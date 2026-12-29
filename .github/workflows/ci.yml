@@ -51,6 +51,9 @@ jobs:
           "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item blood-obs.exe).Length)"
       - name: Record the real desktop
         run: pwsh -NoProfile -File tools/ci/record.ps1
+      - name: Stream to a local server
+        if: success() || failure()
+        run: pwsh -NoProfile -File tools/ci/stream.ps1
       - name: Use the studio window
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/studio.ps1

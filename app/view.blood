@@ -194,7 +194,7 @@ fn outline(mut c: ui.canvas.Ctx, xf: studio.Transform, k: f32, ink: ui.Color, w:
 /// Selection box, handles, hover outline and snap guides, in points.
 fn marks(a: App, mut c: ui.canvas.Ctx, k: f32) {
     // Handles may leave the picture a little, never reach the panels.
-    c.set_clip(ui.Rect.new(-18.0, -18.0, a.p.canvas_w.to_f32() * k + 36.0, a.p.canvas_h.to_f32() * k + 36.0))
+    c.set_clip(ui.Rect.new(-18.0, -44.0, a.p.canvas_w.to_f32() * k + 36.0, a.p.canvas_h.to_f32() * k + 62.0))
     if a.hover != a.sel && !a.drag.on {
         if a.p.item_view(a.scene_id(), a.hover) is .Some(it) { outline(mut c, it.xf, k, TEXT().with_alpha(0.45), 1.0) }
     }
