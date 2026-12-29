@@ -82,7 +82,7 @@ pub fn avcc_record(v: mux.VideoInfo) -> Vec<u8> {
 }
 
 /// The SPS fields that only high profiles carry. Depths are bits above 8.
-priv struct SpsFormat { chroma: u8, luma_depth: u8, chroma_depth: u8 }
+@derive(Copy) priv struct SpsFormat { chroma: u8, luma_depth: u8, chroma_depth: u8 }
 
 priv fn SpsFormat.read(sps: [u8]) -> SpsFormat {
     let bits = SpsBits { at: 32, end: sps.len() * 8 }
@@ -99,7 +99,7 @@ priv fn SpsFormat.read(sps: [u8]) -> SpsFormat {
 }
 
 /// Bit cursor over a NAL unit. Skips emulation prevention bytes and reads zeros past the end.
-priv struct SpsBits { at: u64, end: u64 }
+@derive(Copy) priv struct SpsBits { at: u64, end: u64 }
 
 priv fn SpsBits.bit(mut b: SpsBits, nal: [u8]) -> u64 {
     if b.at % 8 == 0 {

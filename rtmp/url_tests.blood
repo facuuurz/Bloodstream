@@ -1,0 +1,29 @@
+namespace rtmp
+
+priv fn parts(url: str) -> str {
+    let .Some(u) = parse_url(url) else { return "none" }
+    "${u.tls} ${u.host} ${u.port} ${u.app} [${u.stream}]"
+}
+
+test "publishing URLs split into server, app and stream" {
+    assert parts("rtmp://live.example/app/key") == "false live.example 1935 app [key]"
+    assert parts("rtmps://live.example/app") == "true live.example 443 app []"
+    assert parts("  RTMP://10.0.0.1:19350/live2/inst/key?a=b/c ") == "false 10.0.0.1 19350 live2/inst [key?a=b/c]"
+    assert parts("rtmp://host/app?token=a/b") == "false host 1935 app?token=a/b []"
+    assert parts("rtmp://[::1]:1936/live/k") == "false ::1 1936 live [k]"
+    assert parts("rtmp://host/app/") == "false host 1935 app []"
+}
+
+test "anything that cannot be published to is refused" {
+    for url in ["", "http://host/app", "rtmp://", "rtmp:///app", "rtmp://host", "rtmp://host/", "rtmp://host:0/app",
+        "rtmp://host:70000/app", "rtmp://host:x/app", "rtmp://user:pw@host/app", "rtmp://[::1/app", "rtmp://[::1]x/app", "://host/app"] {
+        assert parts(url) == "none"
+    }
+}
+
+test "the connect URL leaves out default ports and the stream" {
+    for (url, want) in [("rtmp://h/live/k", "rtmp://h/live"), ("rtmps://h:444/a/b/k", "rtmps://h:444/a/b"), ("rtmp://[::1]/live/k", "rtmp://[::1]/live")] {
+        let .Some(u) = parse_url(url) else { assert false; return }
+        assert u.tc_url() == want
+    }
+}

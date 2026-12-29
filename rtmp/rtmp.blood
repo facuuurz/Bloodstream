@@ -1,1 +1,448 @@
+/// RTMP publishing as a state machine: bytes from the server go in, bytes for the server come out.
+/// The caller owns the socket (and TLS), so the protocol runs in tests without a network.
 namespace rtmp
+
+@derive(Copy, Eq, Show) pub enum State { Handshake, Connecting, Creating, Publishing, Failed, Closed }
+
+priv const HANDSHAKE_SIZE: u64 = 1536
+/// Incoming limits. A server only ever sends short commands to a publisher.
+priv const MAX_MESSAGE: u64 = 1 << 20
+priv const MAX_STREAMS: u64 = 64
+
+priv const SET_CHUNK_SIZE: u8 = 1
+priv const ABORT: u8 = 2
+priv const ACKNOWLEDGEMENT: u8 = 3
+priv const USER_CONTROL: u8 = 4
+priv const WINDOW_ACK_SIZE: u8 = 5
+priv const SET_PEER_BANDWIDTH: u8 = 6
+priv const AUDIO: u8 = 8
+priv const VIDEO: u8 = 9
+priv const COMMAND_AMF3: u8 = 17
+priv const DATA: u8 = 18
+priv const COMMAND: u8 = 20
+
+priv const CONTROL_CSID: u8 = 2
+priv const COMMAND_CSID: u8 = 3
+priv const AUDIO_CSID: u8 = 4
+priv const DATA_CSID: u8 = 5
+priv const VIDEO_CSID: u8 = 6
+
+priv const CONNECT_ID: f64 = 1.0
+priv const CREATE_STREAM_ID: f64 = 4.0
+
+/// One publishing session. Feed it what the socket receives, send what `take_output` returns, and send media
+/// while `state` is `Publishing`. It has no text form, because it holds the stream key.
+pub struct Client {
+    priv app: str
+    priv tc_url: str
+    priv stream_key: str
+    priv state: State
+    priv error: str
+    priv out: Vec<u8>
+    priv out_chunk: u64
+    /// Chunk size to switch to once connected.
+    priv wanted_chunk: u32
+    /// Last message sent on each chunk stream, by chunk stream ID.
+    priv sent: [Sent; 7]
+    /// Received bytes that do not make a whole handshake part or chunk yet.
+    priv input: Vec<u8>
+    priv in_chunk: u64
+    priv incoming: Vec<Incoming>
+    /// S0 and S1 were read, C2 was sent.
+    priv greeted: bool
+    priv received: u64
+    priv acknowledged: u64
+    /// Bytes the server lets pass between acknowledgements; 0 until it says.
+    priv window: u64
+    /// Message stream that `createStream` returned.
+    priv stream_id: u32
+}
+
+@derive(Copy) priv struct Sent { used: bool, ts: u32, size: u32, kind: u8, stream: u32 }
+
+/// A chunk stream from the server and the message being collected on it.
+priv struct Incoming { csid: u32, size: u64, kind: u8, extended: Option<u32>, data: Vec<u8> }
+
+/// A client that is ready to send its half of the handshake. `chunk_size` applies to what it sends once connected.
+pub fn Client.new(app: str, tc_url: str, stream_key: str, chunk_size: u32) -> rtmp.Client {
+    let out = Vec.with_capacity<u8>(HANDSHAKE_SIZE + 1)
+    out.push_byte(3)
+    out.push_u64_be(0)
+    // The filler only has to look unlike the server's own; it protects nothing.
+    let noise = 0x9e37_79b9_7f4a_7c15u64
+    while out.len() < HANDSHAKE_SIZE + 1 {
+        noise = noise ^ (noise << 13)
+        noise = noise ^ (noise >> 7)
+        noise = noise ^ (noise << 17)
+        out.push_u64_be(noise)
+    }
+    Client {
+        app: app.clone()
+        tc_url: tc_url.clone()
+        stream_key: stream_key.clone()
+        state: .Handshake
+        error: ""
+        out
+        out_chunk: 128
+        wanted_chunk: std.num.clamp(chunk_size, 128, 0xff_ffff)
+        sent: [Sent { used: false, ts: 0, size: 0, kind: 0, stream: 0 }; 7]
+        input: []
+        in_chunk: 128
+        incoming: []
+        greeted: false
+        received: 0
+        acknowledged: 0
+        window: 0
+        stream_id: 0
+    }
+}
+
+pub fn Client.state(c: rtmp.Client) -> rtmp.State { c.state }
+
+/// Why the session is `Failed`, or empty. Never contains the stream key, even if the server repeats it.
+pub fn Client.error(c: rtmp.Client) -> str { c.error.clone() }
+
+/// Bytes waiting for `take_output`.
+pub fn Client.pending_output(c: rtmp.Client) -> u64 { c.out.len() }
+
+/// Appends the bytes to send to `out`. An empty `out` is swapped rather than copied.
+pub fn Client.take_output(mut c: rtmp.Client, mut out: Vec<u8>) {
+    if out.is_empty() {
+        std.mem.swap(mut c.out, mut out)
+    } else {
+        out.push_bytes(c.out)
+        c.out.clear()
+    }
+}
+
+/// Takes bytes from the server, cut anywhere. Answers go to the output; check `state` afterwards.
+pub fn Client.feed(mut c: rtmp.Client, bytes: [u8]) {
+    if c.is_over() { return }
+    c.received += bytes.len()
+    c.input.push_bytes(bytes)
+    let at = 0u64
+    while !c.is_over() && c.step(mut at) { }
+    c.input.consume(at)
+    if !c.is_over() { c.acknowledge() }
+}
+
+/// Sends stream metadata: an `onMetaData` body from `mux.flv_metadata`.
+pub fn Client.send_metadata(mut c: rtmp.Client, ts_ms: u32, body: [u8]) {
+    if c.state != .Publishing { return }
+    let message: Vec<u8> = []
+    mux.amf_string(mut message, "@setDataFrame")
+    message.push_bytes(body)
+    c.send(DATA_CSID, DATA, c.stream_id, ts_ms, message)
+}
+
+/// Sends one FLV video payload. Does nothing unless the session is `Publishing`.
+pub fn Client.send_video(mut c: rtmp.Client, ts_ms: u32, body: [u8]) {
+    if c.state == .Publishing { c.send(VIDEO_CSID, VIDEO, c.stream_id, ts_ms, body) }
+}
+
+/// Sends one FLV audio payload. Does nothing unless the session is `Publishing`.
+pub fn Client.send_audio(mut c: rtmp.Client, ts_ms: u32, body: [u8]) {
+    if c.state == .Publishing { c.send(AUDIO_CSID, AUDIO, c.stream_id, ts_ms, body) }
+}
+
+/// Ends the session. Send the remaining output, then close the socket. A `Failed` session stays `Failed`.
+pub fn Client.close(mut c: rtmp.Client) {
+    if c.is_over() { return }
+    if c.stream_id != 0 {
+        let body: Vec<u8> = []
+        command(mut body, "FCUnpublish", 6.0)
+        mux.amf_null(mut body)
+        mux.amf_string(mut body, c.stream_key)
+        c.send(COMMAND_CSID, COMMAND, 0, 0, body)
+        body.clear()
+        command(mut body, "deleteStream", 7.0)
+        mux.amf_null(mut body)
+        mux.amf_number(mut body, c.stream_id.to_f64())
+        c.send(COMMAND_CSID, COMMAND, 0, 0, body)
+    }
+    c.state = .Closed
+}
+
+priv fn Client.is_over(c: Client) -> bool { c.state is .Failed | .Closed }
+
+priv fn Client.fail_with(mut c: Client, reason: str) {
+    c.state = .Failed
+    c.error = redact(reason, c.stream_key)
+}
+
+/// Hides the key, and the key without its query, which is what servers tend to echo.
+priv fn redact(text: str, key: str) -> str {
+    let shown = text.clone()
+    if !key.is_empty() { shown = shown.replace(key, "***") }
+    let query = key.find("?") ?? key.len()
+    if query > 0 && query < key.len() { shown = shown.replace(key[..query], "***") }
+    shown
+}
+
+// Receiving
+
+/// Consumes one handshake part or one chunk from `input[at..]`. False when more bytes are needed.
+priv fn Client.step(mut c: Client, mut at: u64) -> bool {
+    if c.state != .Handshake { return c.read_chunk(mut at) }
+    let ready = c.input.len() - at
+    if !c.greeted {
+        if ready > 0 && c.input[at] != 3 {
+            c.fail_with("the server does not speak RTMP")
+            return false
+        }
+        if ready < 1 + HANDSHAKE_SIZE { return false }
+        // C2 is S1 sent back.
+        c.out.push_bytes(c.input.view_of()[at + 1..at + 1 + HANDSHAKE_SIZE])
+        at += 1 + HANDSHAKE_SIZE
+        c.greeted = true
+        return true
+    }
+    if ready < HANDSHAKE_SIZE { return false }
+    at += HANDSHAKE_SIZE
+    c.state = .Connecting
+    c.send_connect()
+    true
+}
+
+/// Consumes one whole chunk, or nothing.
+priv fn Client.read_chunk(mut c: Client, mut at: u64) -> bool {
+    let r = std.bytes.Reader.new(c.input.view_of()[at..])
+    let .Some(first) = r.u8() else { return false }
+    let format = first >> 6
+    let csid = (first & 63).to_u32()
+    if csid == 0 {
+        let .Some(low) = r.u8() else { return false }
+        csid = 64 + low.to_u32()
+    } else if csid == 1 {
+        let .Some(wide) = r.u16_le() else { return false }
+        csid = 64 + wide.to_u32()
+    }
+    let known = c.incoming.find_index({ s => s.csid == csid })
+    let size = 0u64
+    let kind = 0u8
+    let extended: Option<u32> = .None
+    let fresh = true
+    if known is .Some(i) {
+        size = c.incoming[i].size
+        kind = c.incoming[i].kind
+        extended = c.incoming[i].extended
+        fresh = format != 3 || c.incoming[i].data.is_empty()
+    } else if format >= 2 {
+        c.fail_with("the server sent a chunk that continues nothing")
+        return false
+    }
+    if format < 3 {
+        let .Some(time) = r.take(3) else { return false }
+        let marked = std.bytes.load_u24_be(time, 0) == 0xff_ffff
+        if format < 2 {
+            let .Some(head) = r.take(4) else { return false }
+            size = std.bytes.load_u24_be(head, 0).to_u64()
+            kind = head[3]
+        }
+        if format == 0 && r.skip(4).is_none() { return false }
+        extended = .None
+        if marked {
+            let .Some(time_32) = r.u32_be() else { return false }
+            extended = .Some(time_32)
+        }
+    } else if extended is .Some(time) {
+        // The time is repeated in every chunk of the message, but some servers leave it out.
+        let ahead = r
+        let .Some(repeated) = ahead.u32_be() else { return false }
+        if repeated == time { r = ahead }
+    }
+    if size > MAX_MESSAGE {
+        c.fail_with("the server sent an oversized message")
+        return false
+    }
+    let held = if fresh { 0u64 } else if known is .Some(i) { c.incoming[i].data.len() } else { 0u64 }
+    let take = std.num.min(c.in_chunk, size - held)
+    if r.remaining() < take { return false }
+    let from = at + r.pos()
+    at = from + take
+
+    let i = known ?? c.incoming.len()
+    if i == c.incoming.len() {
+        if i == MAX_STREAMS {
+            c.fail_with("the server opened too many chunk streams")
+            return false
+        }
+        c.incoming.push(Incoming { csid, size, kind, extended, data: [] })
+    }
+    c.incoming[i].size = size
+    c.incoming[i].kind = kind
+    c.incoming[i].extended = extended
+    if fresh { c.incoming[i].data.clear() }
+    c.incoming[i].data.push_bytes(c.input.view_of()[from..from + take])
+    if held + take == size {
+        let message = std.mem.take(mut c.incoming[i].data)
+        c.receive(kind, message)
+        message.clear()
+        c.incoming[i].data = move message
+    }
+    true
+}
+
+priv fn Client.receive(mut c: Client, kind: u8, body: [u8]) {
+    let word = if body.len() >= 4 { std.bytes.load_u32_be(body, 0) } else { 0u32 }
+    if kind == SET_CHUNK_SIZE {
+        let size = (word & 0x7fff_ffff).to_u64()
+        if size == 0 { c.fail_with("the server set a chunk size of zero") } else { c.in_chunk = size }
+    } else if kind == ABORT {
+        if c.incoming.find_index({ s => s.csid == word }) is .Some(i) { c.incoming[i].data.clear() }
+    } else if kind == WINDOW_ACK_SIZE {
+        c.window = word.to_u64()
+    } else if kind == SET_PEER_BANDWIDTH {
+        c.control(WINDOW_ACK_SIZE, word)
+    } else if kind == USER_CONTROL {
+        // Ping request: answer with the same timestamp.
+        if body.len() >= 6 && std.bytes.load_u16_be(body, 0) == 6 {
+            let pong: Vec<u8> = [0, 7]
+            pong.push_bytes(body[2..6])
+            c.send(CONTROL_CSID, USER_CONTROL, 0, 0, pong)
+        }
+    } else if kind == COMMAND {
+        c.receive_command(body)
+    } else if kind == COMMAND_AMF3 && !body.is_empty() {
+        // The extra byte says the values are AMF0 after all, which is what every server sends.
+        c.receive_command(body[1..])
+    }
+}
+
+priv fn Client.receive_command(mut c: Client, body: [u8]) {
+    let at = 0u64
+    let .Some(name) = read_string(body, mut at) else { return }
+    let .Some(id) = read_number(body, mut at) else { return }
+    if name == "_result" && id == CONNECT_ID && c.state == .Connecting {
+        c.create_stream()
+    } else if name == "_result" && id == CREATE_STREAM_ID && c.state == .Creating && c.stream_id == 0 {
+        if !skip_value(body, mut at, 0) { return }
+        let number = read_number(body, mut at) ?? 0.0
+        if number < 1.0 {
+            c.fail_with("the server did not create a stream")
+            return
+        }
+        c.stream_id = number.to_u32()
+        c.publish()
+    } else if name == "_error" && (id == CONNECT_ID || id == CREATE_STREAM_ID) {
+        // Errors for releaseStream and FCPublish are normal: many servers do not know them.
+        c.fail_with(describe(body, at, "the server refused the connection"))
+    } else if name == "onStatus" {
+        let level = property(body, at, "level") ?? ""
+        let code = property(body, at, "code") ?? ""
+        if level == "error" || code == "NetStream.Publish.BadName" {
+            c.fail_with(describe(body, at, "the server refused the stream"))
+        } else if code == "NetStream.Publish.Start" && c.state == .Creating && c.stream_id != 0 {
+            c.state = .Publishing
+        } else if code == "NetStream.Unpublish.Success" || code == "NetConnection.Connect.Closed" {
+            c.fail_with(describe(body, at, "the server ended the stream"))
+        }
+    } else if name == "close" {
+        c.fail_with("the server closed the connection")
+    }
+}
+
+/// `code: description` from a status object, whichever of them is there.
+priv fn describe(body: [u8], at: u64, fallback: str) -> str {
+    let code = property(body, at, "code") ?? ""
+    let text = property(body, at, "description") ?? ""
+    if code.is_empty() && text.is_empty() { return fallback.clone() }
+    if text.is_empty() { return code }
+    if code.is_empty() { return text }
+    "$code: $text"
+}
+
+priv fn Client.acknowledge(mut c: Client) {
+    // Half a window early, so that the server never has to stop and wait.
+    if c.window == 0 || c.received - c.acknowledged < std.num.max(c.window / 2, 1) { return }
+    c.acknowledged = c.received
+    c.control(ACKNOWLEDGEMENT, (c.received & 0xffff_ffff).to_u32())
+}
+
+// Sending
+
+priv fn command(mut out: Vec<u8>, name: str, id: f64) {
+    mux.amf_string(mut out, name)
+    mux.amf_number(mut out, id)
+}
+
+priv fn Client.send_connect(mut c: Client) {
+    let body: Vec<u8> = []
+    command(mut body, "connect", CONNECT_ID)
+    mux.amf_object(mut body)
+    mux.amf_key(mut body, "app")
+    mux.amf_string(mut body, c.app)
+    mux.amf_key(mut body, "type")
+    mux.amf_string(mut body, "nonprivate")
+    mux.amf_key(mut body, "flashVer")
+    mux.amf_string(mut body, "FMLE/3.0 (compatible; Blood OBS)")
+    mux.amf_key(mut body, "tcUrl")
+    mux.amf_string(mut body, c.tc_url)
+    mux.amf_object_end(mut body)
+    c.send(COMMAND_CSID, COMMAND, 0, 0, body)
+}
+
+priv fn Client.create_stream(mut c: Client) {
+    c.state = .Creating
+    c.control(SET_CHUNK_SIZE, c.wanted_chunk)
+    c.out_chunk = c.wanted_chunk.to_u64()
+    let body: Vec<u8> = []
+    for (name, id) in [("releaseStream", 2.0f64), ("FCPublish", 3.0)] {
+        body.clear()
+        command(mut body, name, id)
+        mux.amf_null(mut body)
+        mux.amf_string(mut body, c.stream_key)
+        c.send(COMMAND_CSID, COMMAND, 0, 0, body)
+    }
+    body.clear()
+    command(mut body, "createStream", CREATE_STREAM_ID)
+    mux.amf_null(mut body)
+    c.send(COMMAND_CSID, COMMAND, 0, 0, body)
+}
+
+priv fn Client.publish(mut c: Client) {
+    let body: Vec<u8> = []
+    command(mut body, "publish", 5.0)
+    mux.amf_null(mut body)
+    mux.amf_string(mut body, c.stream_key)
+    mux.amf_string(mut body, "live")
+    c.send(COMMAND_CSID, COMMAND, c.stream_id, 0, body)
+}
+
+/// Sends a protocol control message with one 32-bit value.
+priv fn Client.control(mut c: Client, kind: u8, value: u32) {
+    let body: Vec<u8> = []
+    body.push_u32_be(value)
+    c.send(CONTROL_CSID, kind, 0, 0, body)
+}
+
+/// Cuts one message into chunks at the end of the output.
+priv fn Client.send(mut c: Client, csid: u8, kind: u8, stream: u32, ts: u32, body: [u8]) {
+    let last = c.sent[csid.to_u64()]
+    let size = body.len().to_u32()
+    // A full header restates the absolute time; after it only the difference is sent.
+    let format = if !last.used || last.stream != stream || ts < last.ts { 0u8 }
+        else if last.size != size || last.kind != kind { 1u8 }
+        else { 2u8 }
+    let time = if format == 0 { ts } else { ts - last.ts }
+    let extended = time >= 0xff_ffff
+    c.out.reserve_u8(body.len() + (body.len() / c.out_chunk + 1) * 5 + 16)
+    c.out.push_byte(format << 6 | csid)
+    c.out.push_u24_be(if extended { 0xff_ffff } else { time })
+    if format < 2 {
+        c.out.push_u24_be(size)
+        c.out.push_byte(kind)
+    }
+    if format == 0 { c.out.push_u32_le(stream) }
+    if extended { c.out.push_u32_be(time) }
+    let at = 0u64
+    while true {
+        let end = std.num.min(at + c.out_chunk, body.len())
+        c.out.push_bytes(body[at..end])
+        at = end
+        if at == body.len() { break }
+        c.out.push_byte(0xc0 | csid)
+        if extended { c.out.push_u32_be(time) }
+    }
+    c.sent[csid.to_u64()] = Sent { used: true, ts, size, kind, stream }
+}

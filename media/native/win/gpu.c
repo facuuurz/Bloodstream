@@ -18,7 +18,8 @@ static const char HLSL[] =
 "  float2 r = float2(l.x * rot.x - l.y * rot.y, l.x * rot.y + l.y * rot.x) + box.xy;\n"
 "  v.p = float4(r.x / rot.z * 2 - 1, 1 - r.y / rot.w * 2, 0, 1); return v; }\n"
 "float4 tap(float2 uv) { float2 a = ddx(uv) * 0.25, b = ddy(uv) * 0.25;\n"
-"  return prm.z >= 1 ? (t.Sample(s, uv + a + b) + t.Sample(s, uv + a - b) + t.Sample(s, uv - a + b) + t.Sample(s, uv - a - b)) * 0.25 : t.Sample(s, uv); }\n"
+"  [branch] if (prm.z < 1) return t.SampleLevel(s, uv, 0);\n"
+"  return (t.SampleLevel(s, uv + a + b, 0) + t.SampleLevel(s, uv + a - b, 0) + t.SampleLevel(s, uv - a + b, 0) + t.SampleLevel(s, uv - a - b, 0)) * 0.25; }\n"
 "float4 ps(V v) : SV_Target { float2 h = box.zw * 0.5; float r = min(prm.x, min(h.x, h.y));\n"
 "  float2 d = abs(v.q) - h + r; float sd = length(max(d, 0)) + min(max(d.x, d.y), 0) - r;\n"
 "  float cov = saturate(0.5 - sd); if (prm.y > 0) cov *= saturate(sd + prm.y + 0.5);\n"
@@ -166,7 +167,7 @@ static void draw(const Cb *c, ID3D11ShaderResourceView *srv) {
 // Full-target pass: mode 0 copies, 1 writes BT.709 luma, 2 interleaved chroma. `sx` is source pixels per target pixel.
 void draw_plane(ID3D11RenderTargetView *rtv, UINT w, UINT h, ID3D11ShaderResourceView *srv, int mode, float sx, float sy) {
     begin(rtv, w, h, g_plane[mode], false);
-    Cb c = { { w * 0.5f, h * 0.5f, (float)w, (float)h }, { 1, 0, (float)w, (float)h }, { 0, 0, 1, 1 }, { 1, 1, 1, 1 }, { 0, 0, sx > 1.3f || sy > 1.3f ? 1.0f : 0.0f, 0 }, { 0, 1 } };
+    Cb c = { { w * 0.5f, h * 0.5f, (float)w, (float)h }, { 1, 0, (float)w, (float)h }, { 0, 0, 1, 1 }, { 1, 1, 1, 1 }, { 0, 0, sx > 2.05f || sy > 2.05f ? 1.0f : 0.0f, 0 }, { 0, 1 } };
     draw(&c, srv);
 }
 
@@ -175,15 +176,22 @@ int32_t bobs_compose(uint32_t t, const bobs_layer *l, size_t n) {
     if (!g_canvas[t].rtv) return fail(-1, "no canvas");
     const float black[4] = { 0, 0, 0, 1 };
     begin(g_canvas[t].rtv, g_cw, g_ch, g_ps, true);
+    bool was_plain = false;
     ID3D11DeviceContext_ClearRenderTargetView(G.ctx, g_canvas[t].rtv, black);
     for (size_t i = 0; i < n; i++, l++) {
         bool solid = (l->flags & (BOBS_SOLID | BOBS_RING)) != 0; const Src *s = NULL;
         if (!solid) { if (!l->tex || l->tex > MAX_SRC || !g_src[l->tex].used || !g_src[l->tex].srv) continue; s = &g_src[l->tex]; }
         if (!(l->w > 0) || !(l->h > 0)) continue;
         float du = s ? (l->u1 - l->u0) * (float)s->w / l->w : 0, dv = s ? (l->v1 - l->v0) * (float)s->h / l->h : 0;
-        bool shrink = du > 1.3f || du < -1.3f || dv > 1.3f || dv < -1.3f;
+        bool shrink = du > 2.05f || du < -2.05f || dv > 2.05f || dv < -2.05f; // bilinear alone covers 2:1
+        bool plain = s && s->opaque && l->radius <= 0 && l->sin == 0 && l->a >= 1 && l->r >= 1 && l->g >= 1 && l->b >= 1 && !shrink; // the usual full-frame capture: no blending, no edge maths
         Cb c = { { l->cx, l->cy, l->w, l->h }, { l->cos, l->sin, (float)g_cw, (float)g_ch }, { l->u0, l->v0, l->u1, l->v1 }, { l->r, l->g, l->b, l->a },
-                 { l->radius, (l->flags & BOBS_RING) ? (l->stroke > 0.5f ? l->stroke : 0.5f) : 0, shrink ? 1.0f : 0.0f, s && s->opaque ? 1.0f : 0.0f }, { solid ? 1.0f : 0.0f } };
+                 { l->radius, (l->flags & BOBS_RING) ? (l->stroke > 0.5f ? l->stroke : 0.5f) : 0, shrink ? 1.0f : 0.0f, s && s->opaque ? 1.0f : 0.0f }, { solid ? 1.0f : 0.0f, plain ? 1.0f : 0.0f } };
+        if (plain != was_plain) {
+            ID3D11DeviceContext_PSSetShader(G.ctx, plain ? g_plane[0] : g_ps, NULL, 0);
+            ID3D11DeviceContext_OMSetBlendState(G.ctx, plain ? g_noblend : g_blend, NULL, 0xffffffffu);
+            was_plain = plain;
+        }
         draw(&c, s ? s->srv : NULL);
     }
     return 0;

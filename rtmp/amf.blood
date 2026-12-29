@@ -1,0 +1,92 @@
+namespace rtmp
+
+// Reading AMF0 from the server. Every reader leaves `at` alone unless it succeeds.
+
+/// Deepest nesting followed; real replies use two levels.
+priv const MAX_DEPTH: u64 = 16
+
+priv fn read_number(d: [u8], mut at: u64) -> Option<f64> {
+    if d.len() - at < 9 || d[at] != 0 { return .None }
+    let x = std.f64.from_bits(std.bytes.load_u64_be(d, at + 1))
+    at += 9
+    .Some(x)
+}
+
+/// A short or long string value.
+priv fn read_string(d: [u8], mut at: u64) -> Option<str> {
+    if at >= d.len() { return .None }
+    let wide = d[at] == 12
+    if !wide && d[at] != 2 { return .None }
+    let cursor = at + 1
+    let text = read_text(d, mut cursor, wide)?
+    at = cursor
+    .Some(text)
+}
+
+/// Length-prefixed text without a type marker. Bytes that are not UTF-8 become replacement characters.
+priv fn read_text(d: [u8], mut at: u64, wide: bool) -> Option<str> {
+    let prefix = if wide { 4u64 } else { 2u64 }
+    if d.len() - at < prefix { return .None }
+    let size = if wide { std.bytes.load_u32_be(d, at).to_u64() } else { std.bytes.load_u16_be(d, at).to_u64() }
+    if d.len() - at - prefix < size { return .None }
+    let from = at + prefix
+    at = from + size
+    .Some(std.text.from_utf8_lossy(d[from..from + size]))
+}
+
+/// Moves past one value of any type. False if it is cut short or unknown.
+priv fn skip_value(d: [u8], mut at: u64, depth: u64) -> bool {
+    if at >= d.len() || depth > MAX_DEPTH { return false }
+    let kind = d[at]
+    let cursor = at + 1
+    let fixed = match kind { 0 => 8u64, 1 => 1, 5 | 6 | 13 => 0, 7 => 2, 11 => 10, _ => std.u64.MAX }
+    if fixed != std.u64.MAX {
+        if d.len() - cursor < fixed { return false }
+        cursor += fixed
+    } else if kind == 2 || kind == 12 || kind == 15 {
+        if read_text(d, mut cursor, kind != 2).is_none() { return false }
+    } else if kind == 3 || kind == 8 || kind == 16 {
+        if kind == 8 {
+            if d.len() - cursor < 4 { return false }
+            cursor += 4
+        }
+        if kind == 16 && read_text(d, mut cursor, false).is_none() { return false }
+        while true {
+            let .Some(key) = read_text(d, mut cursor, false) else { return false }
+            if key.is_empty() && cursor < d.len() && d[cursor] == 9 {
+                cursor += 1
+                break
+            }
+            if !skip_value(d, mut cursor, depth + 1) { return false }
+        }
+    } else if kind == 10 {
+        if d.len() - cursor < 4 { return false }
+        let count = std.bytes.load_u32_be(d, cursor)
+        cursor += 4
+        for _ in 0..count {
+            if !skip_value(d, mut cursor, depth + 1) { return false }
+        }
+    } else {
+        return false
+    }
+    at = cursor
+    true
+}
+
+/// The text property `name` of the first object among the values from `from` on that has it.
+priv fn property(d: [u8], from: u64, name: str) -> Option<str> {
+    let at = from
+    while at < d.len() {
+        if d[at] == 3 || d[at] == 8 {
+            let cursor = at + if d[at] == 8 { 5u64 } else { 1u64 }
+            while cursor < d.len() {
+                let key = read_text(d, mut cursor, false)?
+                if key.is_empty() { break }
+                if key == name { return read_string(d, mut cursor) }
+                if !skip_value(d, mut cursor, 1) { return .None }
+            }
+        }
+        if !skip_value(d, mut at, 0) { return .None }
+    }
+    .None
+}

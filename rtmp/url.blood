@@ -1,0 +1,54 @@
+namespace rtmp
+
+/// Where to publish. `stream` is the last path segment when there is more than one, and is often the secret
+/// stream key, so this type has no text form.
+pub struct Url { tls: bool, host: str, port: u16, app: str, stream: str }
+
+/// Parses `rtmp://host[:port]/app[/stream]` and `rtmps://`. An app may contain slashes; a query stays
+/// with the part it follows. `.None` for other schemes, user names, and URLs without a host or an app.
+pub fn parse_url(url: str) -> Option<rtmp.Url> {
+    let text: view str = std.text.trim(url)
+    let split = text.find("://") ?? 0
+    if split == 0 { return .None }
+    let scheme = text[..split].lower()
+    let tls = scheme == "rtmps"
+    if !tls && scheme != "rtmp" { return .None }
+
+    let rest: view str = text[split + 3..]
+    let slash = rest.find("/") ?? rest.len()
+    if slash == rest.len() { return .None }
+    let authority: view str = rest[..slash]
+    if authority.contains("@") { return .None }
+    // An IPv6 address has its own colons, inside brackets.
+    let bracketed = authority.starts_with("[")
+    let host_end = if bracketed { authority.find("]") ?? authority.len() } else { authority.find(":") ?? authority.len() }
+    let host_from = if bracketed { 1u64 } else { 0u64 }
+    if host_end <= host_from || (bracketed && host_end == authority.len()) { return .None }
+    let host = authority[host_from..host_end].clone()
+    let after: view str = authority[if bracketed { host_end + 1 } else { host_end }..]
+    let port = if tls { 443u16 } else { 1935u16 }
+    if !after.is_empty() {
+        if !after.starts_with(":") { return .None }
+        let n = std.num.parse_u64(after[1..]) ?? 0
+        if n == 0 || n > 65_535 { return .None }
+        port = n.to_u16()
+    }
+
+    let path: view str = rest[slash + 1..]
+    let query = path.find("?") ?? path.len()
+    let cut = last_slash(path[..query])
+    let app = if cut is .Some(at) { path[..at].clone() } else { path.to_owned() }
+    let stream = if cut is .Some(at) { path[at + 1..].clone() } else { "" }
+    if app.is_empty() { return .None }
+    .Some(Url { tls, host, port, app, stream })
+}
+
+/// The URL that a `connect` command names, without the stream.
+pub fn Url.tc_url(u: rtmp.Url) -> str {
+    let scheme = if u.tls { "rtmps" } else { "rtmp" }
+    let host = if u.host.contains(":") { "[${u.host}]" } else { u.host.clone() }
+    let standard = if u.tls { 443u16 } else { 1935u16 }
+    if u.port == standard { "$scheme://$host/${u.app}" } else { "$scheme://$host:${u.port}/${u.app}" }
+}
+
+priv fn last_slash(s: str) -> Option<u64> { std.bytes.rfind_byte(s, '/') }
