@@ -66,3 +66,9 @@ About 9,300 lines of Blood hold the editor, engine, audio chain, containers, RTM
 - Blood is a pre-alpha language, pinned here to version 0.0.26.
 
 [What is tested and how](TESTING.md) · [Measurements](BENCHMARKS.md) · [Roadmap](ROADMAP.md) · [Research](RESEARCH.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+## License
+
+[MIT](LICENSE): use it, change it, share it and sell it, as long as the copyright notice stays. What it contains from others is in the [third-party notices](THIRD_PARTY_NOTICES.md).
+
+Blood OBS is an independent project. It shares no code with OBS Studio and is not affiliated with or endorsed by the OBS Project.

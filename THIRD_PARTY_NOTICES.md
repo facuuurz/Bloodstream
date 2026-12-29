@@ -1,6 +1,6 @@
 # Third-party notices
 
-Blood OBS ships as one executable. This lists what is inside it and what it uses from the system.
+Blood OBS itself is released under the [MIT License](LICENSE) and ships as one executable. This lists what is inside it and what it uses from the system.
 
 ## Compiled into the program
 
@@ -10,27 +10,8 @@ Blood OBS ships as one executable. This lists what is inside it and what it uses
 | `pkg/ui`, `ui.tokens`, `motion` from the Blood repository (Anomaly) | Window, layout, text and drawing | MIT |
 
 Blood's own sources include tables and algorithms from other projects (among them Unicode data, musl and FDLIBM).
-Their notices are in the Blood repository's
-[THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/main/THIRD-PARTY-NOTICES.md).
-
-```
-MIT License
-
-Copyright (c) 2026 Anomaly
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
-rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
-Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
-WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
+Blood's license, all of those notices and the Unicode license are copied unchanged in `licenses/blood/`, here and in the
+download. Not everything they list is compiled into Blood OBS.
 
 ## Used from Windows, not shipped
 

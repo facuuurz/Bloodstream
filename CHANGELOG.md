@@ -4,6 +4,7 @@
 
 In `main`, not in the 0.1.0 download.
 
+- MIT License
 - Video files play with their sound. On Windows one of two runs passed (sound and picture 20 to 60 ms apart); in the other the video did not open. Picture and sound now open one after the other, which has not run on Windows yet. The sound thread alone passed under Wine: right pitch, within 35 ms, three loops
 - A normal MP4 cut off by a crash still plays, up to its last two seconds. Checked on Linux by killing the process; not run on Windows yet
 - When the computer sleeps or freezes for more than a second, that time is left out of files and streams. Before, the picture froze for as long as it lasted and the sound had a hole. Checked on Linux by suspending the process

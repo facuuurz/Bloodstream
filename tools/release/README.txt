@@ -27,5 +27,8 @@ SOMETHING WRONG?
   The first lists graphics card, screens, cameras, microphones and encoders.
   The second shows what the microphone and the speakers hear for 20 seconds.
 
+Free and open source under the MIT License: see LICENSE.txt. Not affiliated with
+the OBS Project.
+
 This is an early preview. It was tested on Windows machines without a graphics
 card, sound card or camera. See TESTING.md in the repository.

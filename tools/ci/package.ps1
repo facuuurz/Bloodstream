@@ -3,6 +3,7 @@ param([string]$Exe, [string]$Version)
 $ErrorActionPreference = "Stop"
 $n = "Blood-OBS-$Version-windows-x64"; New-Item -ItemType Directory -Force "pkg/$n", out | Out-Null
 Copy-Item $Exe "pkg/$n/Blood OBS.exe"; Copy-Item tools/release/README.txt, CHANGELOG.md, THIRD_PARTY_NOTICES.md "pkg/$n"
+Copy-Item LICENSE "pkg/$n/LICENSE.txt"; Copy-Item licenses "pkg/$n/licenses" -Recurse
 Compress-Archive "pkg/$n" "out/$n.zip" -CompressionLevel Optimal -Force
 "$((Get-FileHash "out/$n.zip").Hash.ToLower())  $n.zip" | Set-Content out/SHA256SUMS.txt
 "exe bytes $((Get-Item $Exe).Length)  zip bytes $((Get-Item "out/$n.zip").Length)"
