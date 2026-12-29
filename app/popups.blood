@@ -253,7 +253,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
         v.row("tabs", ui.Box { gap: 4.0 }) { mut v =>
             for t in tabs { button(mut v, t.1, t.1, if a.tab == t.0 { .On } else { .Plain }, .Hug, .Settings(t.0)) }
         }
-        v.col("body", ui.Box { h: fixed(330.0), gap: if a.tab == .Keys { 7.0 } else { 14.0 }, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+        v.col("body", ui.Box { h: fixed(340.0), gap: if a.tab == .Keys { 7.0 } else { 14.0 }, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
             if a.busy() && a.tab is .Output | .Video {
                 say(mut v, "busy", "Format changes apply once recording, streaming and the replay buffer stop.", 12.5, ui.FACE_REGULAR, AMBER())
             }
@@ -288,8 +288,9 @@ fn settings(a: App, mut v: ui.View<Msg>) {
                     if !names.is_empty() { options(mut v, "e", "H.264 encoder", names, on) { i => .SetEncoder(i) } }
                 }
                 .Effects => {
-                    toggle(mut v, "zoom", "Zoom to clicks", a.set.zoom, .Zoom(!a.set.zoom))
-                    say(mut v, "zn", "The picture glides in where you click and back out when you stop.", 12.0, ui.FACE_REGULAR, FAINT())
+                    let on: u64 = if !a.set.cursor_fx && !a.set.zoom && !a.set.keys { 0u64 } else if a.set.cursor_fx && a.set.zoom { if a.set.keys { 2u64 } else { 1u64 } } else { 9u64 }
+                    options(mut v, "preset", "Preset", ["Plain", "Tutorial", "Code demo"], on) { i => .Preset(i) }
+                    toggle(mut v, "zoom", "Zoom to clicks: glides in where you click and back out when you stop", a.set.zoom, .Zoom(!a.set.zoom))
                     toggle(mut v, "cur", "Highlight cursor and clicks", a.set.cursor_fx, .Cursor(!a.set.cursor_fx))
                     toggle(mut v, "keys", "Show keyboard shortcuts", a.set.keys, .Keys(!a.set.keys))
                     say(mut v, "kn", "Only combinations with Ctrl, Alt or Win appear. Normal typing is never shown.", 12.0, ui.FACE_REGULAR, FAINT())

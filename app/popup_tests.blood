@@ -115,3 +115,13 @@ test "a channel can move to another device without losing its settings" {
     go(mut a, .Device { mic: true, ix: 0u64 })
     assert a.p.channels.len() == 3u64
 }
+
+test "effect presets switch the effects as a set" {
+    let a = with_screen()
+    go(mut a, .Preset(2u64))
+    assert a.set.zoom && a.set.keys && a.set.cursor_fx
+    go(mut a, .Preset(1u64))
+    assert a.set.zoom && !a.set.keys
+    go(mut a, .Preset(0u64))
+    assert !a.set.zoom && !a.set.cursor_fx
+}

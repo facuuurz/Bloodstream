@@ -102,6 +102,8 @@ pub enum Msg {
     Cursor(bool)
     Zoom(bool)
     Keys(bool)
+    /// Screen effects as a set: 0 none, 1 for tutorials, 2 for code.
+    Preset(u64)
     Hotkeys(bool)
     Cloak(bool)
     Service(studio.StreamService)
@@ -462,6 +464,12 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Cursor(on) => { a.set.cursor_fx = on; a.effects() }
         .Zoom(on) => { a.set.zoom = on; a.effects() }
         .Keys(on) => { a.set.keys = on; a.effects() }
+        .Preset(i) => {
+            a.set.cursor_fx = i > 0
+            a.set.zoom = i > 0
+            a.set.keys = i == 2
+            a.effects()
+        }
         .Hotkeys(on) => { a.set.hotkeys = on; a.dirty = true }
         .Cloak(on) => { a.set.cloak = on; a.dirty = true; a.wishes.push(.Cloak) }
         .Service(s) => {
