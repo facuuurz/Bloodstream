@@ -42,7 +42,7 @@ proj = {"schema": 1, "name": "Sources", "canvas_w": W, "canvas_h": H, "program":
         "scenes": [{"id": 1, "name": "All", "hotkey": 0, "items": items}], "channels": [], "next_id": 100}
 path = os.path.join(out, "sources.json"); json.dump(proj, open(path, "w", encoding="utf-8"), ensure_ascii=False)
 rec = os.path.join(out, "sources.mp4")
-r = subprocess.run([exe, "record", rec, "--project", path, "--seconds", "6"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+r = subprocess.run([exe, "record", rec, "--project", path, "--seconds", "6"], capture_output=True, text=True, encoding="utf-8", errors="replace", env={**os.environ, "BLOOD_OBS_TRACE": "1"})
 print(r.stdout.strip(), r.stderr.strip())
 if r.returncode: sys.exit("recording failed")
 

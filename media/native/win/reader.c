@@ -75,6 +75,7 @@ static IMFSourceReader *open_reader(Reader *r) {
         hr = IMFSourceReader_SetCurrentMediaType(rd, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, t);
     }
     RELEASE(t); RELEASE(a); RELEASE(p.src);
+    trace("%s reader %ls: %08lx", r->file ? "file" : "camera", r->name, (unsigned long)hr);
     if (FAILED(hr)) { RELEASE(rd); fail_hr(r->file ? "Opening the video file" : "Opening the camera", hr); }
     return rd;
 }
@@ -107,7 +108,7 @@ static DWORD WINAPI reader_main(LPVOID arg) {
     while (rd && !r->quit) {
         DWORD fl = 0; LONGLONG ts = 0; IMFSample *s = NULL;
         HRESULT hr = IMFSourceReader_ReadSample(rd, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &fl, &ts, &s);
-        if (FAILED(hr) || (fl & MF_SOURCE_READERF_ERROR)) { r->lost = 1; break; }
+        if (FAILED(hr) || (fl & MF_SOURCE_READERF_ERROR)) { trace("reading a picture: %08lx, flags %lx", (unsigned long)hr, (unsigned long)fl); r->lost = 1; break; }
         if (fl & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) frame_size(rd, &w, &h, &stride);
         if (s) {
             if (r->file) { // play at the file's own pace
