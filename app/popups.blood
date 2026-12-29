@@ -86,7 +86,7 @@ fn popups(a: App, mut v: ui.View<Msg>, _w: f32, _h: f32) {
                 choice(mut v, 1u64, .Window, "Window", "One app, even when covered", 364.0, .Open(.Windows))
                 choice(mut v, 2u64, .Camera, "Webcam", "", 364.0, .Open(.Webcams))
                 choice(mut v, 3u64, .Image, "Image", "PNG, JPEG, BMP, GIF, TIFF", 364.0, .AskImage)
-                choice(mut v, 4u64, .Film, "Video file", "Plays in a loop, without sound", 364.0, .AskMedia)
+                choice(mut v, 4u64, .Film, "Video file", "MP4, MOV, MKV, AVI, WMV", 364.0, .AskMedia)
                 choice(mut v, 5u64, .Type, "Text", "", 364.0, .AddText)
                 choice(mut v, 6u64, .Fill, "Solid color", "", 364.0, .AddColor)
             }
@@ -161,7 +161,11 @@ fn props(a: App, mut v: ui.View<Msg>) {
                 v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another window", .Solid, .Hug, .Repick) }
             }
             .Webcam { .. } => v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another webcam", .Solid, .Hug, .Repick) }
-            .Media { looped, .. } => toggle(mut v, "loop", "Play again at the end", looped, .ItemLoop(!looped))
+            .Media { looped, .. } => {
+                toggle(mut v, "loop", "Play again at the end", looped, .ItemLoop(!looped))
+                labelled(mut v, "vl", "Sound", if it.volume < 0.005 { "Off" } else { "${(it.volume * 100.0 + 0.5).to_u32()}%" })
+                slider(mut v, "vs", "Sound", 424.0, it.volume, 0.0, 1.0, .ItemVolume(1.0)) { x => .ItemVolume(x) }
+            }
             .Text { text, font: face, size, rgba } => {
                 text_input(mut v, "text", "Text", text) { move s => .ItemText(move s) }
                 let on: u64 = 9

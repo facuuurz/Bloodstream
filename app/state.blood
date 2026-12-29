@@ -60,6 +60,7 @@ pub enum Msg {
     Repick
     SetKey(studio.Key)
     KeyAmount(f32)
+    ItemVolume(f32)
     FlipH
     FlipV
     ItemCursor(bool)
@@ -369,6 +370,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         }
         .SetKey(k) => { let n = if a.selected() is .Some(it) { it.key_amount } else { 0.5 }; a.p.set_key(sc, sel, k, n); a.changed("") }
         .KeyAmount(x) => { let k = if a.selected() is .Some(it) { it.key } else { studio.Key.Off }; a.p.set_key(sc, sel, k, x); a.changed("key$sel") }
+        .ItemVolume(x) => { a.p.set_volume(sc, sel, x); a.changed("volume$sel") }
         .FlipH => { let xf = a.xf_of(); a.p.set_transform(sc, sel, studio.Transform { flip_h: !xf.flip_h, ..xf }); a.changed("") }
         .FlipV => { let xf = a.xf_of(); a.p.set_transform(sc, sel, studio.Transform { flip_v: !xf.flip_v, ..xf }); a.changed("") }
         .ItemCursor(on) => match a.kind_of() {

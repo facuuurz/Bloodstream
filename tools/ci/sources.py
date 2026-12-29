@@ -2,7 +2,7 @@
 
 usage: python sources.py EXE OUTDIR [--window TITLE EXE]   (the window must be filled with pure blue)
 """
-import json, os, subprocess, sys
+import array, json, os, subprocess, sys
 
 exe, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 os.makedirs(out, exist_ok=True)
@@ -12,7 +12,8 @@ img, vid = os.path.join(out, "magenta é." + still), os.path.join(out, "clip.mp4
 run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0xFF00FF:s=400x300", "-frames:v", "1", img)
 # Two seconds of yellow then two of cyan: shows that the file plays, not just its first frame.
 run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0xFFFF00:s=640x360:r=30:d=2", "-f", "lavfi", "-i", "color=0x00FFFF:s=640x360:r=30:d=2",
-    "-filter_complex", "[0][1]concat=n=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", vid)
+    "-f", "lavfi", "-i", "sine=1000:r=44100:d=2,apad=whole_dur=4",
+    "-filter_complex", "[0][1]concat=n=2[v]", "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid) # the tone sounds only while the picture is yellow
 
 W, H = 1280, 720
 spots, items = {}, []
@@ -64,4 +65,12 @@ for name, (x, y, w, h, want) in spots.items():
     else: ok = all(abs(a - b) <= 14 for a, b in zip(seen[-1], want))
     bad += not ok
     print(f"{'ok ' if ok else 'BAD'} {name}: {seen if want == 'changes' else seen[-1]}" + ("" if ok else f" wanted {want}"))
+# The video's own sound: a tone that must start and stop with the color, in every pass of the loop.
+pcm = array.array("h", run("ffmpeg", "-v", "error", "-i", rec, "-ac", "1", "-ar", "8000", "-f", "s16le", "-")); step = 80
+loud = [max(map(abs, pcm[i:i + step]), default=0) > 1200 for i in range(0, len(pcm) - step, step)] # 10 ms each
+x, y, w, h, _ = spots["video"]; px = run("ffmpeg", "-v", "error", "-i", rec, "-vf", f"crop=16:16:{x + 40}:{y + 40},scale=1:1,fps=100", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+yellow = [px[i] > 128 for i in range(0, len(px), 3)]; edges = lambda v: [(i / 100, v[i]) for i in range(1, len(v)) if v[i] != v[i - 1]]
+E1, E2 = edges(yellow), edges(loud); gaps = [min(((t2 - t) * 1000 for t2, s2 in E2 if s2 == s), key=abs, default=9999) for t, s in E1 if .5 < t < 5.5]
+print("picture", E1, "\nsound  ", E2[:12], "\ngaps ms", [round(g) for g in gaps])
+if os.name == "nt" and (not gaps or max(map(abs, gaps)) > 90): bad += 1; print("BAD sound of the video")
 sys.exit(f"{bad} sources are wrong" if bad else print("all sources verified"))

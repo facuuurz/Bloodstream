@@ -127,6 +127,13 @@ uint32_t bobs_src_window(uint64_t hwnd, uint32_t cursor) {
     uint32_t i = alloc_src(S_WINDOW, (uint32_t)a.width, (uint32_t)a.height); if (i) { S[i].win = (Window)hwnd; S[i].opaque = true; } return i;
 }
 uint32_t bobs_src_webcam(const uint8_t *id, size_t n) { (void)id; (void)n; uint32_t i = alloc_src(S_PATTERN, 640, 360); if (i) S[i].opaque = true; return i; }
+size_t bobs_src_sound(uint32_t id, float *out, size_t cap) { // a steady 880 Hz tone
+    static uint64_t sent[MAX_SRC + 1]; static int64_t t0[MAX_SRC + 1]; if (!id || id > MAX_SRC || !S[id].used || S[id].kind != S_PATTERN || S[id].w != 1280) return 0;
+    if (!S[id].frames || !t0[id]) { t0[id] = bobs_now(); sent[id] = 0; S[id].frames++; }
+    uint64_t due = (uint64_t)((double)(bobs_now() - t0[id]) * 48e-6), n = due > sent[id] ? due - sent[id] : 0; if (n * 2 > cap) n = cap / 2;
+    for (uint64_t i = 0; i < n; i++) out[i * 2] = out[i * 2 + 1] = 0.25f * (float)sin(6.283185307 * 880 * (double)(sent[id] + i) / 48000);
+    sent[id] += n; return n * 2;
+}
 uint32_t bobs_src_media(const uint8_t *p, size_t n, uint32_t l) { (void)p; (void)n; (void)l; uint32_t i = alloc_src(S_PATTERN, 1280, 720); if (i) S[i].opaque = true; return i; }
 uint32_t bobs_src_image(const uint8_t *path, size_t n) { // binary PPM only
     char *p = cstr(path, n); FILE *f = fopen(p, "rb"); free(p); unsigned w = 0, h = 0, m = 0;

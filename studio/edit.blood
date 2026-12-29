@@ -330,6 +330,10 @@ pub fn Project.set_opacity(mut p: Project, scene: u64, item: u64, opacity: f32) 
     if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].opacity = clean(opacity, 0.0, 1.0, 1.0) }
 }
 
+pub fn Project.set_volume(mut p: Project, scene: u64, item: u64, volume: f32) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].volume = clean(volume, 0.0, 1.0, 1.0) }
+}
+
 pub fn Project.set_key(mut p: Project, scene: u64, item: u64, key: Key, amount: f32) {
     if p.item(scene, item) is .Some(at) {
         p.scenes[at.0].items[at.1].key = key

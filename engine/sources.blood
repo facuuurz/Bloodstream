@@ -142,6 +142,20 @@ pub fn Sources.missing(s: Sources, mut out: [u64; 16]) {
     }
 }
 
+/// Video files whose sound belongs in the mix, with their volume: those visible in the scene on air.
+pub fn Sources.clips(s: Sources, p: studio.Project, mut out: Vec<(u32, f32)>) {
+    out.clear()
+    let .Some(sc) = p.scene_view(p.program) else { return }
+    for it in sc.items {
+        if !(it.kind is .Media { .. }) || !it.visible { continue }
+        let tex = s.tex(it.id)
+        if tex == 0u32 { continue }
+        let known = false
+        for c in mut out { if c.0 == tex { known = true; c.1 = std.f32.max(c.1, it.volume) } }
+        if !known { out.push((tex, it.volume)) }
+    }
+}
+
 /// The monitor a display item captures, for mapping the pointer onto it.
 pub fn Sources.monitor(s: Sources, name: str) -> Option<(f32, f32, f32, f32)> {
     for m in s.monitors {

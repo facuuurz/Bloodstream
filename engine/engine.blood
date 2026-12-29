@@ -103,6 +103,7 @@ fn run_engine(
     let sec_t = start
     let sec_n: u32 = 0
     let layers: Vec<studio.Layer> = []
+    let clips: Vec<(u32, f32)> = []
     let a: Vec<studio.Layer> = []
     let b: Vec<studio.Layer> = []
     while !quit {
@@ -135,6 +136,8 @@ fn run_engine(
 
         // Audio in 1024-frame blocks against the same clock.
         e.mixer.capture(begun)
+        e.src.clips(e.p, mut clips)
+        e.mixer.capture_clips(clips)
         let due_blocks = (begun - start) * 48i64 / 1000000i64 / BLOCK.to_i64()
         if due_blocks - blocks > 20i64 { blocks = due_blocks - 1i64 }
         while blocks < due_blocks {

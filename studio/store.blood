@@ -144,6 +144,7 @@ priv fn write_item(mut o: Out, it: Item) {
     o.num("opacity", it.opacity)
     if it.key != .Off { o.text("key", if it.key == .Green { "green" } else { "blue" }) }
     o.num("key_amount", it.key_amount)
+    o.num("volume", it.volume)
     o.flag("visible", it.visible)
     o.flag("locked", it.locked)
     o.uint("native_w", it.native_w.to_u64())
@@ -335,6 +336,7 @@ priv fn read_item(n: std.json.DocNode) -> Option<Item> {
     let key = get_text(n, "key", "")
     it.key = if key == "green" { .Green } else if key == "blue" { .Blue } else { .Off }
     it.key_amount = get_f32(n, "key_amount", 0.5)
+    it.volume = get_f32(n, "volume", 1.0)
     it.visible = get_flag(n, "visible", true)
     it.locked = get_flag(n, "locked", false)
     it.native_w = get_u32(n, "native_w", 0)
@@ -504,6 +506,7 @@ priv fn repair_item(mut it: Item) {
     it.xf = clean_transform(it.xf)
     it.crop = clean_crop(it.crop)
     it.opacity = clean(it.opacity, 0.0, 1.0, 1.0)
+    it.volume = clean(it.volume, 0.0, 1.0, 1.0)
     it.key_amount = clean(it.key_amount, 0.0, 1.0, 0.5)
     it.radius = clean(it.radius, 0.0, MAX_COORD, 0.0)
     if it.other is .Some(t) { it.other = .Some(Turned { xf: clean_transform(t.xf), crop: clean_crop(t.crop), radius: clean(t.radius, 0.0, MAX_COORD, 0.0) }) }

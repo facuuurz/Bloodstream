@@ -18,7 +18,11 @@ struct Input {
     fed: bool = false
 }
 
+/// The sound of a video file on its way in or out of the mix.
+struct Clip { tex: u32, want: f32, gain: f32 = 0.0, clock: dsp.Clocked, wanted: bool = true }
+
 pub struct Mixer {
+    priv clips: Vec<Clip> = []
     priv inputs: Vec<Input> = []
     priv limiter: dsp.Limiter
     priv master: dsp.Meter
@@ -93,6 +97,29 @@ pub fn Mixer.capture(mut m: Mixer, now: i64) needs { media.Host } {
     }
 }
 
+/// Reads the video files on air. One that leaves fades out over a block.
+pub fn Mixer.capture_clips(mut m: Mixer, now: [(u32, f32)]) needs { media.Host } {
+    for c in mut m.clips { c.wanted = false }
+    for n in now {
+        let known = false
+        for c in mut m.clips { if c.tex == n.0 { known = true; c.wanted = true; c.want = n.1 } }
+        if !known { m.clips.push(Clip { tex: n.0, want: n.1, clock: dsp.Clocked.new(CUSHION) }) }
+    }
+    let i: u64 = 0
+    while i < m.clips.len() {
+        if !m.clips[i].wanted {
+            m.clips[i].want = 0.0
+            if m.clips[i].gain == 0.0 {
+                let _ = m.clips.remove(i) catch { std.NotFound {} => { break } }
+                continue
+            }
+        }
+        let n = std.num.min(media.Host.src_sound(m.clips[i].tex, mut m.raw), m.raw.len())
+        if n > 0u64 { m.clips[i].clock.push(m.raw.view_of()[0u64..n]) }
+        i += 1
+    }
+}
+
 /// Produces the next `BLOCK` frames of the programme mix.
 pub fn Mixer.next(mut m: Mixer) needs { media.Host } {
     dsp.silence(mut m.mix)
@@ -102,6 +129,18 @@ pub fn Mixer.next(mut m: Mixer) needs { media.Host } {
         s.strip.process(mut m.one)
         dsp.mix_into(mut m.mix, m.one)
         if s.monitor { dsp.mix_into(mut m.heard, m.one) }
+    }
+    for c in mut m.clips {
+        let _ = c.clock.pull(mut m.one)
+        // Volume moves in a straight line across the block, so a slider or a scene change never clicks.
+        let step = (c.want - c.gain) / BLOCK.to_f32()
+        for i in 0..BLOCK {
+            let g = c.gain + step * i.to_f32()
+            m.one[i * 2u64] = m.one[i * 2u64] * g
+            m.one[i * 2u64 + 1u64] = m.one[i * 2u64 + 1u64] * g
+        }
+        c.gain = c.want
+        dsp.mix_into(mut m.mix, m.one)
     }
     m.limiter.process(mut m.mix)
     m.master.feed(m.mix)
