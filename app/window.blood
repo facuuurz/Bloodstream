@@ -327,6 +327,8 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
         }
         if lite { scale *= 0.6 }
         scale *= a.view_z
+        // Every preview pixel is copied through memory, so a 4K screen gets a softer picture instead of a slower one.
+        scale = std.f32.min(scale, std.f32.max(1920.0 / pw, 1.0))
         let tw = std.num.min((pw * scale).to_u32() & 0xFFFFFFFEu32, a.p.canvas_w)
         let th = std.num.min((ph * scale).to_u32() & 0xFFFFFFFEu32, a.p.canvas_h)
         if tw != a.pv_w || th != a.pv_h {

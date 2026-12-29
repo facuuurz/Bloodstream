@@ -19,7 +19,7 @@ function Live($name, $url) {
 }
 Live "rtmp" "rtmp://127.0.0.1:19350/live"
 "--- certificate nobody trusts"
-$out = & $exe stream rtmps://localhost:19443/live --key K1 --seconds 3 | Out-String; $out
+$out = & $exe stream rtmps://localhost:19443/live --key K1 --seconds 15 | Out-String; $out
 if ($LASTEXITCODE -eq 0 -or $out -notmatch "not trusted") { $bad += "an untrusted certificate was not refused" }
 Import-Certificate -FilePath "$tmp\c.pem" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Live "rtmps" "rtmps://localhost:19443/live"

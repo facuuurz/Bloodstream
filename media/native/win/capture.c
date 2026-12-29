@@ -190,7 +190,8 @@ static bool dup_start(Src *s, HMONITOR mon) {
     if (SUCCEEDED(ID3D11Device_QueryInterface(G.dev, &IID_IDXGIDevice, (void **)&dx)) && SUCCEEDED(IDXGIDevice_GetAdapter(dx, &ad))) {
         for (UINT i = 0; !c->out && IDXGIAdapter_EnumOutputs(ad, i, &o) == S_OK; i++) {
             DXGI_OUTPUT_DESC d; IDXGIOutput_GetDesc(o, &d);
-            if (d.Monitor == mon) { c->desk = d.DesktopCoordinates; IDXGIOutput_QueryInterface(o, &IID_IDXGIOutput1, (void **)&c->out); }
+            if (d.Monitor == mon && d.Rotation <= DXGI_MODE_ROTATION_IDENTITY) { // turned screens arrive sideways: leave them to WGC
+                c->desk = d.DesktopCoordinates; IDXGIOutput_QueryInterface(o, &IID_IDXGIOutput1, (void **)&c->out); }
             RELEASE(o);
         }
         if (c->out) hr = IDXGIOutput1_DuplicateOutput(c->out, (IUnknown *)G.dev, &c->dup);
