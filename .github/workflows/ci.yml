@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/try"]
   workflow_dispatch:
 concurrency:
   group: ci-${{ github.ref }}

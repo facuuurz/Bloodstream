@@ -6,7 +6,9 @@ Copy-Item $Exe "pkg/$n/Blood OBS.exe"; Copy-Item README.md, CHANGELOG.md, TESTIN
 Compress-Archive "pkg/$n" "out/$n.zip" -CompressionLevel Optimal -Force
 "$((Get-FileHash "out/$n.zip").Hash.ToLower())  $n.zip" | Set-Content out/SHA256SUMS.txt
 "exe bytes $((Get-Item $Exe).Length)  zip bytes $((Get-Item "out/$n.zip").Length)"
-"needs: " + ((& "$env:VCToolsInstallDir/bin/Hostx64/x64/dumpbin.exe" /nologo /dependents $Exe | Select-String "^\s+(\S+\.dll)\s*$" | ForEach-Object { $_.Matches[0].Groups[1].Value }) -join " ")
+$needs = & "$env:VCToolsInstallDir/bin/Hostx64/x64/dumpbin.exe" /nologo /dependents $Exe | Select-String "^\s+(\S+\.dll)\s*$" | ForEach-Object { $_.Matches[0].Groups[1].Value }
+"needs: $($needs -join ' ')"
+if ($needs -match "vcruntime|msvcp") { throw "a clean Windows does not have $($needs -match 'vcruntime|msvcp')" }
 Expand-Archive "out/$n.zip" check -Force; $run = "check/$n/Blood OBS.exe"
 & $run record check/smoke.mp4 --seconds 4
 if ($LASTEXITCODE) { throw "the packaged program could not record" }
