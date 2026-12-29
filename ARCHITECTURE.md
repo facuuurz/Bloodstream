@@ -49,6 +49,7 @@ network only the uplink. When the encoder falls behind, the engine drops the fra
 
 ## Failure
 
+- When the engine finds itself more than a second late, it takes that time out of the clock that pictures and sound share, so files, streams and replays go on without a hole.
 - A recording interrupted by a crash stays playable in every format, up to its last whole group of pictures (two seconds). MP4 grows as fragments; finishing it writes the classic index and one header that hides the fragments.
 - A lost source (unplugged camera, closed window, locked desktop) is retried every two seconds.
 - A lost connection is retried up to 20 times while recording continues.

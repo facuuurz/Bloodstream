@@ -234,6 +234,7 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
                     print("stream ended\t$why")
                     bad = true
                 }
+                .Note { text } => print("note\t$text")
                 .Problem { text } => {
                     print("problem\t$text")
                     bad = started && !o.air

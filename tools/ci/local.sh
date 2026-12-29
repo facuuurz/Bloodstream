@@ -10,5 +10,7 @@ serve $d/a.flv & sleep 1; $exe stream rtmp://127.0.0.1:19550/live --key K --seco
 $exe stream rtmp://127.0.0.1:19550/live --key K --seconds 16 >$d/log 2>/dev/null; wait; grep -o "retries [0-9]*" $d/log; judge "stream after the server died" "$(frames $d/b2.flv)" 60
 for c in mkv fmp4 mp4; do $exe record $d/k.$c --container $c --seconds 30 >/dev/null 2>&1 & p=$!; sleep 7; kill -9 $p; wait $p 2>/dev/null; judge "killed while recording $c" "$(frames $d/k.$c)" 90; done
 $exe record $d/p.mp4 --seconds 8 --pause 2,5 >/dev/null 2>&1; judge "pause leaves 5 s" "$(frames $d/p.mp4)" 140
+set +m; $exe record $d/z.mp4 --seconds 20 >/dev/null 2>&1 & p=$!; sleep 6; kill -STOP $p; sleep 8; kill -CONT $p; wait $p; judge "a freeze of 8 s is left out" "$(frames $d/z.mp4)" 300
+for s in v a; do ffprobe -v error -select_streams $s -show_entries packet=pts_time -of csv=p=0 $d/z.mp4 | tr -d , | awk 'NR>1 && $1-p>.2 {exit 1} {p=$1}' || { echo "FAIL hole after a freeze ($s)"; fail=1; }; done
 ffmpeg -v error -i $d/p.mp4 -f null - 2>&1 | grep -q . && { echo "FAIL decoding"; fail=1; }
 rm -rf $d; [ $fail = 0 ] && echo "all local checks passed"; exit $fail

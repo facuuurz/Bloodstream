@@ -61,6 +61,8 @@ struct Engine {
     out: Outputs = Outputs {}
     /// Encoder clock zero and whether frames are being submitted.
     t0: i64 = 0
+    /// Encoder time before which sound was already sent.
+    heard: i64 = 0
     encoding: bool = false
     audio_sent: bool = false
     /// The scene leaving the screen during a transition.
@@ -124,10 +126,20 @@ fn run_engine(
 
         // Wait for this frame's time; skip frames already missed.
         let due = origin + tick * 1000000000i64 / fps.to_i64()
-        let now = media.Host.now()
-        if now < due { media.Host.wait_until(due) } else {
-            let late = (now - due) * fps.to_i64() / 1000000000i64
-            if late > 0 { st.lagged += late.to_u64(); tick += late }
+        if media.Host.now() < due { media.Host.wait_until(due) }
+        let late = (media.Host.now() - due) * fps.to_i64() / 1000000000i64
+        if late > 0 {
+            tick += late
+            if late < fps.to_i64() { st.lagged += late.to_u64() } else {
+                // The program stood still, for example because the computer slept. That time is taken out of the
+                // clock that pictures and sound share, so files and streams go on without a hole.
+                let gone = origin + tick * 1000000000i64 / fps.to_i64() - due
+                e.t0 += gone
+                blocks = std.num.max(blocks, (media.Host.now() - start) * 48i64 / 1000000i64 / BLOCK.to_i64() - 1i64)
+                if gone > secs_ns(5u32) && e.heard > 0i64 && (e.out.file || e.out.stream) {
+                    let _ = events.try_send(.Note { text: "Everything stood still for ${gone / 1000000000i64} s. That time was left out" })
+                }
+            }
         }
         let t = origin + tick * 1000000000i64 / fps.to_i64()
         tick += 1
@@ -145,12 +157,12 @@ fn run_engine(
         e.src.clips(e.p, mut clips)
         e.mixer.capture_clips(clips)
         let due_blocks = (begun - start) * 48i64 / 1000000i64 / BLOCK.to_i64()
-        if due_blocks - blocks > 20i64 { blocks = due_blocks - 1i64 }
         while blocks < due_blocks {
             e.mixer.next()
             if e.encoding {
                 let at = start + blocks * BLOCK.to_i64() * 1000000i64 / 48i64 - e.mixer.latency_ns() - e.t0
-                if at >= 0i64 { let _ = media.Host.aenc_push(e.mixer.pcm(), at) }
+                // After a stall the first block may overlap the last one sent.
+                if at >= e.heard { let _ = media.Host.aenc_push(e.mixer.pcm(), at); e.heard = at + 10666666i64 }
             }
             blocks += 1
         }
@@ -293,6 +305,7 @@ fn Engine.update_encoder(mut e: Engine, jobs: std.sync.Channel<Job>, events: std
         let _ = jobs.send(.Begin { f })
         if e.out.replay > 0u32 { let _ = jobs.send(.Replay { seconds: e.out.replay }) }
         e.t0 = t
+        e.heard = 0
         e.encoding = true
     } else if !want && e.encoding {
         media.Host.venc_eos()

@@ -38,6 +38,8 @@ pub enum Event {
     FileDone { path: str, ms: i64, bytes: u64 }
     ReplaySaved { path: str, ms: i64 }
     Problem { text: str }
+    /// Something worth telling that stops nothing.
+    Note { text: str }
     /// The stream could not start or gave up reconnecting.
     StreamEnded { why: str }
 }

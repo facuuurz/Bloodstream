@@ -209,6 +209,7 @@ fn hear(mut a: App, ev: engine.Event) {
         .FileDone { path, ms, bytes } => if !a.toast.bad || a.toast.until < a.now { a.say("Saved ${file_title(path)}  (${clock(ms)}, ${one(bytes.to_f32() / 1048576.0)} MB)", false) }
         .ReplaySaved { path, ms } => a.say("Saved the last ${ms / 1000i64} s as ${file_title(path)}", false)
         .Problem { text } => a.say(text, true)
+        .Note { text } => a.say(text, false)
         .StreamEnded { why } => {
             a.out.push(.StopStream)
             a.say("Streaming stopped: $why", true)
