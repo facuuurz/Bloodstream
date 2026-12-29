@@ -3,6 +3,7 @@ namespace app
 
 const HELP: str = "blood-obs                       open the studio
 blood-obs record OUT [options]  record without a window
+blood-obs stream URL [options]   publish to an RTMP server without a window
 blood-obs devices               list monitors, windows, cameras, audio devices and encoders
 
   --seconds N      length (default 5)
@@ -12,12 +13,16 @@ blood-obs devices               list monitors, windows, cameras, audio devices a
   --container C    mp4, mkv or fmp4 (default mp4)
   --pause A,B      pause at A s and resume at B s of wall time
   --replay N       keep a replay buffer of N s and save it next to OUT at the end
+  --key K          stream key, when URL does not end with it
   --fx             cursor effects, auto-zoom and shortcut labels
   --software       use the software renderer
 "
 
 struct Opts {
     out: str = ""
+    /// Publish to `out` instead of writing a file.
+    air: bool = false
+    key: str = ""
     seconds: u32 = 5
     w: u32 = 1280
     h: u32 = 720
@@ -44,7 +49,7 @@ fn pair(s: str, sep: str) -> (u32, u32) {
 }
 
 fn parse(args: [str]) -> Opts {
-    let o = Opts {}
+    let o = Opts { air: args[0] == "stream" }
     if args.len() > 1u64 { o.out = args[1].clone() }
     let i: u64 = 2
     while i < args.len() {
@@ -54,6 +59,7 @@ fn parse(args: [str]) -> Opts {
         else if args[i] == "--fps" { o.fps = number(next) }
         else if args[i] == "--kbps" { o.kbps = number(next) }
         else if args[i] == "--replay" { o.replay = number(next) }
+        else if args[i] == "--key" { o.key = next }
         else if args[i] == "--pause" { o.pause = .Some(pair(next, ",")) }
         else if args[i] == "--size" {
             let p = pair(next, "x")
@@ -81,9 +87,9 @@ fn devices() -> u8 needs { std.sys.Stdio, media.Host } {
     0u8
 }
 
-fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, media.Host, std.tasks.Tasks } {
+fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, media.Host, std.tasks.Tasks } {
     if args[0] == "devices" { return devices() }
-    if args[0] != "record" || args.len() < 2u64 {
+    if (args[0] != "record" && args[0] != "stream") || args.len() < 2u64 {
         say(HELP)
         return if args[0] == "help" { 0u8 } else { 2u8 }
     }
@@ -124,9 +130,13 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
                     done = true
                 }
                 .ReplaySaved { path, ms } => say("replay\t$path\t${ms} ms")
+                .StreamEnded { why } => {
+                    say("stream ended\t$why")
+                    bad = true
+                }
                 .Problem { text } => {
                     say("problem\t$text")
-                    bad = started
+                    bad = started && !o.air
                 }
             }
         }
@@ -134,7 +144,7 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
         if !started && (live || now - t0 > 3000000000i64) {
             started = true
             begun = now
-            l.send(.StartFile { path: o.out.clone(), container: o.container })
+            if o.air { l.send(.StartStream { url: o.out.clone(), key: o.key.clone() }) } else { l.send(.StartFile { path: o.out.clone(), container: o.container }) }
         }
         if !started { continue }
         let at = now - begun
@@ -147,7 +157,13 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
             if o.replay > 0u32 { l.send(.SaveReplay { path: "${o.out}.replay.mp4" }) }
             let s = l.status()
             say("frames ${s.frames} fps ${s.fps}/${s.target_fps} lagged ${s.lagged} dropped ${s.dropped} render ${s.render_us} us encoder ${media.encoder_name()}")
-            l.send(.StopFile)
+            if o.air {
+                let u = l.stream()
+                say("stream live ${u.link == .Live} ${u.kbps} kbps dropped ${u.dropped} retries ${u.retries}")
+                l.send(.StopStream)
+                done = u.link == .Live
+                bad = !done
+            } else { l.send(.StopFile) }
         }
         if at > end + 20000000000i64 { say("problem\ttimed out"); bad = true }
     }

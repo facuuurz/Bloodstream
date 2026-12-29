@@ -1,0 +1,471 @@
+/// Everything the window shows and every rule for changing it. Pure: what needs the machine is left in `out`
+/// (engine commands) and `wishes` (dialogs, files, clock) for the window loop to carry out.
+namespace app
+
+@derive(Copy, Eq) pub enum Tab { Output, Video, Effects, Stream, Keys }
+
+@derive(Copy, Eq)
+pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition }
+
+/// What the rename box edits.
+@derive(Copy, Eq) pub enum Named { Project, Scene(u64), Item(u64) }
+
+@derive(Copy, Eq) pub enum Phase { Down, Move, Up, Cancel }
+@derive(Copy, Eq) pub enum FilterKnob { Denoise, Gate, GateDb, Comp, CompDb }
+@derive(Copy, Eq) pub enum Place { Fit, Fill, Stretch, Reset }
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Nop
+    Open(Popup)
+    Close
+    Undo
+    Redo
+    StudioMode
+    Take
+    Vertical(bool)
+    Transition(studio.TransitionKind)
+    TransitionMs(u32)
+    PickScene(u64)
+    SceneDigit(u8)
+    AddScene
+    CopyScene
+    DropScene
+    MoveScene(i64)
+    Pick(u64)
+    Eye(u64)
+    Lock(u64)
+    DropItem
+    CopyItem
+    MoveItem(i64)
+    Nudge { dx: f32, dy: f32 }
+    Align(studio.Align)
+    Place(Place)
+    Opacity(f32)
+    Radius(f32)
+    Layout(studio.Layout)
+    /// Pointer on the canvas, in canvas pixels; `px` is the size of a screen point there.
+    Canvas { phase: Phase, x: f32, y: f32, px: f32, shift: bool, ctrl: bool, alt: bool }
+    AddDevice(u64)
+    AddColor
+    AddText
+    AskImage
+    AskMedia
+    TextOk
+    Fader { id: u64, db: f32 }
+    Mute(u64)
+    Monitor(u64)
+    Device { mic: bool, ix: u64 }
+    Filter { id: u64, knob: FilterKnob, value: f32 }
+    Record
+    Pause
+    Replay
+    Stream
+    AskFolder
+    OpenFolder
+    Settings(Tab)
+    SetFps(u32)
+    SetHeight(u32)
+    SetKbps(u32)
+    SetContainer(studio.Container)
+    SetReplay(u32)
+    SetEncoder(u64)
+    Cursor(bool)
+    Zoom(bool)
+    Keys(bool)
+    Service(studio.StreamService)
+    FullScreen
+    Quit
+}
+
+pub enum Wish {
+    StartRecording
+    SaveReplay
+    StartStream
+    PickImage
+    PickMedia
+    PickFolder
+    OpenFolder
+    /// Reload the device list the open popup shows.
+    Devices(media.List)
+    SaveKey
+}
+
+/// A drag on the canvas: what it started from and what it does.
+@derive(Copy)
+struct Drag { on: bool = false, item: u64 = 0, handle: studio.Handle = .Body, x: f32 = 0.0, y: f32 = 0.0, xf: studio.Transform = studio.Transform {}, crop: studio.Crop = studio.Crop {}, moved: bool = false }
+
+pub struct Toast { text: str = "", bad: bool = false, until: i64 = 0 }
+
+pub struct App {
+    p: studio.Project
+    hist: studio.History
+    set: studio.Settings
+    sel: u64 = 0
+    popup: Popup = .None
+    tab: Tab = .Output
+    /// Text being typed in the rename, text-source and stream boxes.
+    draft: str = ""
+    url: str = ""
+    key: str = ""
+    has_key: bool = false
+    devices: Vec<media.Device> = []
+    encoders: Vec<media.Device> = []
+    gpu: str = ""
+    drag: Drag = Drag {}
+    guides: [studio.Guide; 4] = [studio.Guide { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }; 4]
+    guide_n: u64 = 0
+    hover: u64 = 0
+    st: engine.Status = engine.Status {}
+    io: engine.Output = engine.Output {}
+    stream: engine.Stream = engine.Stream {}
+    cpu: f32 = 0.0
+    ram_mb: u32 = 0
+    disk_gb: f32 = 0.0
+    now: i64 = 0
+    toast: Toast = Toast {}
+    /// Set by an edit, cleared once saved.
+    dirty: bool = false
+    live: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
+    pv_w: u32 = 0
+    pv_h: u32 = 0
+    out: Vec<engine.Cmd> = []
+    wishes: Vec<Wish> = []
+}
+
+pub fn App.new(p: studio.Project, move set: studio.Settings) -> App {
+    let sel: u64 = 0
+    if p.scene_view(p.edited_scene()) is .Some(sc) { if sc.items.len() > 0u64 { sel = sc.items[sc.items.len() - 1u64].id } }
+    let url = set.stream_url.clone()
+    App { p: p.clone(), hist: studio.History.new(p), set, sel, url }
+}
+
+pub fn App.scene_id(a: App) -> u64 { a.p.edited_scene() }
+
+pub fn App.say(mut a: App, text: str, bad: bool) { a.toast = Toast { text: text.clone(), bad, until: a.now + if bad { 7000000000i64 } else { 3500000000i64 } } }
+
+/// Records an edit: undo history, engine, autosave. Edits with the same tag merge until `seal`.
+pub fn App.changed(mut a: App, tag: str) {
+    a.hist.commit(a.p, tag)
+    a.sync()
+}
+
+fn App.sync(mut a: App) {
+    a.out.push(.Project { p: a.p.clone() })
+    a.dirty = true
+}
+
+fn App.restored(mut a: App, move p: Option<studio.Project>) {
+    if move p is .Some(q) {
+        a.p = move q
+        if a.p.item(a.scene_id(), a.sel) is .None { a.sel = 0 }
+        a.sync()
+    }
+}
+
+/// Output height presets keep the canvas shape.
+pub fn App.format(a: App) -> engine.Format {
+    let cw = a.p.canvas_w.to_u64()
+    let ch = a.p.canvas_h.to_u64()
+    let short = std.num.min(a.set.out_w, a.set.out_h).to_u64()
+    let (w, h) = if cw >= ch { (cw * short / ch, short) } else { (short, ch * short / cw) }
+    let enc: i32 = -1
+    for i in 0..a.encoders.len() { if a.encoders[i].name == a.set.encoder { enc = i.to_i32() } }
+    engine.Format { out_w: (w & 0xFFFFFFFEu64).to_u32(), out_h: (h & 0xFFFFFFFEu64).to_u32(), fps: a.set.fps, video_kbps: a.set.video_kbps, audio_kbps: a.set.audio_kbps, encoder: enc }
+}
+
+fn App.tuned(mut a: App) {
+    a.set.repair()
+    a.out.push(.Format { f: a.format() })
+    a.dirty = true
+}
+
+fn App.effects(mut a: App) {
+    a.out.push(.Effects { fx: engine.Effects { cursor: a.set.cursor_fx, zoom: a.set.zoom, keys: a.set.keys } })
+    a.dirty = true
+}
+
+/// True while the encoder runs, when format changes would break the file.
+pub fn App.busy(a: App) -> bool { a.st.encoding }
+
+fn App.added(mut a: App, id: u64) {
+    a.sel = id
+    a.popup = .None
+    a.changed("")
+}
+
+pub fn App.selected(a: App) -> Option<view studio.Item> { a.p.item_view(a.scene_id(), a.sel) }
+
+/// The one entry point for every change the user makes.
+pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let sc = a.scene_id()
+    let sel = a.sel
+    match msg {
+        .Nop => {}
+        .Open(p) => {
+            a.popup = p
+            match p {
+                .Displays => a.wishes.push(.Devices(.Monitors))
+                .Windows => a.wishes.push(.Devices(.Windows))
+                .Webcams => a.wishes.push(.Devices(.Webcams))
+                .Mics => a.wishes.push(.Devices(.Mics))
+                .Speakers => a.wishes.push(.Devices(.Speakers))
+                .Text => { a.draft = "" }
+                .Rename(n) => { a.draft = a.name_of(n) }
+                _ => {}
+            }
+        }
+        .Close => { a.popup = .None }
+        .Undo => { let q = a.hist.undo(); a.restored(move q) }
+        .Redo => { let q = a.hist.redo(); a.restored(move q) }
+        .StudioMode => { let on = !a.p.studio_mode; a.p.set_studio_mode(on); a.changed("") }
+        .Take => { a.p.take(); a.changed("") }
+        .Vertical(on) => if a.busy() { a.say("Stop recording before changing the canvas", true) } else {
+            let short = std.num.min(a.p.canvas_w, a.p.canvas_h)
+            let long = std.num.max(a.p.canvas_w, a.p.canvas_h)
+            if on { a.p.set_canvas(short, long) } else { a.p.set_canvas(long, short) }
+            a.changed("")
+            a.tuned()
+        }
+        .Transition(k) => { let ms = a.p.transition.ms; a.p.set_transition(k, ms); a.changed("") }
+        .TransitionMs(ms) => { let k = a.p.transition.kind; a.p.set_transition(k, ms); a.changed("trans") }
+        .PickScene(id) => { a.p.select_scene(id); a.sel = 0; a.changed("scene") }
+        .SceneDigit(d) => {
+            let hit: u64 = 0
+            for i in 0..a.p.scenes.len() { if a.p.scenes[i].hotkey == d { hit = a.p.scenes[i].id } }
+            if hit == 0 && d > 0u8 && d.to_u64() <= a.p.scenes.len() { hit = a.p.scenes[d.to_u64() - 1u64].id }
+            if hit > 0 { a.p.select_scene(hit); a.sel = 0; a.changed("scene") }
+        }
+        .AddScene => {
+            let n = a.p.scenes.len() + 1u64
+            let id = a.p.add_scene("Scene $n")
+            a.p.select_scene(id)
+            a.sel = 0
+            a.changed("")
+        }
+        .CopyScene => { let id = a.p.duplicate_scene(sc); if id > 0 { a.p.select_scene(id) }; a.sel = 0; a.changed("") }
+        .DropScene => { if a.p.remove_scene(sc) { a.sel = 0; a.changed("") } else { a.say("A project needs at least one scene", true) } }
+        .MoveScene(d) => { a.p.move_scene(sc, d); a.changed("") }
+        .Pick(id) => { a.sel = id }
+        .Eye(id) => { let on = if a.p.item_view(sc, id) is .Some(it) { !it.visible } else { true }; a.p.set_visible(sc, id, on); a.changed("") }
+        .Lock(id) => { let on = if a.p.item_view(sc, id) is .Some(it) { !it.locked } else { true }; a.p.set_locked(sc, id, on); a.changed("") }
+        .DropItem => if sel > 0 && a.p.remove_item(sc, sel) { a.sel = 0; a.changed("") }
+        .CopyItem => if sel > 0 { let id = a.p.duplicate_item(sc, sel); if id > 0 { a.added(id) } }
+        .MoveItem(d) => if sel > 0 { a.p.move_item(sc, sel, d); a.changed("") }
+        .Nudge { dx, dy } => {
+            let xf = studio.Transform {}
+            let ok = false
+            if a.selected() is .Some(it) { xf = it.xf; ok = !it.locked }
+            if ok { a.p.set_transform(sc, sel, studio.drag_move(xf, dx, dy)); a.changed("nudge") }
+        }
+        .Align(to) => if sel > 0 { a.p.align(sc, sel, to); a.changed("") }
+        .Place(how) => if sel > 0 {
+            match how {
+                .Fit => a.p.fit_to_canvas(sc, sel)
+                .Fill => a.p.fill_canvas(sc, sel)
+                .Stretch => a.p.stretch_to_canvas(sc, sel)
+                .Reset => a.p.reset_transform(sc, sel)
+            }
+            a.changed("")
+        }
+        .Opacity(x) => if sel > 0 { a.p.set_opacity(sc, sel, x); a.changed("opacity") }
+        .Radius(x) => if sel > 0 { a.p.set_radius(sc, sel, x); a.changed("radius") }
+        .Layout(l) => {
+            a.popup = .None
+            if a.p.apply_layout(sc, l) { a.changed("") } else { a.say("Layouts need a screen or a webcam in the scene", true) }
+        }
+        .Canvas { phase, x, y, px, shift, ctrl, alt } => a.pointer(phase, x, y, px, shift, ctrl, alt)
+        .AddDevice(i) => a.add_device(i)
+        .AddColor => { let id = a.p.add_item(sc, .Color { rgba: 0xC8102EFFu32 }, "Color"); a.added(id) }
+        .AddText => { a.popup = .Text; a.draft = "" }
+        .AskImage => { a.popup = .None; a.wishes.push(.PickImage) }
+        .AskMedia => { a.popup = .None; a.wishes.push(.PickMedia) }
+        .TextOk => a.confirm()
+        .Fader { id, db } => { a.p.set_channel_db(id, db); a.changed("fader$id") }
+        .Mute(id) => { let on = if a.p.channel_view(id) is .Some(c) { !c.muted } else { true }; a.p.set_channel_muted(id, on); a.changed("") }
+        .Monitor(id) => { let on = if a.p.channel_view(id) is .Some(c) { !c.monitor } else { true }; a.p.set_channel_monitor(id, on); a.changed("") }
+        .Device { mic, ix } => {
+            a.popup = .None
+            if ix < a.devices.len() {
+                let name = a.devices[ix].name.clone()
+                let dev = a.devices[ix].id.clone()
+                a.p.add_channel(name, if mic { .Mic } else { .Desktop }, dev)
+                a.changed("")
+            }
+        }
+        .Filter { id, knob, value } => {
+            let f = studio.Filters {}
+            if a.p.channel_view(id) is .Some(c) { f = c.filters }
+            match knob {
+                .Denoise => { f.denoise = value > 0.5 }
+                .Gate => { f.gate = value > 0.5 }
+                .GateDb => { f.gate_db = value }
+                .Comp => { f.comp = value > 0.5 }
+                .CompDb => { f.comp_db = value }
+            }
+            a.p.set_channel_filters(id, f)
+            a.changed("filter$id")
+        }
+        .Record => if a.io.file { a.out.push(.StopFile) } else { a.wishes.push(.StartRecording) }
+        .Pause => if a.io.file { a.out.push(.PauseFile { on: !a.io.paused }) }
+        .Replay => if a.set.replay_s == 0u32 { a.say("Turn on the replay buffer in Settings > Output", true) } else { a.wishes.push(.SaveReplay) }
+        .Stream => if a.stream.on { a.out.push(.StopStream) } else if a.has_key || !a.key.is_empty() || a.set.service == .Custom { a.wishes.push(.StartStream) } else {
+            a.popup = .Settings
+            a.tab = .Stream
+            a.say("Add your stream key first", true)
+        }
+        .AskFolder => a.wishes.push(.PickFolder)
+        .OpenFolder => a.wishes.push(.OpenFolder)
+        .Settings(t) => { a.popup = .Settings; a.tab = t }
+        .SetFps(n) => { a.set.fps = n; a.tuned() }
+        .SetHeight(n) => { a.set.out_h = n; a.set.out_w = n * 16u32 / 9u32; a.tuned() }
+        .SetKbps(n) => { a.set.video_kbps = n; a.tuned() }
+        .SetContainer(c) => { a.set.container = c; a.dirty = true }
+        .SetReplay(n) => { a.set.replay_s = n; a.dirty = true; a.out.push(.Replay { seconds: n }) }
+        .SetEncoder(i) => { a.set.encoder = if i < a.encoders.len() { a.encoders[i].name.clone() } else { "" }; a.tuned() }
+        .Cursor(on) => { a.set.cursor_fx = on; a.effects() }
+        .Zoom(on) => { a.set.zoom = on; a.effects() }
+        .Keys(on) => { a.set.keys = on; a.effects() }
+        .Service(s) => {
+            a.set.service = s
+            match s {
+                .Twitch => { a.url = "rtmp://live.twitch.tv/app" }
+                .YouTube => { a.url = "rtmp://a.rtmp.youtube.com/live2" }
+                .Custom => { a.url = "rtmp://" }
+            }
+            a.set.stream_url = a.url.clone()
+            a.dirty = true
+        }
+        .FullScreen => cmds.fullscreen()
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+fn App.name_of(a: App, n: Named) -> str {
+    match n {
+        .Project => a.p.name.clone()
+        .Scene(id) => if a.p.scene_view(id) is .Some(s) { s.name.clone() } else { "" }
+        .Item(id) => if a.p.item_view(a.scene_id(), id) is .Some(i) { i.name.clone() } else { "" }
+    }
+}
+
+/// Enter in a text box.
+fn App.confirm(mut a: App) {
+    let text = a.draft.clone()
+    let sc = a.scene_id()
+    let was = a.popup
+    a.popup = .None
+    match was {
+        .Text => if !text.is_empty() {
+            let id = a.p.add_item(sc, .Text { text: text.clone(), font: "Segoe UI", size: 96u32, rgba: 0xFFFFFFFFu32 }, text)
+            a.added(id)
+        }
+        .Rename(n) => if !text.is_empty() {
+            match n {
+                .Project => a.p.rename(text)
+                .Scene(id) => a.p.rename_scene(id, text)
+                .Item(id) => a.p.rename_item(sc, id, text)
+            }
+            a.changed("")
+        }
+        .Settings => {
+            a.popup = was
+            a.set.stream_url = a.url.clone()
+            a.dirty = true
+            if !a.key.is_empty() { a.wishes.push(.SaveKey) }
+        }
+        _ => {}
+    }
+}
+
+fn App.add_device(mut a: App, i: u64) {
+    if i >= a.devices.len() { return }
+    let id = a.devices[i].id.clone()
+    let name = a.devices[i].name.clone()
+    let exe = a.devices[i].extra.clone()
+    let sc = a.scene_id()
+    let made: u64 = match a.popup {
+        .Displays => a.p.add_item(sc, .Display { monitor: id, cursor: true }, name)
+        .Windows => a.p.add_item(sc, .Window { title: name.clone(), exe, cursor: true }, name)
+        .Webcams => a.p.add_item(sc, .Webcam { device: id }, name)
+        _ => 0u64
+    }
+    if made > 0u64 { a.added(made) }
+}
+
+/// Selection, moving, resizing, rotating and cropping on the canvas.
+fn App.pointer(mut a: App, phase: Phase, x: f32, y: f32, px: f32, shift: bool, ctrl: bool, alt: bool) {
+    let sc = a.scene_id()
+    match phase {
+        .Down => {
+            a.guide_n = 0
+            let d = Drag { on: true, x, y }
+            if a.selected() is .Some(it) {
+                if !it.locked && it.visible {
+                    if studio.handle_at(it.xf, x, y, px * 9.0) is .Some(h) {
+                        if h != .Body { d.item = it.id; d.handle = h; d.xf = it.xf; d.crop = it.crop }
+                    }
+                }
+            }
+            if d.item == 0 {
+                let hit: Option<u64> = if a.p.scene_view(sc) is .Some(s) { studio.hit_test(s, x, y) } else { .None }
+                a.sel = hit ?? 0u64
+                if a.selected() is .Some(it) { d.item = it.id; d.xf = it.xf; d.crop = it.crop }
+            }
+            a.drag = d
+        }
+        .Move => {
+            let d = a.drag
+            if !d.on || d.item == 0 {
+                a.hover = if a.p.scene_view(sc) is .Some(s) { studio.hit_test(s, x, y) ?? 0u64 } else { 0u64 }
+                return
+            }
+            let dx = x - d.x
+            let dy = y - d.y
+            if !d.moved && std.f32.abs(dx) < px * 3.0 && std.f32.abs(dy) < px * 3.0 { return }
+            a.drag.moved = true
+            a.guide_n = 0
+            let others: Vec<studio.Transform> = []
+            if a.p.scene_view(sc) is .Some(s) { for it in s.items { if it.id != d.item && it.visible { others.push(it.xf) } } }
+            let cw = a.p.canvas_w.to_f32()
+            let ch = a.p.canvas_h.to_f32()
+            let reach = px * 7.0
+            match d.handle {
+                .Body => {
+                    let to = studio.drag_move(d.xf, dx, dy)
+                    if !ctrl {
+                        let s = studio.snap_move(to, others, cw, ch, reach)
+                        to = s.xf
+                        a.guides = s.guides
+                        a.guide_n = s.count
+                    }
+                    a.p.set_transform(sc, d.item, to)
+                }
+                .Rotate => a.p.set_transform(sc, d.item, studio.drag_rotate(d.xf, x, y, shift))
+                _ => if alt {
+                    let r = studio.drag_crop(d.xf, d.crop, d.handle, dx, dy)
+                    a.p.set_crop(sc, d.item, r.1)
+                    a.p.set_transform(sc, d.item, r.0)
+                } else {
+                    // Corners keep the shape unless Shift is held; edges stretch.
+                    let corner = d.handle is .TopLeft | .TopRight | .BottomLeft | .BottomRight
+                    let to = studio.drag_resize(d.xf, d.handle, dx, dy, corner && !shift, false)
+                    if !ctrl {
+                        let s = studio.snap_resize(to, d.handle, others, cw, ch, reach, corner && !shift, false)
+                        to = s.xf
+                        a.guides = s.guides
+                        a.guide_n = s.count
+                    }
+                    a.p.set_transform(sc, d.item, to)
+                }
+            }
+            a.changed("drag")
+        }
+        .Up | .Cancel => {
+            a.drag = Drag {}
+            a.guide_n = 0
+            a.hist.seal()
+        }
+    }
+}

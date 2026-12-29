@@ -11,6 +11,8 @@ enum Job {
     PauseFile { on: bool }
     Replay { seconds: u32 }
     SaveReplay { path: str }
+    StartStream { url: str, key: str }
+    StopStream
     Quit
 }
 
@@ -158,12 +160,13 @@ fn read_audio_info() -> mux.AudioInfo needs { media.Host } {
 fn why(path: str, e: std.sys.IoError) -> str { "Could not write $path: ${e.kind}" }
 
 /// `busy` is 1 from the engine opening the encoders until this worker has closed them.
-fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, output: std.sync.Mutex<Output>, busy: std.sync.Atomic<u64>)
+fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, ups: std.sync.Channel<Up>, output: std.sync.Mutex<Output>, busy: std.sync.Atomic<u64>)
     needs { media.Host, std.sys.Fs }
 {
     let s = Session {}
     let file = File.empty()
     let pending: Option<(str, studio.Container)> = .None
+    let air = Air {}
     let replay = Replay { q: std.VecDeque.new<mux.Packet>() }
     let raw: Vec<u8> = Vec.filled<u8>(1048576u64, 0u8)
     let st = Output {}
@@ -192,6 +195,11 @@ fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, outp
                         } catch { e => { let _ = events.try_send(.Problem { text: why(path, e) }) } }
                     }
                 }
+                .StartStream { url, key } => { air = Air { want: true, url: move url, key: move key } }
+                .StopStream => {
+                    if air.on { let _ = ups.send(.Stop) }
+                    air = Air {}
+                }
                 .Quit => { quit = true }
             }
             if !quit { continue }
@@ -211,7 +219,7 @@ fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, outp
             let data: Vec<u8> = []
             mux.annexb_to_avcc(raw.view_of()[0u64..info.size.to_u64()], mut data)
             let p = mux.Packet { track: .Video, pts: info.pts, dts: info.dts, dur: 1000000000i64 / s.f.fps.to_i64(), key: info.key != 0u32, data: move data }
-            deliver(move p, s, mut file, mut pending, mut replay, events)
+            deliver(move p, s, mut file, mut pending, mut replay, mut air, events, ups)
         }
         while !s.a_done {
             let ai = media.PacketInfo {}
@@ -219,7 +227,7 @@ fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, outp
             if r == 2 { s.a_done = true }
             if r != 1 { break }
             let p = mux.Packet { track: .Audio, pts: ai.pts, dts: ai.dts, dur: 21333333i64, key: true, data: raw.view_of()[0u64..ai.size.to_u64()].to_vec() }
-            deliver(move p, s, mut file, mut pending, mut replay, events)
+            deliver(move p, s, mut file, mut pending, mut replay, mut air, events, ups)
         }
         let over = s.v_done && s.a_done
         st.frames += if got == 1 { 1u64 } else { 0u64 }
@@ -239,14 +247,43 @@ fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, outp
             media.Host.enc_close()
             s = Session {}
             replay.q.clear()
+            if air.on { let _ = ups.send(.Stop) }
+            air = Air {}
             pending = .None
             st = Output {}
             busy.store(0u64, .Release)
         }
         output.with { mut o => o = st }
     }
+    let _ = ups.send(.Quit)
     end_file(mut file, events)
     file.drop_now()
+}
+
+/// Hands encoded packets to the uplink; skips to the next key frame when it falls behind.
+struct Air { want: bool = false, on: bool = false, synced: bool = false, url: str = "", key: str = "" }
+
+/// Packets the uplink may have queued before frames are dropped, about three seconds.
+const AIR_QUEUE: u64 = 360
+
+fn Air.send(mut a: Air, p: mux.Packet, s: Session, ups: std.sync.Channel<Up>) needs { media.Host } {
+    if a.want && !a.on && s.v is .Some(v) {
+        if s.a is .Some(au) {
+            let _ = ups.send(.Start { url: a.url.clone(), key: a.key.clone(), v: v.clone(), a: au.clone(), v_kbps: s.f.video_kbps, a_kbps: s.f.audio_kbps })
+            a.key = ""
+            a.on = true
+            media.Host.venc_key()
+        }
+    }
+    if !a.on { return }
+    if p.track == .Video {
+        if ups.len() > AIR_QUEUE {
+            if a.synced { media.Host.venc_key() }
+            a.synced = false
+        } else if p.key { a.synced = true }
+        if !a.synced { let _ = ups.send(.Dropped); return }
+    }
+    let _ = ups.send(.Packet { p: mux.Packet { track: p.track, pts: p.pts, dts: p.dts, dur: p.dur, key: p.key, data: p.data.clone() } })
 }
 
 fn end_file(mut f: File, events: std.sync.Channel<Event>) needs { std.sys.Fs } {
@@ -258,7 +295,7 @@ fn end_file(mut f: File, events: std.sync.Channel<Event>) needs { std.sys.Fs } {
     } catch { e => { let _ = events.try_send(.Problem { text: why(f.path, e) }) } }
 }
 
-fn deliver(move p: mux.Packet, s: Session, mut f: File, mut pending: Option<(str, studio.Container)>, mut replay: Replay, events: std.sync.Channel<Event>)
+fn deliver(move p: mux.Packet, s: Session, mut f: File, mut pending: Option<(str, studio.Container)>, mut replay: Replay, mut air: Air, events: std.sync.Channel<Event>, ups: std.sync.Channel<Up>)
     needs { media.Host, std.sys.Fs }
 {
     // A requested file opens once the stream is described, and starts on a key frame asked for right away.
@@ -283,5 +320,6 @@ fn deliver(move p: mux.Packet, s: Session, mut f: File, mut pending: Option<(str
             }
         }
     }
+    air.send(p, s, ups)
     replay.push(move p)
 }

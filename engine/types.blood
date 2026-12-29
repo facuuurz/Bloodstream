@@ -26,6 +26,9 @@ pub enum Cmd {
     /// Seconds of replay to keep; 0 turns the buffer off.
     Replay { seconds: u32 }
     SaveReplay { path: str }
+    /// Publishes to an RTMP server. The key is used for this connection only and never logged.
+    StartStream { url: str, key: str }
+    StopStream
     Quit
 }
 
@@ -35,6 +38,8 @@ pub enum Event {
     FileDone { path: str, ms: i64, bytes: u64 }
     ReplaySaved { path: str, ms: i64 }
     Problem { text: str }
+    /// The stream could not start or gave up reconnecting.
+    StreamEnded { why: str }
 }
 
 pub const MAX_LEVELS: u64 = 8
@@ -72,4 +77,19 @@ pub struct Output {
     file_bytes: u64 = 0
     replay_ms: i64 = 0
     frames: u64 = 0
+}
+
+@derive(Copy, Eq) pub enum Link { Off, Connecting, Live, Retrying }
+
+/// State of the live stream, rewritten by the uplink.
+@derive(Copy)
+pub struct Stream {
+    on: bool = false
+    link: Link = .Off
+    /// Bitrate over the last second, and time on air.
+    kbps: u32 = 0
+    ms: i64 = 0
+    /// Video frames not sent because the connection was too slow.
+    dropped: u64 = 0
+    retries: u32 = 0
 }
