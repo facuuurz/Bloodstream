@@ -69,7 +69,7 @@ def on(x, y): return px + x * pw / W, py + y * ph / H  # canvas pixel to window 
 # --- filming ---
 pos = [CW / 2, CH / 2]; clip = None
 def to(x, y): pos[:] = [x, y]; u.SetCursorPos(int(o.x + x), int(o.y + y))
-def snap(wait=.22):
+def snap(wait=.3):
     global clip
     time.sleep(wait)
     if clip:
@@ -102,7 +102,7 @@ still_png("shot-drag")
 start("menu"); glide(330, dock + 19, 16); click(); hold(6)
 for k in range(8): glide(CW / 2 - 60, CH / 2 - 141 + 46 * k, 4)
 hold(3); stop(); still_png("shot-menu"); key(0x1B)
-start("vertical"); glide(1769, 23, 12); press(True); snap(.05); press(False); hold(20, .1); stop(); still_png("shot-vertical")
+start("vertical"); glide(1769, 23, 12); press(True); snap(.05); press(False); hold(16, .2); stop(); still_png("shot-vertical")
 to(1735, 23); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.1); u.mouse_event(4, 0, 0, 0, 0); time.sleep(3)
 start("scenes")
 for i in (1, 2, 0): glide(*scene(i), 8); press(True); snap(.05); press(False); hold(26, 0); hold(4)
