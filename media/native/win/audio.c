@@ -14,7 +14,7 @@ static const PROPERTYKEY KEY_NAME = { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20
 #define MAX_AIN 16
 typedef struct Ain { bool used, lost; IAudioClient *cl; IAudioCaptureClient *cap; EDataFlow flow; LPWSTR dflt; int64_t look; } Ain; // dflt: the default device it follows
 static Ain g_in[MAX_AIN + 1];
-static IAudioClient *g_out; static IAudioRenderClient *g_render; static UINT32 g_out_frames;
+static IAudioClient *g_out; static IAudioRenderClient *g_render; static UINT32 g_out_frames; static LPWSTR g_out_id; static int64_t g_out_look;
 
 static IMMDeviceEnumerator *devices(void) {
     IMMDeviceEnumerator *e = NULL;
@@ -111,16 +111,28 @@ void bobs_ain_close(uint32_t h) {
 
 int32_t bobs_aout_open(void) {
     if (g_out) return 0;
+    g_out_look = bobs_now() + 1000000000LL;
     g_out = open_client(eRender, NULL, 0, 0, 1000000);
     if (!g_out) return -1;
     HRESULT hr = IAudioClient_GetBufferSize(g_out, &g_out_frames);
     if (SUCCEEDED(hr)) hr = IAudioClient_GetService(g_out, &IID_Render, (void **)&g_render);
     if (SUCCEEDED(hr)) hr = IAudioClient_Start(g_out);
     if (FAILED(hr)) { bobs_aout_close(); return fail_hr("Audio monitoring", hr); }
+    g_out_id = default_id(eRender);
     return 0;
+}
+// Follows the default output once a second, so monitoring goes on after headphones are plugged in or out.
+static void follow_output(void) {
+    if (bobs_now() < g_out_look) return;
+    g_out_look = bobs_now() + 1000000000LL;
+    UINT32 pad = 0; LPWSTR now = default_id(eRender);
+    bool stay = g_out && SUCCEEDED(IAudioClient_GetCurrentPadding(g_out, &pad)) && (!now || (g_out_id && !wcscmp(now, g_out_id)));
+    CoTaskMemFree(now);
+    if (!stay) { bobs_aout_close(); bobs_aout_open(); }
 }
 void bobs_aout_write(const float *pcm, size_t floats) {
     UINT32 pad = 0; BYTE *p = NULL;
+    follow_output();
     if (!g_out || FAILED(IAudioClient_GetCurrentPadding(g_out, &pad))) return;
     UINT32 n = (UINT32)(floats / 2), room = g_out_frames - pad;
     if (n > room) n = room;
@@ -128,5 +140,5 @@ void bobs_aout_write(const float *pcm, size_t floats) {
 }
 void bobs_aout_close(void) {
     if (g_out) IAudioClient_Stop(g_out);
-    RELEASE(g_render); RELEASE(g_out);
+    RELEASE(g_render); RELEASE(g_out); CoTaskMemFree(g_out_id); g_out_id = NULL;
 }

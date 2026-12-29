@@ -8,6 +8,7 @@ In `main`, not in the 0.1.0 download.
 - A normal MP4 cut off by a crash still plays, up to its last two seconds. Checked on Linux by killing the process; not run on Windows yet
 - When the computer sleeps or freezes for more than a second, that time is left out of files and streams. Before, the picture froze for as long as it lasted and the sound had a hole. Checked on Linux by suspending the process
 - Two recordings or replays started within the same second no longer overwrite each other
+- Microphone monitoring moves to the new default output when headphones are plugged in or out. The switch was exercised under Wine only, where its sound could not be confirmed
 - Losing sight of the recordings folder no longer counts as a full disk, which stopped a healthy recording
 - A larger pointer that glides, drawn by the program
 - Effect presets for tutorials and code demos
