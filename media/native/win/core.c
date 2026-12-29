@@ -148,6 +148,13 @@ void trace(const char *fmt, ...) {
     if (!GetEnvironmentVariableA("BLOOD_OBS_TRACE", on, sizeof on)) return;
     va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a); fputc('\n', stderr);
 }
+void bobs_console(void) {
+    const DWORD id[3] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE }; HANDLE had[3]; bool all = true;
+    for (int i = 0; i < 3; i++) { had[i] = GetStdHandle(id[i]); if (i && (!had[i] || had[i] == INVALID_HANDLE_VALUE)) all = false; }
+    if (all || !AttachConsole(ATTACH_PARENT_PROCESS)) return;
+    for (int i = 0; i < 3; i++) if (had[i] && had[i] != INVALID_HANDLE_VALUE) SetStdHandle(id[i], had[i]); // redirections stay
+    SetConsoleOutputCP(CP_UTF8);
+}
 void bobs_input_read(bobs_input *out) {
     POINT p = { 0, 0 }; GetCursorPos(&p);
     memset(out, 0, sizeof *out);

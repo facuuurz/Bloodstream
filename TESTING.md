@@ -35,8 +35,8 @@ No physical Windows 11 PC was available. These have code and, where possible, pa
 
 ### Checklist for a real PC
 
-1. `"Blood OBS.exe" devices` lists your graphics card, monitors, cameras, microphones and encoders.
-2. `"Blood OBS.exe" levels` prints rising levels while you talk and while music plays.
+1. `& "./Blood OBS.exe" devices | Out-Host` lists your graphics card, monitors, cameras, microphones and encoders.
+2. `& "./Blood OBS.exe" levels 20 | Out-Host` prints rising levels while you talk and while music plays.
 3. Record a minute at 1080p60. The status bar should stay at 60 fps with 0 dropped, and name a hardware encoder.
 4. `python tools/ci/sync.py "Blood OBS.exe" out` plays flashes with beeps, records them and prints how far sound and picture are apart. It needs Python and FFmpeg.
 5. Add the webcam, a second monitor and a window; cover the window with another.

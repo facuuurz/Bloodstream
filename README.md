@@ -45,9 +45,11 @@ To build it yourself, see [BUILD.md](BUILD.md).
 ## From the command line
 
 ```powershell
-& "Blood OBS.exe" record clip.mp4 --seconds 10 --size 1920x1080 --fps 60
-& "Blood OBS.exe" devices
+& "./Blood OBS.exe" record clip.mp4 --seconds 10 --size 1920x1080 --fps 60 | Out-Host
+& "./Blood OBS.exe" devices | Out-Host
 ```
+
+`| Out-Host` makes PowerShell wait for the program to finish.
 
 ## How it is built
 

@@ -10,7 +10,7 @@ $needs = & "$env:VCToolsInstallDir/bin/Hostx64/x64/dumpbin.exe" /nologo /depende
 "needs: $($needs -join ' ')"
 if ($needs -match "vcruntime|msvcp") { throw "a clean Windows does not have $($needs -match 'vcruntime|msvcp')" }
 Expand-Archive "out/$n.zip" check -Force; $run = "check/$n/Blood OBS.exe"
-& $run record check/smoke.mp4 --seconds 4
+& $run record check/smoke.mp4 --seconds 4 | Out-Host # a windowed program: only a pipe makes PowerShell wait
 if ($LASTEXITCODE) { throw "the packaged program could not record" }
 ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames,duration -of compact check/smoke.mp4
 $e = ffmpeg -v error -i check/smoke.mp4 -f null - 2>&1 | Out-String; if ($e.Trim()) { throw $e }

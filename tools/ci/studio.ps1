@@ -24,6 +24,8 @@ $shots = Join-Path (Get-Location) "out"
 # Start light: this machine renders in software.
 '{"schema":1,"fps":30,"out_w":1280,"out_h":720,"video_kbps":6000}' | Set-Content "$env:BLOOD_OBS_HOME\settings.json" -NoNewline
 function Shot($n) { $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $m = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($m); $g.CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save("$shots\$n.png"); $g.Dispose(); $m.Dispose() }
+$pe = [IO.File]::ReadAllBytes($exe); $at = [BitConverter]::ToInt32($pe, 60) + 24 + 68
+if ([BitConverter]::ToUInt16($pe, $at) -ne 2) { throw "the program would open a console window" }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $p = Start-Process $exe -PassThru -RedirectStandardOutput "$shots\studio.log" -RedirectStandardError "$shots\studio.err"
 $h = [IntPtr]::Zero

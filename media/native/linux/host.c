@@ -101,6 +101,7 @@ size_t bobs_secret_get(const uint8_t *name, size_t nn, uint8_t *out, size_t cap)
 
 size_t bobs_pick(uint32_t k, const uint8_t *t, size_t n, uint8_t *o, size_t c) { (void)k; (void)t; (void)n; (void)o; (void)c; return 0; }
 int32_t bobs_gpu_ok(void) { const char *f = getenv("BLOOD_OBS_LOSE_GPU"); return !(f && !unlink(f)); } // tests create that file
+void bobs_console(void) {}
 void bobs_cloak(uint32_t on) { (void)on; }
 void bobs_reveal(const uint8_t *p, size_t n) { (void)p; (void)n; }
 

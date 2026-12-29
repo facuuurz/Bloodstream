@@ -125,6 +125,7 @@ fn levels(secs: u32) -> u8 needs { std.sys.Stdio, media.Host } {
 }
 
 fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, media.Host, std.tasks.Tasks } {
+    media.Host.console()
     if args[0] == "devices" { return devices() }
     if args[0] == "levels" { return levels(if args.len() > 1u64 { std.num.clamp(number_of(args[1]), 1u32, 3600u32) } else { 5u32 }) }
     if (args[0] != "record" && args[0] != "stream") || args.len() < 2u64 {
