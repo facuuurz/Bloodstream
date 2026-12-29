@@ -13,6 +13,6 @@ Deadline: 29 Dec 2026, 15:00 ART. Freeze 14:15, release work 14:40. Work stopped
 | Documentation | Done |
 | Release archive | Built and checked by every CI run. The development session cannot push tags, so the owner publishes with `git tag v0.1.0 && git push origin v0.1.0` |
 | Cover, screenshots, X drafts | Done (`assets/`, `launch/`) |
-| Launch video in the style of the owner's seven references | First cut done; final render last |
+| Launch video in the style of the owner's seven references | Done (`launch/`) |
 
 To resume: read this file and `git log`, run `blood check`, take the first item that is not done.

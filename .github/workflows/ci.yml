@@ -2,6 +2,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # Windows minutes count double on private repositories: pictures and text do not need a run.
+    paths-ignore: ["**.md", "assets/**", "launch/**", "tools/demo/**", "tools/release/**"]
   workflow_dispatch:
 concurrency:
   group: ci-${{ github.ref }}

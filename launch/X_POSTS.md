@@ -1,6 +1,6 @@
 # Launch posts for X (drafts, not published)
 
-Attach `blood-obs-launch.mp4` (30 s, 1080p, sound on). The link only works once the repository is public.
+Attach `blood-obs-launch.mp4` (30 s, 1080p60, 11 MB, sound on). `blood-obs-demo.mp4` (25 s) suits a reply. The link only works once the repository is public.
 
 ## 1. The mirror
 
