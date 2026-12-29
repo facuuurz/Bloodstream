@@ -1,0 +1,21 @@
+name: Publish results
+description: Commits a small results folder to the throwaway ci-results/<name> branch (one commit, replaced every run)
+inputs:
+  path: { description: Folder to publish, required: true }
+  name: { description: Branch suffix, required: true }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SRC: ${{ inputs.path }}
+        NAME: ${{ inputs.name }}
+        TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        [ -d "$SRC" ] || { echo "nothing to publish"; exit 0; }
+        tmp=$(mktemp -d); cp -r "$SRC/." "$tmp/"; cd "$tmp"
+        git init -q -b results; git config user.name "blood-obs-ci"; git config user.email "ci@users.noreply.github.com"; git config core.autocrlf false
+        git add -A; git commit -qm "Results of ${GITHUB_WORKFLOW} for ${GITHUB_SHA::8}"
+        auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\r\n')
+        git -c http.extraheader="AUTHORIZATION: basic $auth" push -q -f "https://github.com/${GITHUB_REPOSITORY}.git" "results:refs/heads/ci-results/$NAME"
