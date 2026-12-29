@@ -20,7 +20,7 @@ typedef struct Reader {
     WCHAR *name; bool file, looped; volatile LONG quit; HANDLE thread;
     SRWLOCK lock; uint8_t *px; size_t cap; UINT w, h; uint64_t seq, shown; volatile LONG lost;
     // Sound of a file, under the same lock: 48 kHz stereo frames from media frame `at`, belonging to one pass of the file.
-    HANDLE ear; float *pcm; size_t len; int64_t at; uint32_t ear_pass, pass; int64_t zero; // zero: clock time of media time 0, 0 before the first picture
+    HANDLE ear, heard; float *pcm; size_t len; int64_t at; uint32_t ear_pass, pass; int64_t zero; // zero: clock time of media time 0, 0 before the first picture
 } Reader;
 #define EAR_FRAMES 144000 // decoders may hand over a second at once
 
@@ -100,11 +100,16 @@ static void keep(Reader *r, IMFSample *s, UINT w, UINT h, LONG stride) {
     }
     RELEASE(b2); RELEASE(b);
 }
+static DWORD WINAPI ear_main(LPVOID arg);
 static DWORD WINAPI reader_main(LPVOID arg) {
     Reader *r = arg; UINT w = 0, h = 0; LONG stride = 0; LONGLONG first = -1; int64_t t0 = 0;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     IMFSourceReader *rd = open_reader(r);
     if (rd) frame_size(rd, &w, &h, &stride); else r->lost = 1;
+    if (rd && r->file) { // one after the other: opening the same file twice at once can fail
+        r->heard = CreateEventW(NULL, TRUE, FALSE, NULL); r->ear = CreateThread(NULL, 0, ear_main, r, 0, NULL);
+        if (r->ear) WaitForSingleObject(r->heard, 2000);
+    }
     while (rd && !r->quit) {
         DWORD fl = 0; LONGLONG ts = 0; IMFSample *s = NULL;
         HRESULT hr = IMFSourceReader_ReadSample(rd, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &fl, &ts, &s);
@@ -142,6 +147,7 @@ static DWORD WINAPI ear_main(LPVOID arg) {
     if (SUCCEEDED(hr)) { IMFMediaType_GetUINT32(got, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate); IMFMediaType_GetUINT32(got, &MF_MT_AUDIO_NUM_CHANNELS, &ch); }
     float *pcm = malloc(EAR_FRAMES * 2 * sizeof(float)); uint32_t pass = 1; float prev[2] = { 0, 0 }; double pos = 0; int64_t next = -1;
     AcquireSRWLockExclusive(&r->lock); r->pcm = pcm; r->ear_pass = pass; ReleaseSRWLockExclusive(&r->lock);
+    SetEvent(r->heard);
     trace("sound of the video: %lu Hz, %lu channels, %08lx", (unsigned long)rate, (unsigned long)ch, (unsigned long)hr);
     while (SUCCEEDED(hr) && pcm && rate && ch && !r->quit) {
         DWORD fl = 0; LONGLONG ts = 0; IMFSample *s = NULL; IMFMediaBuffer *b = NULL; BYTE *p = NULL; DWORD len = 0;
@@ -204,6 +210,7 @@ static void reader_stop(Src *s) {
         if (done != WAIT_OBJECT_0) return; // a stuck camera driver still uses this memory: leave it to the thread
     }
     if (r->ear) { DWORD done = WaitForSingleObject(r->ear, 3000); CloseHandle(r->ear); if (done != WAIT_OBJECT_0) return; }
+    if (r->heard) CloseHandle(r->heard);
     free(r->pcm); free(r->px); free(r->name); free(r);
 }
 static uint32_t reader_start(const uint8_t *id, size_t n, bool file, bool looped) {
@@ -214,7 +221,6 @@ static uint32_t reader_start(const uint8_t *id, size_t n, bool file, bool looped
     r->name = wide(id, n); r->file = file; r->looped = looped;
     s->priv = r; s->pump = reader_pump; s->stop = reader_stop; s->opaque = true;
     r->thread = CreateThread(NULL, 0, reader_main, r, 0, NULL);
-    if (file) r->ear = CreateThread(NULL, 0, ear_main, r, 0, NULL);
     return h;
 }
 uint32_t bobs_src_webcam(const uint8_t *id, size_t n) { return reader_start(id, n, false, false); }
