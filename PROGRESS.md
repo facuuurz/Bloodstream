@@ -16,9 +16,11 @@ Deadline: 29 Dec 2026, 15:00 ART. Freeze 14:15, release work 14:40. Work stopped
 | Cover, screenshots, X drafts | Done (`assets/`, `launch/`) |
 | Launch video in the style of the owner's seven references | Done (`launch/`) |
 
+Last check, 14:35 ART, from a clean clone: every unit test, the local regression, random use and a nine-minute session passed on Linux. Windows CI still refuses to start (account billing), so the 0.1.0 download is still the build of `5c61af5`. The project is under the MIT License.
+
 Next, once GitHub Actions has minutes again:
 
-1. Run the CI workflow by hand on `main`. It has not run on Windows since `95c820c`.
+1. Run the CI workflow by hand on `main`. It has not run on Windows since `95c820c`. Standard runners are free for public repositories.
 2. If it is green, build the archive from that commit, replace `release/` and move "Unreleased" in the changelog to a version.
 3. Publish it: `git tag v0.1.1 && git push origin v0.1.1` starts the release workflow.
 4. Delete the leftover branches `ci/*` and `ci-results/film`, `ci-results/probe`.
