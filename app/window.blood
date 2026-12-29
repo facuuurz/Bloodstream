@@ -156,6 +156,12 @@ fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.
             if media.Host.secret_set(key_name(a), a.key) == 0 { a.has_key = true; a.say("Stream key saved", false) } else { a.say(media.last_error(), true) }
             a.key = ""
         }
+        .ForgetKey => {
+            let _ = media.Host.secret_set(key_name(a), "")
+            a.has_key = !saved_key(a).is_empty()
+            a.say(if a.has_key { media.last_error() } else { "Stream key forgotten" }, a.has_key)
+        }
+        .FindKey => { a.has_key = !saved_key(a).is_empty() }
         .Cloak => media.Host.cloak(if a.set.cloak { 1u32 } else { 0u32 })
         .ListCollections => {
             let _ = save(mut a, ps, mut kept)

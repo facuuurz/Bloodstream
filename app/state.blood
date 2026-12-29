@@ -97,6 +97,7 @@ pub enum Msg {
     Hotkeys(bool)
     Cloak(bool)
     Service(studio.StreamService)
+    ForgetKey
     DropChannel(u64)
     Draft(str)
     Server(str)
@@ -117,6 +118,9 @@ pub enum Wish {
     /// Reload the device list the open popup shows.
     Devices(media.List)
     SaveKey
+    ForgetKey
+    /// Looks up whether the chosen service has a saved key.
+    FindKey
     Cloak
     ListCollections
     LoadCollection(str)
@@ -438,12 +442,15 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             a.set.service = s
             match s {
                 .Twitch => { a.url = "rtmp://live.twitch.tv/app" }
-                .YouTube => { a.url = "rtmp://a.rtmp.youtube.com/live2" }
+                .YouTube => { a.url = "rtmps://a.rtmps.youtube.com:443/live2" }
                 .Custom => { a.url = "rtmp://" }
             }
             a.set.stream_url = a.url.clone()
+            a.key = ""
             a.dirty = true
+            a.wishes.push(.FindKey)
         }
+        .ForgetKey => { a.key = ""; a.wishes.push(.ForgetKey) }
         .DropChannel(id) => { a.popup = .None; if a.p.remove_channel(id) { a.changed("") } }
         .Draft(t) => { a.draft = move t }
         .Server(t) => { a.url = move t }
