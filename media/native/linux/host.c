@@ -92,6 +92,9 @@ size_t bobs_secret_get(const uint8_t *name, size_t nn, uint8_t *out, size_t cap)
     char *k = cstr(name, nn); size_t n = 0; for (int i = 0; i < 8; i++) if (k[0] && !strcmp(g_secret[i].name, k)) n = copy_out((char *)g_secret[i].val, g_secret[i].n, out, cap); free(k); return n;
 }
 
+size_t bobs_pick(uint32_t k, const uint8_t *t, size_t n, uint8_t *o, size_t c) { (void)k; (void)t; (void)n; (void)o; (void)c; return 0; }
+void bobs_reveal(const uint8_t *p, size_t n) { (void)p; (void)n; }
+
 // --- sources ---
 enum { S_STILL, S_SCREEN, S_WINDOW, S_PATTERN };
 typedef struct Src { bool used, opaque, cursor; int kind; uint32_t w, h, state, frames; uint8_t *px; Window win; XImage *img; XShmSegmentInfo shm; } Src;

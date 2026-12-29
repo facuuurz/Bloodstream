@@ -75,16 +75,7 @@ fn file_title(path: str) -> str {
     out
 }
 
-/// Opens a native dialog and returns what was picked.
-fn pick(title: str, folder: bool, exts: Vec<str>) -> Option<str> needs { ui.desktop.Host } {
-    let got = try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title.clone()), can_choose_files: !folder, can_choose_directories: folder, allowed_extensions: exts.clone() })
-    match move got {
-        .Ok(v) => match move v { .Some(list) => if list.is_empty() { .None } else { .Some(list[0].clone()) }, .None => .None }
-        .Err(_) => .None
-    }
-}
-
-fn grant(mut a: App, w: Wish, port: engine.Port) needs { media.Host, std.sys.Fs, std.sys.Clock, ui.desktop.Host } {
+fn grant(mut a: App, w: Wish, port: engine.Port) needs { media.Host, std.sys.Fs, std.sys.Clock } {
     let sc = a.scene_id()
     match w {
         .StartRecording => {
@@ -100,21 +91,21 @@ fn grant(mut a: App, w: Wish, port: engine.Port) needs { media.Host, std.sys.Fs,
             a.out.push(.Format { f: a.format() })
             a.out.push(.StartStream { url: a.set.stream_url.clone(), key })
         }
-        .PickImage => if pick("Choose an image", false, ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"]) is .Some(path) {
+        .PickImage => if media.pick(.Image, "Choose an image") is .Some(path) {
             let id = a.p.add_item(sc, .Image { path: path.clone() }, file_title(path))
             a.added(id)
         }
-        .PickMedia => if pick("Choose a video", false, ["mp4", "mov", "m4v", "mkv", "avi", "wmv"]) is .Some(path) {
+        .PickMedia => if media.pick(.Video, "Choose a video") is .Some(path) {
             let id = a.p.add_item(sc, .Media { path: path.clone(), looped: true }, file_title(path))
             a.added(id)
         }
-        .PickFolder => if pick("Choose where recordings are saved", true, []) is .Some(path) {
+        .PickFolder => if media.pick(.Folder, "Choose where recordings are saved") is .Some(path) {
             a.set.out_dir = path.clone()
             a.dirty = true
         }
         .OpenFolder => {
             try { std.sys.Fs.make_dir_all(a.set.out_dir)? } catch { std.sys.IoError { .. } => {} }
-            let _ = try ui.desktop.reveal_file(a.set.out_dir)
+            media.Host.reveal(a.set.out_dir)
         }
         .Devices(kind) => { a.devices = media.list(kind) }
         .SaveKey => {
@@ -179,7 +170,7 @@ const START_W: f32 = 1440.0
 const START_H: f32 = 900.0
 
 /// Opens the studio and runs until the window closes.
-fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, media.Host, ui.WindowHost, ui.desktop.Host } {
+fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, media.Host, ui.WindowHost } {
     let ps = paths()
     let a = load(ps)
     let first = a.p.clone()
@@ -189,7 +180,7 @@ fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns
     code
 }
 
-fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.Fs, std.sys.Clock, media.Host, ui.WindowHost, ui.desktop.Host } {
+fn window_loop(mut a: App, ps: Paths, port: engine.Port) -> u8 needs { std.sys.Fs, std.sys.Clock, media.Host, ui.WindowHost } {
     let sh = ui.Window.open(START_W, START_H, "Blood OBS", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     let _ = sh.set_min_size(1100.0, 640.0)

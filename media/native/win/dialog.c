@@ -1,0 +1,31 @@
+// Native file dialogs and Explorer. The calling thread is the UI thread.
+#include "host.h"
+#include <shellapi.h>
+#include <shobjidl.h>
+
+size_t bobs_pick(uint32_t kind, const uint8_t *title, size_t n, uint8_t *out, size_t cap) {
+    static const COMDLG_FILTERSPEC images = { L"Images", L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff" }, videos = { L"Videos", L"*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv" };
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileOpenDialog *d = NULL; IShellItem *it = NULL; PWSTR path = NULL; WCHAR *t = wide(title, n); size_t got = 0;
+    HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d);
+    if (SUCCEEDED(hr)) {
+        FILEOPENDIALOGOPTIONS o = 0; IFileOpenDialog_GetOptions(d, &o);
+        IFileOpenDialog_SetOptions(d, o | FOS_FORCEFILESYSTEM | (kind == 2 ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+        if (kind != 2) IFileOpenDialog_SetFileTypes(d, 1, kind ? &videos : &images);
+        IFileOpenDialog_SetTitle(d, t);
+        hr = IFileOpenDialog_Show(d, GetActiveWindow());
+        if (SUCCEEDED(hr)) hr = IFileOpenDialog_GetResult(d, &it);
+        if (SUCCEEDED(hr)) hr = IShellItem_GetDisplayName(it, SIGDN_FILESYSPATH, &path);
+        if (SUCCEEDED(hr)) { char b[4096]; b[0] = 0; got = copy_out(b, put_utf8(path, b, sizeof b), out, cap); }
+    }
+    CoTaskMemFree(path); RELEASE(it); RELEASE(d); free(t);
+    if (SUCCEEDED(init)) CoUninitialize();
+    return got;
+}
+void bobs_reveal(const uint8_t *path, size_t n) {
+    WCHAR *w = wide(path, n);
+    for (WCHAR *c = w; c && *c; c++) if (*c == L'/') *c = L'\\';
+    DWORD a = GetFileAttributesW(w);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ShellExecuteW(NULL, L"open", L"explorer.exe", w, NULL, SW_SHOWNORMAL);
+    free(w);
+}

@@ -1,0 +1,112 @@
+namespace app
+
+fn go(mut a: App, move m: Msg) { let _ = update(mut a, move m, ui.Cmds.new<Msg>()) }
+fn fresh() -> App { App.new(studio.Project.starter(), studio.Settings.default()) }
+fn down(x: f32, y: f32) -> Msg { .Canvas { phase: .Down, x, y, px: 1.5, shift: false, ctrl: true, alt: false } }
+fn drag(x: f32, y: f32, alt: bool) -> Msg { .Canvas { phase: .Move, x, y, px: 1.5, shift: false, ctrl: true, alt } }
+fn up() -> Msg { .Canvas { phase: .Up, x: 0.0, y: 0.0, px: 1.5, shift: false, ctrl: true, alt: false } }
+
+test "dragging on the canvas moves the item once in undo history" {
+    let a = fresh()
+    go(mut a, .AddColor)
+    let id = a.sel
+    let sc = a.scene_id()
+    a.p.set_transform(sc, id, studio.Transform { cx: 500.0, cy: 400.0, w: 200.0, h: 100.0 })
+    a.changed("")
+    go(mut a, down(500.0, 400.0))
+    go(mut a, drag(540.0, 410.0, false))
+    go(mut a, drag(600.0, 450.0, false))
+    go(mut a, up())
+    let .Some(it) = a.selected() else { assert false; return }
+    assert it.xf.cx == 600.0 && it.xf.cy == 450.0
+    go(mut a, .Undo)
+    let .Some(back) = a.selected() else { assert false; return }
+    assert back.xf.cx == 500.0 && back.xf.cy == 400.0
+}
+
+test "alt-dragging an edge crops and a locked item stays put" {
+    let a = fresh()
+    go(mut a, .AddColor)
+    let id = a.sel
+    let sc = a.scene_id()
+    a.p.set_transform(sc, id, studio.Transform { cx: 500.0, cy: 400.0, w: 200.0, h: 100.0 })
+    go(mut a, down(600.0, 400.0))
+    go(mut a, drag(550.0, 400.0, true))
+    go(mut a, up())
+    let .Some(it) = a.selected() else { assert false; return }
+    assert std.f32.abs(it.crop.r - 0.25) < 0.01
+    assert std.f32.abs(it.xf.w - 150.0) < 0.5
+    let was = it.xf
+    go(mut a, .Lock(id))
+    go(mut a, .Nudge { dx: 5.0, dy: 0.0 })
+    let .Some(still) = a.selected() else { assert false; return }
+    assert still.xf == was
+}
+
+test "recording asks for a file, then the same button stops it" {
+    let a = fresh()
+    go(mut a, .Record)
+    assert a.wishes.len() == 1
+    a.io.file = true
+    a.out.clear()
+    go(mut a, .Record)
+    assert a.out.len() == 1
+    assert a.out[0] is .StopFile
+}
+
+test "streaming without a key opens the stream settings instead" {
+    let a = fresh()
+    go(mut a, .Stream)
+    assert a.popup == .Settings && a.tab == .Stream
+    assert a.wishes.is_empty()
+    a.has_key = true
+    go(mut a, .Stream)
+    assert a.wishes.len() == 1
+}
+
+test "the canvas cannot change shape while encoding" {
+    let a = fresh()
+    a.st.encoding = true
+    go(mut a, .Vertical(true))
+    assert a.p.canvas_w == 1920
+    a.st.encoding = false
+    go(mut a, .Vertical(true))
+    assert a.p.canvas_w == 1080 && a.p.canvas_h == 1920
+    let f = a.format()
+    assert f.out_w == 1080 && f.out_h == 1920
+}
+
+test "the stream key field edits hidden text through its bullets" {
+    assert unmask("", "a") == "a"
+    assert unmask("ab", "••c") == "abc"
+    assert unmask("abc", "••") == "ab"
+    assert unmask("abc", "x•••") == "xabc"
+    assert unmask("abc", "") == ""
+    assert unmask("abc", "live_99") == "live_99"
+}
+
+test "the view draws every popup and the canvas scales to the window" {
+    for pop in [Popup.None, Popup.AddSource, Popup.Displays, Popup.Layouts, Popup.Settings, Popup.Text, Popup.Transition, Popup.Rename(.Project)] {
+        for tab in [Tab.Output, Tab.Video, Tab.Effects, Tab.Stream, Tab.Keys] {
+            let a = fresh()
+            a.popup = pop
+            a.tab = tab
+            let w = ui.Scene.open<Msg>(1024u64, 1440.0, 900.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(a, mut sh, ui.OutlineText { advance: 6.0 }, draw)
+            if pop != .Settings { break }
+        }
+    }
+    let a = fresh()
+    let (pw, ph) = picture(a, 1440.0, 900.0)
+    assert std.f32.abs(pw / ph - 16.0 / 9.0) < 0.01
+}
+
+test "clicking Start recording in the window dispatches Record" {
+    let a = fresh()
+    let w = ui.Scene.open<Msg>(1024u64, 1440.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText { advance: 6.0 }, draw)
+    w.input_with(mut a, .Activate { id: ui.key("root").child("page").child("dock").child("controls").child("record") }, draw, update)
+    assert a.wishes.len() == 1
+}

@@ -12,6 +12,8 @@ shareable extern service Host {
     fn input_read(mut out: Input) -> () = "bobs_input_read"
     fn secret_set(name: [u8], value: [u8]) -> i32 = "bobs_secret_set"
     fn secret_get(name: [u8], mut out: [u8]) -> u64 = "bobs_secret_get"
+    fn pick(kind: u32, title: [u8], mut out: [u8]) -> u64 = "bobs_pick"
+    fn reveal(path: [u8]) -> () = "bobs_reveal"
     fn preview_take(target: u32, seen: u64, mut out: [u8], mut w: u32, mut h: u32) -> u64 = "bobs_preview_take"
 
     fn open(force_software: u32) -> i32 = "bobs_open"
@@ -148,4 +150,14 @@ pub fn window_id(id: str) -> u64 {
         v = v * 10u64 + (c - 48u8).to_u64()
     }
     v
+}
+
+@derive(Copy, Eq) pub enum Ask { Image, Video, Folder }
+
+/// Shows a native file dialog. `.None` when the user cancels.
+pub fn pick(what: Ask, title: str) -> Option<str> needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    let n = std.num.min(Host.pick(match what { .Image => 0u32, .Video => 1u32, .Folder => 2u32 }, title, mut buf), 4096u64)
+    if n == 0u64 { return .None }
+    .Some(text_of(buf.view_of()[0u64..n]))
 }

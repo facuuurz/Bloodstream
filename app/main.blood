@@ -3,7 +3,7 @@ namespace app
 /// `blood-obs` opens the studio. `blood-obs record <out>` and friends drive the engine without a window;
 /// `blood-obs help` lists them.
 pub fn main() -> u8 {
-    provide { std.sys.Host, media.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, media.Host, ui.WindowHost, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() > 0u64 { headless(args) } else { studio_main() }
     }
