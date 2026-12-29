@@ -9,7 +9,7 @@ void list_endpoints(bool speakers, Text *t);
 
 bool mf_ready(void) {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT; static HRESULT hr; BOOL pending;
-    if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) { hr = MFStartup(MF_VERSION, MFSTARTUP_FULL); InitOnceComplete(&once, 0, NULL); }
+    if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) { com_ready(); hr = MFStartup(MF_VERSION, MFSTARTUP_FULL); InitOnceComplete(&once, 0, NULL); }
     if (FAILED(hr)) fail_hr("Media Foundation (on N editions install the Media Feature Pack)", hr);
     return SUCCEEDED(hr);
 }

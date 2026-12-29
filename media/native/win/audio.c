@@ -18,6 +18,7 @@ static IAudioClient *g_out; static IAudioRenderClient *g_render; static UINT32 g
 
 static IMMDeviceEnumerator *devices(void) {
     IMMDeviceEnumerator *e = NULL;
+    com_ready();
     HRESULT hr = CoCreateInstance(&CLSID_Enumr, NULL, CLSCTX_ALL, &IID_Enumr, (void **)&e);
     if (FAILED(hr)) fail_hr("Audio device list", hr);
     return e;

@@ -4,6 +4,7 @@ namespace app
 const HELP: str = "blood-obs                       open the studio
 blood-obs record OUT [options]  record without a window
 blood-obs stream URL [options]   publish to an RTMP server without a window
+blood-obs levels                listen to the default microphone and desktop audio for 5 s
 blood-obs devices               list monitors, windows, cameras, audio devices and encoders
 
   --seconds N      length (default 5)
@@ -87,8 +88,36 @@ fn devices() -> u8 needs { std.sys.Stdio, media.Host } {
     0u8
 }
 
+/// Prints what the two default audio inputs hear, once a second.
+fn levels() -> u8 needs { std.sys.Stdio, media.Host } {
+    let kinds: [(str, u32); 2] = [("microphone", 0u32), ("desktop", 1u32)]
+    let hs: [u32; 2] = [0u32; 2]
+    for i in 0..2u64 {
+        hs[i] = media.Host.ain_open(kinds[i].1, "")
+        if hs[i] == 0u32 { print("${kinds[i].0}: ${media.last_error()}") }
+    }
+    let raw: Vec<f32> = Vec.filled<f32>(48000u64, 0.0)
+    for _s in 0..5u64 {
+        let m: [dsp.Meter; 2] = [dsp.Meter.new(), dsp.Meter.new()]
+        let n: [u64; 2] = [0u64; 2]
+        for _t in 0..20u64 {
+            media.Host.wait_until(media.Host.now() + 50000000i64)
+            for i in 0..2u64 {
+                let k = media.Host.ain_read(hs[i], mut raw)
+                if k == 0u64 || k > raw.len() { continue }
+                m[i].feed(raw.view_of()[0u64..k])
+                n[i] += k / 2u64
+            }
+        }
+        for i in 0..2u64 { if hs[i] > 0u32 { print("${kinds[i].0}: ${n[i]} frames, peak ${db_text(m[i].read().hold_l)} dB") } }
+    }
+    for i in 0..2u64 { media.Host.ain_close(hs[i]) }
+    0u8
+}
+
 fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, media.Host, std.tasks.Tasks } {
     if args[0] == "devices" { return devices() }
+    if args[0] == "levels" { return levels() }
     if (args[0] != "record" && args[0] != "stream") || args.len() < 2u64 {
         print(HELP)
         return if args[0] == "help" { 0u8 } else { 2u8 }

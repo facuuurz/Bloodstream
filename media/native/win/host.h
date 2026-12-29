@@ -61,4 +61,5 @@ void     encode_release_gpu(void);
 void     list_media_devices(uint32_t what, Text *t);
 void     list_encoders(Text *t);
 bool     mf_ready(void);
+void     com_ready(void);                            // lets every thread use COM, whichever asks first
 int64_t  hns_now(void);

@@ -1,5 +1,6 @@
 // Clock, errors, enumeration, process statistics, pointer state and the credential store.
 #include "host.h"
+#include <combaseapi.h>
 #include <dwmapi.h>
 #include <psapi.h>
 #include <stdarg.h>
@@ -8,6 +9,11 @@
 
 // The engine, writer and uplink each hold a worker for the whole run, so the pool needs more slots than small CPUs have.
 __attribute__((constructor)) static void pool_floor(void) { if (!getenv("BLOOD_THREADS")) _putenv_s("BLOOD_THREADS", "8"); }
+
+void com_ready(void) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT; BOOL pending;
+    if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) { CO_MTA_USAGE_COOKIE c; CoIncrementMTAUsage(&c); InitOnceComplete(&once, 0, NULL); }
+}
 
 static char g_err[512];
 static SRWLOCK g_err_lock = SRWLOCK_INIT;

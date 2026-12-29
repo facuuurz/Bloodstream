@@ -13,6 +13,7 @@ static uint32_t still(const uint8_t *px, UINT w, UINT h) {
 uint32_t bobs_src_image(const uint8_t *path, size_t n) {
     IWICImagingFactory *f = NULL; IWICBitmapDecoder *d = NULL; IWICBitmapFrameDecode *fr = NULL; IWICFormatConverter *cv = NULL; IWICBitmapScaler *sc = NULL;
     WCHAR *w = wide(path, n); UINT iw = 0, ih = 0; uint8_t *px = NULL; uint32_t id = 0;
+    com_ready();
     HRESULT hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&f);
     if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateDecoderFromFilename(f, w, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d);
     if (SUCCEEDED(hr)) hr = IWICBitmapDecoder_GetFrame(d, 0, &fr);

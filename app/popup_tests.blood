@@ -1,0 +1,29 @@
+namespace app
+
+fn frame_of(a: App, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText { advance: 6.0 }, draw)
+}
+
+fn click(mut a: App, mut w: ui.Scene<Msg>, x: f32, y: f32) {
+    w.input_with(mut a, .Move { x, y }, draw, update)
+    frame_of(a, mut w)
+    w.input_with(mut a, .Down { x, y }, draw, update)
+    frame_of(a, mut w)
+    w.input_with(mut a, .Up { x, y }, draw, update)
+    frame_of(a, mut w)
+}
+
+test "the first click after closing a menu with Escape still counts" {
+    let a = App.new(studio.Project.starter(), studio.Settings.default())
+    let w = ui.Scene.open<Msg>(1024u64, 1440.0, 900.0)
+    frame_of(a, mut w)
+    click(mut a, mut w, 322.0, 656.0)
+    assert a.popup == .AddSource
+    w.input_with(mut a, .Key { key: .Escape, mods: ui.Mods {} }, draw, update)
+    frame_of(a, mut w)
+    assert a.popup == .None
+    click(mut a, mut w, 114.0, 656.0)
+    assert a.p.scenes.len() == 2
+}

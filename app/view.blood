@@ -88,8 +88,8 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'd' }, cmd, .CopyItem)
     v.key(.Char { ch: ',' }, cmd, .Settings(.Output))
     v.key(.F { n: 11u8 }, ui.Mods {}, .FullScreen)
-    v.key(.Escape, ui.Mods {}, if a.popup == .None { .Pick(0u64) } else { .Close })
     if a.popup == .None {
+        v.key(.Escape, ui.Mods {}, .Pick(0u64))
         v.key(.Delete, ui.Mods {}, .DropItem)
         v.key(.Enter, cmd, .Take)
         v.key(.Left, ui.Mods {}, .Nudge { dx: -1.0, dy: 0.0 })

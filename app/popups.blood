@@ -9,6 +9,8 @@ fn sheet(mut v: ui.View<Msg>, key: str, heading: str, w: f32, body: |mut ui.View
         v.col("panel", ui.Box { w: fixed(w), gap: 12.0, style: st }) { mut v =>
             v.on_click(.Nop)
             v.describe_dialog()
+            // Keys declared under a modal overlay are blocked, so the dialog binds its own.
+            v.key(.Escape, ui.Mods {}, .Close)
             v.row("head", ui.Box { align: .Center }) { mut v =>
                 say(mut v, "t", heading, 16.0, ui.FACE_SEMIBOLD, TEXT())
                 v.space()
