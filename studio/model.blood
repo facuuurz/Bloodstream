@@ -1,0 +1,107 @@
+/// The project a user edits: scenes, the items on their canvas, audio channels and output settings.
+/// Pure data. Edits live in `edit.blood`, geometry in `geom.blood`, JSON in `store.blood`.
+namespace studio
+
+pub const SCHEMA: u32 = 1
+
+@derive(Eq)
+pub enum SourceKind {
+    /// A whole monitor by device name (`\\.\DISPLAY1`); `""` is the primary one.
+    Display { monitor: str, cursor: bool }
+    /// A top-level window, matched again after a restart by executable and title.
+    Window { title: str, exe: str, cursor: bool }
+    Webcam { device: str }
+    Image { path: str }
+    Media { path: str, looped: bool }
+    /// `rgba` is 0xRRGGBBAA.
+    Text { text: str, font: str, size: u32, rgba: u32 }
+    Color { rgba: u32 }
+}
+
+/// Where an item sits on the canvas: centre and size in canvas pixels, clockwise degrees.
+@derive(Copy, Eq)
+pub struct Transform {
+    cx: f32 = 0.0
+    cy: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    rot: f32 = 0.0
+    flip_h: bool = false
+    flip_v: bool = false
+}
+
+/// Fractions of the source cut from each edge, each in 0..1 with `l + r < 1` and `t + b < 1`.
+@derive(Copy, Eq)
+pub struct Crop { l: f32 = 0.0, t: f32 = 0.0, r: f32 = 0.0, b: f32 = 0.0 }
+
+@derive(Eq)
+pub struct Item {
+    id: u64
+    name: str
+    kind: SourceKind
+    xf: Transform = Transform {}
+    crop: Crop = Crop {}
+    opacity: f32 = 1.0
+    /// Corner radius in canvas pixels; half the short side makes a circle.
+    radius: f32 = 0.0
+    visible: bool = true
+    locked: bool = false
+    /// Last known size of the source in its own pixels; 0 until the host reports it.
+    native_w: u32 = 0
+    native_h: u32 = 0
+}
+
+/// `items` run from the bottom layer to the top one.
+@derive(Eq)
+pub struct Scene {
+    id: u64
+    name: str
+    items: Vec<Item> = []
+    /// 1..=9 for Ctrl+digit, 0 for none.
+    hotkey: u8 = 0
+}
+
+@derive(Copy, Eq) pub enum TransitionKind { Cut, Fade, SlideLeft, SlideUp, Zoom }
+@derive(Copy, Eq) pub struct Transition { kind: TransitionKind = .Fade, ms: u32 = 300 }
+
+@derive(Copy, Eq) pub enum ChannelKind { Mic, Desktop }
+
+/// Every stage is off by default except the output limiter, which the mixer always runs.
+@derive(Copy, Eq)
+pub struct Filters {
+    denoise: bool = false
+    gate: bool = false
+    gate_db: f32 = -45.0
+    comp: bool = false
+    comp_db: f32 = -18.0
+    comp_ratio: f32 = 4.0
+}
+
+@derive(Eq)
+pub struct Channel {
+    id: u64
+    name: str
+    kind: ChannelKind
+    /// Endpoint id, or `""` for the system default.
+    device: str = ""
+    db: f32 = 0.0
+    muted: bool = false
+    monitor: bool = false
+    filters: Filters = Filters {}
+}
+
+@derive(Eq)
+pub struct Project {
+    name: str
+    canvas_w: u32 = 1920
+    canvas_h: u32 = 1080
+    scenes: Vec<Scene> = []
+    /// Scene on air, by id.
+    program: u64 = 0
+    /// Scene being prepared while studio mode is on; the same as `program` otherwise.
+    preview: u64 = 0
+    studio_mode: bool = false
+    transition: Transition = Transition {}
+    channels: Vec<Channel> = []
+    next_id: u64 = 1
+}

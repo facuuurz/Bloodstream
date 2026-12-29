@@ -1,0 +1,17 @@
+/// What every container writer takes: stream descriptions and encoded packets.
+namespace mux
+
+/// H.264 stream description. `sps` and `pps` are raw NAL units without start codes.
+pub struct VideoInfo { width: u32, height: u32, fps_num: u32, fps_den: u32, sps: Vec<u8>, pps: Vec<u8> }
+
+/// AAC-LC stream description. `asc` is the AudioSpecificConfig (two bytes for LC).
+pub struct AudioInfo { rate: u32, channels: u32, asc: Vec<u8> }
+
+@derive(Copy, Eq) pub enum Track { Video, Audio }
+
+/// One encoded access unit. Video `data` is AVCC (4-byte lengths, no SPS/PPS); audio is one raw AAC frame.
+/// Times are nanoseconds from the start of the file.
+pub struct Packet { track: Track, pts: i64, dts: i64, dur: i64, key: bool, data: Vec<u8> }
+
+/// Bytes to write at `at` in a file that is already on disk (headers finished at the end).
+pub struct Patch { at: u64, data: Vec<u8> }

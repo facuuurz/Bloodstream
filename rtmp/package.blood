@@ -1,0 +1,7 @@
+Package {
+    name: "rtmp"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "mux" }]
+    test_caps: [.Fs, .Stdio, .Process, .Env]
+}

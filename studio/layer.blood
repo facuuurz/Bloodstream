@@ -1,0 +1,32 @@
+/// The draw list handed to the compositor. `Layer` is C ABI: `bobs_layer` in `native/bobs.h` mirrors it.
+namespace studio
+
+/// Solid shape, `tex` ignored.
+pub const LAYER_SOLID: u32 = 1
+/// Ring outline of `stroke` pixels instead of a filled shape.
+pub const LAYER_RING: u32 = 2
+
+/// One textured or solid rounded rectangle, drawn bottom to top.
+/// `cx, cy, w, h` are canvas pixels; `cos, sin` rotate clockwise; `u0..v1` pick the cropped part of the texture
+/// (swapped ends flip it). `r, g, b, a` are straight-alpha sRGB; `a` multiplies textures too.
+@repr(C) @derive(Copy, Eq)
+pub struct Layer {
+    tex: u32 = 0
+    flags: u32 = 0
+    cx: f32 = 0.0
+    cy: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    cos: f32 = 1.0
+    sin: f32 = 0.0
+    u0: f32 = 0.0
+    v0: f32 = 0.0
+    u1: f32 = 1.0
+    v1: f32 = 1.0
+    r: f32 = 1.0
+    g: f32 = 1.0
+    b: f32 = 1.0
+    a: f32 = 1.0
+    radius: f32 = 0.0
+    stroke: f32 = 0.0
+}

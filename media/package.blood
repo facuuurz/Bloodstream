@@ -1,0 +1,10 @@
+Package {
+    name: "media"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "studio" }]
+    ffi: .Some { value: Ffi {
+        symbols: ["bobs_*"]
+        common: Link { include_dirs: ["native"] }
+    } }
+}

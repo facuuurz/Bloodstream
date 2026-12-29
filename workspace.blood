@@ -1,4 +1,4 @@
 Workspace {
-    members: ["app"]
+    members: ["studio", "mux", "dsp", "rtmp", "media", "app"]
     toolchain: "0.0.26"
 }
