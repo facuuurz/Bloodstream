@@ -64,8 +64,9 @@ pub fn Mixer.sync(mut m: Mixer, channels: [studio.Channel]) needs { media.Host }
         }
         let .Some(k) = at else { continue }
         m.inputs[k].strip.configure(strip_of(c))
-        m.inputs[k].monitor = c.monitor
-        monitoring = monitoring || c.monitor
+        // Listening to what the speakers play would feed it back into itself.
+        m.inputs[k].monitor = c.monitor && c.kind == .Mic
+        monitoring = monitoring || m.inputs[k].monitor
     }
     if monitoring && !m.monitoring { monitoring = media.Host.aout_open() == 0 }
     if !monitoring && m.monitoring { media.Host.aout_close() }
@@ -85,6 +86,7 @@ pub fn Mixer.capture(mut m: Mixer, now: i64) needs { media.Host } {
         if n > m.raw.len() {
             media.Host.ain_close(s.h)
             s.h = 0u32
+            s.retry = now
             continue
         }
         if n > 0u64 { s.clock.push(m.raw.view_of()[0u64..n]) }

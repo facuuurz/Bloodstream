@@ -12,7 +12,7 @@ static const GUID IID_Render = { 0xF294ACFC, 0x3146, 0x4483, { 0xA7, 0xBF, 0xAD,
 static const PROPERTYKEY KEY_NAME = { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 14 };
 
 #define MAX_AIN 16
-typedef struct Ain { bool used, lost; IAudioClient *cl; IAudioCaptureClient *cap; } Ain;
+typedef struct Ain { bool used, lost; IAudioClient *cl; IAudioCaptureClient *cap; EDataFlow flow; LPWSTR dflt; int64_t look; } Ain; // dflt: the default device it follows
 static Ain g_in[MAX_AIN + 1];
 static IAudioClient *g_out; static IAudioRenderClient *g_render; static UINT32 g_out_frames;
 
@@ -58,6 +58,21 @@ static IAudioClient *open_client(EDataFlow flow, const uint8_t *id, size_t n, DW
     return cl;
 }
 
+static LPWSTR default_id(EDataFlow flow) {
+    IMMDeviceEnumerator *e = devices(); IMMDevice *d = NULL; LPWSTR id = NULL;
+    if (e && SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(e, flow, eConsole, &d))) IMMDevice_GetId(d, &id);
+    RELEASE(d); RELEASE(e);
+    return id;
+}
+// Someone plugged in headphones or chose another device: an input set to "default" moves with it.
+static bool moved(Ain *a) {
+    if (!a->dflt || bobs_now() < a->look) return false;
+    a->look = bobs_now() + 1000000000LL;
+    LPWSTR now = default_id(a->flow); bool other = now && wcscmp(now, a->dflt);
+    CoTaskMemFree(now);
+    return other;
+}
+
 uint32_t bobs_ain_open(uint32_t loopback, const uint8_t *id, size_t n) {
     uint32_t h = 1;
     while (h <= MAX_AIN && g_in[h].used) h++;
@@ -68,13 +83,14 @@ uint32_t bobs_ain_open(uint32_t loopback, const uint8_t *id, size_t n) {
     HRESULT hr = IAudioClient_GetService(cl, &IID_Capture, (void **)&cap);
     if (SUCCEEDED(hr)) hr = IAudioClient_Start(cl);
     if (FAILED(hr)) { fail_hr("Starting the audio device", hr); RELEASE(cap); RELEASE(cl); return 0; }
-    g_in[h] = (Ain){ true, false, cl, cap };
+    g_in[h] = (Ain){ true, false, cl, cap, loopback ? eRender : eCapture, n ? NULL : default_id(loopback ? eRender : eCapture), bobs_now() + 1000000000LL };
     return h;
 }
 // Returns floats read; SIZE_MAX once the device has disappeared.
 size_t bobs_ain_read(uint32_t h, float *out, size_t cap) {
     if (!h || h > MAX_AIN || !g_in[h].used) return 0;
     Ain *a = &g_in[h]; size_t got = 0; UINT32 packet = 0;
+    if (!a->lost && moved(a)) a->lost = true;
     if (a->lost) return SIZE_MAX;
     for (;;) {
         HRESULT hr = IAudioCaptureClient_GetNextPacketSize(a->cap, &packet);
@@ -89,7 +105,7 @@ size_t bobs_ain_read(uint32_t h, float *out, size_t cap) {
 }
 void bobs_ain_close(uint32_t h) {
     if (!h || h > MAX_AIN || !g_in[h].used) return;
-    IAudioClient_Stop(g_in[h].cl); RELEASE(g_in[h].cap); RELEASE(g_in[h].cl);
+    IAudioClient_Stop(g_in[h].cl); RELEASE(g_in[h].cap); RELEASE(g_in[h].cl); CoTaskMemFree(g_in[h].dflt);
     memset(&g_in[h], 0, sizeof g_in[h]);
 }
 

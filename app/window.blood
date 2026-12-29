@@ -199,7 +199,8 @@ fn hear(mut a: App, ev: engine.Event) {
             }
             a.sync()
         }
-        .FileDone { path, ms, bytes } => a.say("Saved ${file_title(path)}  (${clock(ms)}, ${one(bytes.to_f32() / 1048576.0)} MB)", false)
+        // A warning that explains why the recording ended stays up.
+        .FileDone { path, ms, bytes } => if !a.toast.bad || a.toast.until < a.now { a.say("Saved ${file_title(path)}  (${clock(ms)}, ${one(bytes.to_f32() / 1048576.0)} MB)", false) }
         .ReplaySaved { path, ms } => a.say("Saved the last ${ms / 1000i64} s as ${file_title(path)}", false)
         .Problem { text } => a.say(text, true)
         .StreamEnded { why } => {
@@ -243,6 +244,9 @@ fn Feed.pull(mut f: Feed, mut a: App, mut sh: ui.Window, slot: u64) -> bool need
     }
     true
 }
+
+/// Free space that ends a recording: 200 MB, about 40 seconds at the highest bitrate.
+const DISK_FLOOR: u64 = 209715200
 
 const START_W: f32 = 1440.0
 const START_H: f32 = 900.0
@@ -356,6 +360,11 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
             a.disk_gb = (s.disk_free / 1048576u64).to_f32() / 1024.0
             cpu = s
             last_stats = a.now
+            // An MP4 needs room for its index at the end, so stop while there is some left.
+            if a.io.file && s.disk_free < DISK_FLOOR {
+                a.out.push(.StopFile)
+                a.say("The disk is almost full. The recording was stopped and saved.", true)
+            }
         }
         if a.dirty && a.now - last_save > 1000000000i64 {
             if !save(mut a, ps, mut kept) && last_save == 0 { a.say("Settings cannot be saved in ${ps.config}", true) }

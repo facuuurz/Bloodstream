@@ -213,7 +213,7 @@ fn filters(mut v: ui.View<Msg>, c: studio.Channel) {
             labelled(mut v, "cl", "Threshold", "${f.comp_db.to_i32()} dB")
             slider(mut v, "cs", "Compressor threshold", 384.0, f.comp_db, -50.0, 0.0, .Filter { id, knob: .CompDb, value: -18.0 }) { x => .Filter { id, knob: .CompDb, value: x } }
         }
-        toggle(mut v, "mo", "Listen to this channel", c.monitor, .Monitor(id))
+        if c.kind == .Mic { toggle(mut v, "mo", "Hear yourself", c.monitor, .Monitor(id)) }
         v.row("rm", ui.Box {}) { mut v =>
             button(mut v, "del", "Remove channel", .Solid, .Hug, .DropChannel(id))
         }
