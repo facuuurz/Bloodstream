@@ -14,7 +14,7 @@ A GitHub `windows-2025` machine: Windows Server 2025, 2 virtual CPUs, **no graph
 
 | Script | What it proves |
 |---|---|
-| `tools/ci/record.ps1` | Records the moving desktop through both capture paths to MP4, crash-safe MP4 and MKV, with a pause. ffprobe checks codec, size, length and audio track; every frame is decoded; frames must differ |
+| `tools/ci/record.ps1` | Records the moving desktop through both capture paths to MP4, fragmented MP4 and MKV, with a pause, and kills one recording. ffprobe checks codec, size, length and audio track; every frame is decoded; frames must differ |
 | `tools/ci/sources.py` | Display color, transparency, image, playing video, Unicode text and window capture, by the color of their pixels in the recording. The sound of the video has to start and stop with its picture |
 | `tools/ci/stream.ps1` | Streams to a local RTMP server and through TLS, and refuses a certificate nobody trusts |
 | `tools/ci/studio.ps1` | Drives the window with a real mouse and keyboard: record, menus, scenes, drag, undo, settings, stop, close; adds a picture through the file dialog and a typed text; then checks the saved project and the file |

@@ -38,7 +38,7 @@ FFmpeg was considered and left out of the program: it would add tens of megabyte
 
 ## Containers
 
-A classic MP4 is useless when its index is never written. Three answers exist here: MKV, fragmented MP4, and classic MP4 for the widest compatibility. Killing the process mid-recording left MKV and fragmented files playable.
+A classic MP4 is useless when its index is never written. MKV and fragmented MP4 do not have that problem, but some players and editors handle them badly. The normal MP4 therefore starts as a fragmented file and becomes a classic one when it is finished. Killing the process while recording left all three playable on Linux. Finished files were read by FFmpeg, GStreamer and GPAC.
 
 ## Streaming
 

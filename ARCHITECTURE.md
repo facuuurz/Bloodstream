@@ -49,7 +49,7 @@ network only the uplink. When the encoder falls behind, the engine drops the fra
 
 ## Failure
 
-- A recording interrupted by a crash or power cut stays playable in MKV and crash-safe MP4. Classic MP4 needs its index written at the end.
+- A recording interrupted by a crash stays playable in every format, up to its last whole group of pictures (two seconds). MP4 grows as fragments; finishing it writes the classic index and one header that hides the fragments.
 - A lost source (unplugged camera, closed window, locked desktop) is retried every two seconds.
 - A lost connection is retried up to 20 times while recording continues.
 - A damaged project file is kept aside and replaced by a new project.

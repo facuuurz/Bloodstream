@@ -33,6 +33,12 @@ $env:BLOOD_OBS_PROBE = "1" # the trial that hardware encoders go through
 Test-Recording "pause.mp4" @("--seconds","8","--pause","2,5","--fps","30") 1280 720 30 5
 Test-Recording "crashsafe.mp4" @("--seconds","4","--container","fmp4","--replay","15") 1280 720 30 4
 Test-Recording "1080p60.mp4" @("--seconds","4","--size","1920x1080","--fps","60","--kbps","12000") 1920 1080 60 4
+"=== killed.mp4"
+$p = Start-Process $exe -ArgumentList 'record','out/killed.mp4','--seconds','60' -PassThru
+Start-Sleep 12; Stop-Process $p -Force; Start-Sleep 1
+$left = [int](ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of default=nk=1:nw=1 out/killed.mp4)
+"a recording killed after 12 s keeps $left frames"
+if ($left -lt 90) { $failed += "killed.mp4 keeps $left frames" }
 Stop-Process $mover -ErrorAction SilentlyContinue
 ffmpeg -v error -y -ss 2 -i out/wgc-720p30.mp4 -frames:v 1 out/frame-wgc.png
 ffmpeg -v error -y -ss 2 -i out/dxgi-720p30.mkv -frames:v 1 out/frame-dxgi.png

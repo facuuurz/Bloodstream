@@ -17,7 +17,7 @@ Watch the [30-second launch video](launch/blood-obs-launch.mp4) or a [step-by-st
 - **Remove green or blue screens** behind a webcam, picture or video.
 - **Switch scenes** with cut, fade, slide or zoom. Studio mode shows the next scene before it goes on air.
 - **Mix audio** with noise suppression, gate, compressor, limiter and live meters.
-- **Record** H.264 and AAC to MP4, MKV or an MP4 that survives a crash. Pause and resume.
+- **Record** H.264 and AAC to MP4, fragmented MP4 or MKV. Pause and resume. A recording cut off by a crash still plays, up to its last two seconds; in the 0.1.0 download that holds for "MP4, crash-safe" and MKV only.
 - **Stream** over RTMP or RTMPS to Twitch, YouTube or your own server, with reconnection.
 - **Save what just happened** with a replay buffer of up to 60 seconds.
 - **Make screen videos look good**: zoom to clicks, cursor highlight, click ripples, shortcut labels.

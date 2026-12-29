@@ -270,7 +270,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
                     let kinds: [studio.Container; 3] = [.Mp4, .FragmentedMp4, .Mkv]
                     let on: u64 = 0
                     for i in 0..3u64 { if kinds[i] == a.set.container { on = i } }
-                    options(mut v, "ct", "File type", ["MP4", "MP4, crash-safe", "MKV"], on) { i => .SetContainer(kinds[i]) }
+                    options(mut v, "ct", "File type", ["MP4", "MP4, fragmented", "MKV"], on) { i => .SetContainer(kinds[i]) }
                     options(mut v, "ab", "Audio quality", ["96 kb/s", "128", "160", "192 kb/s"], at_of(AUDIO, a.set.audio_kbps)) { i => .SetAudioKbps(AUDIO[i]) }
                     options(mut v, "rp", "Replay buffer", ["Off", "15 s", "30 s", "60 s"], at_of(REPLAYS, a.set.replay_s)) { i => .SetReplay(REPLAYS[i]) }
                     say(mut v, "rn", "The buffer keeps encoding in the background so the last moments can be saved.", 12.0, ui.FACE_REGULAR, FAINT())

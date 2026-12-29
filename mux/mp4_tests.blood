@@ -77,20 +77,64 @@ priv fn words(d: [u8], path: str) -> Vec<u32> {
 
 priv const STBL: str = "moov/trak/mdia/minf/stbl/"
 
-test "a classic file is one mdat of its true size, then the sample tables" {
+/// The first byte of every sample of a track, found through its tables the way a player does.
+priv fn first_bytes(d: [u8], stbl: str) -> Vec<u8> {
+    let sizes = words(d, "${stbl}stsz")
+    let fill = words(d, "${stbl}stsc")
+    let chunks = words(d, "${stbl}stco")
+    let out: Vec<u8> = []
+    let sample = 0u64
+    let run = 0u64
+    for c in 0..chunks[1].to_u64() {
+        while run + 1 < fill[1].to_u64() && fill[2 + 3 * (run + 1)].to_u64() <= c + 1 { run += 1 }
+        let at = chunks[2 + c].to_u64()
+        for _i in 0..fill[3 + 3 * run].to_u64() {
+            out.push(d[at])
+            at += sizes[3 + sample].to_u64()
+            sample += 1
+        }
+    }
+    out
+}
+
+priv fn marked(move p: Packet, mark: u8) -> Packet {
+    p.data[0] = mark
+    p
+}
+
+test "a classic file is ftyp, one mdat over everything recorded, and the sample tables" {
     let packets: Vec<Packet> = []
-    for i in 0..4i64 { packets.push(frame(i * FRAME, i * FRAME, i % 2 == 0, 10 + i.to_u64())) }
+    for i in 0..4i64 { packets.push(marked(frame(i * FRAME, i * FRAME, i % 2 == 0, 10 + i.to_u64()), 65 + i.to_u8())) }
     let w = Mp4Writer.new(.Some(video()), .None, false)
     let file = finished(mut w, packets)
+    let .Some((_, ftyp_end)) = find_box(file, "ftyp") else { assert false; return }
     let .Some((from, to)) = find_box(file, "mdat") else { assert false; return }
-    assert to - from == 10 + 11 + 12 + 13
+    let .Some((moov, moov_end)) = find_box(file, "moov") else { assert false; return }
+    assert from == ftyp_end + 16 && to == moov - 8 && moov_end == file.len()
+    assert find_box(file, "moof").is_none() && find_box(file, "moov/mvex").is_none()
     assert words(file, "${STBL}stsz") == [0u32, 0, 4, 10, 11, 12, 13]
     assert words(file, "${STBL}stts") == [0u32, 1, 4, 3000]
     assert words(file, "${STBL}stss") == [0u32, 2, 1, 3]
-    assert words(file, "${STBL}stsc") == [0u32, 1, 1, 4, 1]
-    assert words(file, "${STBL}stco") == [0u32, 1, from.to_u32()]
+    assert words(file, "${STBL}stsc") == [0u32, 1, 1, 2, 1]
+    assert first_bytes(file, STBL) == b"ABCD"
     assert find_box(file, "${STBL}ctts").is_none()
     assert find_box(file, "moov/trak/edts").is_none()
+}
+
+test "a classic file that nothing finished plays up to its last whole fragment" {
+    let w = Mp4Writer.new(.Some(video()), .Some(audio()), false)
+    let file: Vec<u8> = []
+    w.start(mut file)
+    for i in 0..5i64 {
+        w.packet(frame(i * FRAME, i * FRAME, i % 2 == 0, 9), mut file)
+        w.packet(sound(i), mut file)
+    }
+    assert find_box(file, "moov/mvex/trex#1").is_some()
+    // The header must not describe samples: those belong to the fragments.
+    assert words(file, "${STBL}stts") == [0u32, 0] && words(file, "${STBL}stsz") == [0u32, 0, 0]
+    assert find_box(file, "moof#1").is_some() && find_box(file, "moof#2").is_none()
+    let .Some((_, end)) = find_box(file, "mdat#1") else { assert false; return }
+    assert end == file.len()
 }
 
 test "a pause makes the frame before it last longer, not the frames after it" {
@@ -117,21 +161,21 @@ test "a track that starts late begins with an empty edit" {
     assert find_box(file, "moov/trak#1/edts").is_none()
 }
 
-test "consecutive packets of one track share a chunk of at most a second" {
-    let packets = [sound(0), sound(1), frame(0, 0, true, 7), sound(2), sound(3), frame(FRAME, FRAME, false, 7), sound(4)]
+test "each group of pictures is one chunk of each track" {
+    let packets = [
+        marked(sound(0), 97), marked(frame(0, 0, true, 7), 65), marked(sound(1), 98), marked(frame(FRAME, FRAME, false, 9), 66),
+        marked(frame(2 * FRAME, 2 * FRAME, true, 8), 67), marked(sound(2), 99),
+    ]
     let w = Mp4Writer.new(.Some(video()), .Some(audio()), false)
     let file = finished(mut w, packets)
-    let .Some((data, _)) = find_box(file, "mdat") else { assert false; return }
-    let base = data.to_u32()
-    assert words(file, "moov/trak#1/mdia/minf/stbl/stco") == [0u32, 3, base, base + 15, base + 30]
-    assert words(file, "moov/trak#1/mdia/minf/stbl/stsc") == [0u32, 2, 1, 2, 1, 3, 1, 1]
-    assert words(file, "${STBL}stco") == [0u32, 2, base + 8, base + 23]
+    assert words(file, "${STBL}stsc") == [0u32, 2, 1, 2, 1, 2, 1, 1]
+    assert first_bytes(file, STBL) == b"ABC"
+    assert first_bytes(file, "moov/trak#1/mdia/minf/stbl/") == b"abc"
 
     let long: Vec<Packet> = []
     for i in 0..60i64 { long.push(frame(i * FRAME, i * FRAME, true, 1)) }
     let video_only = Mp4Writer.new(.Some(video()), .None, false)
     let long_file = finished(mut video_only, long)
-    assert words(long_file, "${STBL}stsc") == [0u32, 1, 1, 30, 1]
     // Every frame is a key frame, which is what a missing `stss` means.
     assert find_box(long_file, "${STBL}stss").is_none()
 }
@@ -141,17 +185,21 @@ test "offsets past 4 GiB use co64 and the mdat size stays 64-bit" {
     let out: Vec<u8> = []
     w.start(mut out)
     w.packet(frame(0, 0, true, 8), mut out)
+    w.packet(frame(1_000_000_000, 1_000_000_000, true, 8), mut out)
     // As if six more GiB had been written by now.
     w.pos += 6u64 << 30
-    w.packet(frame(2_000_000_000, 2_000_000_000, true, 8), mut out)
     out.clear()
-    let end = w.pos
+    let before = w.pos
     let patches: Vec<Patch> = []
     w.finish(mut out, mut patches)
-    assert words(out, "${STBL}co64") == [0u32, 2, 0, w.patch_at.to_u32() + 16, 1, 0x8000_0000 + w.patch_at.to_u32() + 24]
+    let .Some((data, _)) = find_box(out, "mdat") else { assert false; return }
+    let offsets = words(out, "${STBL}co64")
+    assert offsets[1] == 2 && offsets[2] == 0
+    assert (offsets[4].to_u64() << 32 | offsets[5].to_u64()) == before + data
     assert find_box(out, "${STBL}stco").is_none()
-    assert patches.len() == 1 && patches[0].at == w.patch_at + 8
-    assert std.bytes.load_u64_be(patches[0].data, 0) == end - w.patch_at
+    let .Some((moov, _)) = find_box(out, "moov") else { assert false; return }
+    assert patches.len() == 1 && patches[0].at == w.hide_at
+    assert std.bytes.load_u64_be(patches[0].data, 8) == before + (moov - 8) - w.hide_at
 }
 
 test "durations past 32 bits switch their boxes to version 1" {
@@ -178,8 +226,7 @@ test "packets of an undeclared track are ignored and an empty track is left out"
     assert find_box(file, "moov/trak").is_some() && find_box(file, "moov/trak#1").is_none()
     let silent = Mp4Writer.new(.None, .Some(audio()), false)
     let other = finished(mut silent, [frame(0, 0, true, 5), sound(0)])
-    let .Some((from, to)) = find_box(other, "mdat") else { assert false; return }
-    assert to - from == 4
+    assert words(other, "${STBL}stsz") == [0u32, 0, 1, 4]
 }
 
 test "a fragment ends at each key frame and carries absolute decode times" {
