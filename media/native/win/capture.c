@@ -23,6 +23,7 @@ typedef struct Cap {
     HWND hwnd;
     Size32 size;
     // Desktop duplication
+    bool bordered; // Windows insists on its yellow frame
     IDXGIOutputDuplication *dup; IDXGIOutput1 *out; RECT desk; int64_t retry;
     ID3D11Texture2D *clean;
 } Cap;
@@ -39,24 +40,29 @@ static void close_rt(IUnknown **o) {
     if (SUCCEEDED(IUnknown_QueryInterface(*o, &IID_Closable, &c))) { SLOT(c, CLOSE)(c); RELEASE(c); }
     RELEASE(*o);
 }
-static void put_flag(IUnknown *session, const GUID *iid, boolean on) {
-    void *s = NULL;
-    if (SUCCEEDED(IUnknown_QueryInterface(session, iid, &s))) { SLOT(s, PUT_FLAG, boolean)(s, on); RELEASE(s); }
+static HRESULT put_flag(IUnknown *session, const GUID *iid, boolean on) {
+    void *s = NULL; HRESULT hr = IUnknown_QueryInterface(session, iid, &s);
+    if (SUCCEEDED(hr)) { hr = SLOT(s, PUT_FLAG, boolean)(s, on); RELEASE(s); }
+    return hr;
 }
 // Windows 11 lets an app drop the yellow border only after asking for the right to do so.
-static void ask_borderless(void) {
-    static bool asked; enum { REQUEST = 6, BORDERLESS = 0 };
+static bool ask_borderless(void) {
+    static bool asked, granted; enum { REQUEST = 6, BORDERLESS = 0 };
     static const GUID IID_AccessStatics = { 0x743ed370, 0x06ec, 0x5040, { 0xa5, 0x8a, 0x90, 0x1f, 0x0f, 0x75, 0x70, 0x95 } };
-    if (asked) return;
+    if (asked) return granted;
     asked = true;
     IUnknown *f = factory(L"Windows.Graphics.Capture.GraphicsCaptureAccess", &IID_AccessStatics), *op = NULL; void *info = NULL;
     static const GUID IID_AsyncInfo = { 0x00000036, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
     if (f && SUCCEEDED(SLOT(f, REQUEST, INT32, IUnknown **)(f, BORDERLESS, &op)) && op && SUCCEEDED(IUnknown_QueryInterface(op, &IID_AsyncInfo, &info))) {
         INT32 status = 0; // answered by a system process, without a prompt for desktop apps
         for (int i = 0; i < 100 && status == 0; i++) { if (FAILED(SLOT(info, 7, INT32 *)(info, &status))) break; if (status == 0) Sleep(10); }
+        INT32 access = -1; HRESULT hr = status == 1 ? SLOT(op, 8, INT32 *)(op, &access) : E_FAIL;
+        granted = SUCCEEDED(hr) && access == 4; // AppCapabilityAccessStatus.Allowed
+        trace("borderless capture: async %d, answer %d", (int)status, (int)access);
         RELEASE(info);
     }
     RELEASE(op); RELEASE(f);
+    return granted;
 }
 static HRESULT rt_device(IUnknown **out) {
     typedef HRESULT (WINAPI *Make)(IDXGIDevice *, IUnknown **);
@@ -113,8 +119,10 @@ static bool wgc_start(Src *s, HMONITOR mon, HWND hwnd, bool cursor) {
         if (SUCCEEDED(hr)) hr = SLOT(c->pool, POOL_SESSION, void *, void **)(c->pool, c->item, (void **)&c->session);
         if (SUCCEEDED(hr)) {
             put_flag(c->session, &IID_Session2, cursor);
-            ask_borderless();
-            put_flag(c->session, &IID_Session3, FALSE); // no yellow border where Windows 11 allows it
+            bool granted = ask_borderless();
+            HRESULT put = put_flag(c->session, &IID_Session3, FALSE); // no yellow border where Windows 11 allows it
+            c->bordered = !granted || FAILED(put);
+            trace("borderless capture: set %08lx", (unsigned long)put);
             hr = SLOT(c->session, SESSION_START)(c->session);
         }
     }
@@ -209,7 +217,12 @@ uint32_t bobs_src_monitor(const uint8_t *id, size_t n, uint32_t cursor) {
     if (!h) return 0;
     Src *s = &g_src[h]; s->cursor = cursor != 0;
     GetEnvironmentVariableA("BLOOD_OBS_CAPTURE", pick, sizeof pick); // "dxgi" forces desktop duplication
-    if ((strcmp(pick, "dxgi") && wgc_start(s, f.found, NULL, cursor != 0)) || dup_start(s, f.found)) return h;
+    if (strcmp(pick, "dxgi") && wgc_start(s, f.found, NULL, cursor != 0)) {
+        if (!((Cap *)s->priv)->bordered || !strcmp(pick, "wgc")) return h;
+        wgc_stop(s); // desktop duplication draws no frame
+        if (dup_start(s, f.found)) return h;
+        if (wgc_start(s, f.found, NULL, cursor != 0)) return h;
+    } else if (dup_start(s, f.found)) return h;
     bobs_src_close(h);
     return 0;
 }

@@ -10,7 +10,7 @@ Start-Sleep 4
 function Test-Recording($name, $argsList, $w, $h, $fps, $seconds, $codecAudio = "aac") {
   "=== $name"
   $out = "out/$name"
-  & $exe record $out @argsList | Tee-Object "out/$name.log"
+  & $exe record $out @argsList 2>&1 | Tee-Object "out/$name.log"
   if ($LASTEXITCODE -ne 0) { $script:failed += "$name exit $LASTEXITCODE"; return }
   $j = ffprobe -v error -count_frames -show_streams -show_format -of json $out | ConvertFrom-Json
   $v = $j.streams | Where-Object codec_type -eq video; $a = $j.streams | Where-Object codec_type -eq audio
@@ -24,6 +24,7 @@ function Test-Recording($name, $argsList, $w, $h, $fps, $seconds, $codecAudio = 
   if ($uniq -lt 5) { $script:failed += "$name has only $uniq distinct frames" }
   if ($err.Trim()) { $script:failed += "$name decode errors: $err" }
 }
+$env:BLOOD_OBS_TRACE = "1"; $env:BLOOD_OBS_CAPTURE = "wgc"
 Test-Recording "wgc-720p30.mp4" @("--seconds","5","--size","1280x720","--fps","30") 1280 720 30 5
 $env:BLOOD_OBS_CAPTURE = "dxgi"
 Test-Recording "dxgi-720p30.mkv" @("--seconds","5","--size","1280x720","--fps","30","--container","mkv") 1280 720 30 5

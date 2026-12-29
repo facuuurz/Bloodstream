@@ -143,6 +143,11 @@ void bobs_stats_read(const uint8_t *dir, size_t n, bobs_stats *out) {
     out->cpus = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 }
 
+void trace(const char *fmt, ...) {
+    char on[4]; va_list a;
+    if (!GetEnvironmentVariableA("BLOOD_OBS_TRACE", on, sizeof on)) return;
+    va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a); fputc('\n', stderr);
+}
 void bobs_input_read(bobs_input *out) {
     POINT p = { 0, 0 }; GetCursorPos(&p);
     memset(out, 0, sizeof *out);
