@@ -4,7 +4,7 @@
 
 A native recording and streaming studio for Windows, written in [Blood](https://github.com/anomalyco/blood). One 3.1 MB executable. No Electron, no browser inside, no runtime to install.
 
-> **Preview.** It works and is tested on every push on a Windows machine without a graphics card, sound card or camera. It has not been tried on a physical Windows 11 PC yet. See [Known limits](#known-limits).
+> **Preview.** The 0.1.0 download passed its automated tests on a Windows machine without a graphics card, sound card or camera. It has not been tried on a physical Windows 11 PC yet. See [Known limits](#known-limits).
 
 ![The studio](assets/studio.png)
 
@@ -62,7 +62,7 @@ About 9,300 lines of Blood hold the editor, engine, audio chain, containers, RTM
 - Hardware encoding (NVENC, AMF, Quick Sync) goes through Windows and has never been seen working on a real card. The status bar names the encoder in use.
 - Desktop audio, microphones and webcams have not been tried on real Windows hardware.
 - No HDR, no game capture for exclusive full screen, no browser source, no plug-ins.
-- In the 0.1.0 download, video files play without their sound.
+- In the 0.1.0 download, video files play without their sound, and a recording freezes for as long as the computer sleeps. `main` fixes both, but those fixes have not run on Windows yet.
 - Blood is a pre-alpha language, pinned here to version 0.0.26.
 
 [What is tested and how](TESTING.md) · [Measurements](BENCHMARKS.md) · [Roadmap](ROADMAP.md) · [Research](RESEARCH.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
