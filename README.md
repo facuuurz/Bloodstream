@@ -10,7 +10,7 @@ A native recording and streaming studio for Windows, written in [Blood](https://
 
 ![The studio](assets/studio.png)
 
-Watch the [30-second launch video](launch/blood-obs-launch.mp4) or a [step-by-step demo](launch/blood-obs-demo.mp4).
+Watch the [29-second launch video](launch/blood-obs-launch.mp4) or a [step-by-step demo](launch/blood-obs-demo.mp4).
 
 ## What it does
 
