@@ -1,4 +1,4 @@
-// Reports what a Windows machine offers to Blood OBS: GPUs, outputs, capture APIs, encoders, audio endpoints.
+// Reports what a Windows machine offers to Bloodstream: GPUs, outputs, capture APIs, encoders, audio endpoints.
 #define COBJMACROS
 #define INITGUID
 #define WIN32_LEAN_AND_MEAN

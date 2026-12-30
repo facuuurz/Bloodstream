@@ -51,7 +51,7 @@ pub fn flv_metadata(v: Option<mux.VideoInfo>, a: Option<mux.AudioInfo>, v_kbps: 
         number_field(mut out, "audiocodecid", 10.0)
     }
     amf_key(mut out, "encoder")
-    amf_string(mut out, "Blood OBS")
+    amf_string(mut out, "Bloodstream")
     amf_object_end(mut out)
 }
 

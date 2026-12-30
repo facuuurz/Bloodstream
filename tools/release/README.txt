@@ -1,8 +1,8 @@
-BLOOD OBS 0.1.0 (preview)
+Bloodstream (preview)
 
-Run "Blood OBS.exe". Nothing to install. Windows 10 (1903) or later, 64-bit.
+Run "Bloodstream.exe". Nothing to install. Windows 10 (1903) or later, 64-bit.
 The program is not signed, so Windows asks before the first run:
-choose "More info", then "Run anyway".
+check the source and checksum before running it.
 
 FIRST RECORDING
   1. Your screen is already in the scene. Add more with + next to Sources.
@@ -22,13 +22,12 @@ GOOD TO KNOW
 
 SOMETHING WRONG?
   In PowerShell, from this folder:
-    & "./Blood OBS.exe" devices | Out-Host
-    & "./Blood OBS.exe" levels 20 | Out-Host
+    & "./Bloodstream.exe" devices | Out-Host
+    & "./Bloodstream.exe" levels 20 | Out-Host
   The first lists graphics card, screens, cameras, microphones and encoders.
   The second shows what the microphone and the speakers hear for 20 seconds.
 
 Free and open source under the MIT License: see LICENSE.txt. Not affiliated with
 the OBS Project.
 
-This is an early preview. It was tested on Windows machines without a graphics
-card, sound card or camera. See TESTING.md in the repository.
+This is an early preview. See the hardware test checklist in the repository.

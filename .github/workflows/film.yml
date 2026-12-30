@@ -24,8 +24,8 @@ jobs:
           $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"; New-Item $k -Force | Out-Null
           Set-ItemProperty $k SystemUsesLightTheme 0; Set-ItemProperty $k AppsUseLightTheme 0; Stop-Process -Name explorer -Force; Start-Sleep 6
           exit 0
-      - run: blood build app.main -o blood-obs.exe
-      - run: python -u tools/demo/film.py ./blood-obs.exe out
+      - run: blood build app.main -o Bloodstream.exe
+      - run: python -u tools/demo/film.py ./Bloodstream.exe out
       - if: always()
         uses: ./.github/actions/publish-results
         with: { path: out, name: film }

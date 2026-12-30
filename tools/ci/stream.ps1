@@ -1,6 +1,6 @@
 # Streams to a local server over RTMP and RTMPS. Nothing leaves this machine.
 $ErrorActionPreference = "Stop"
-$exe = (Resolve-Path ./blood-obs.exe).Path; $tmp = $env:RUNNER_TEMP; $bad = @()
+$exe = (Resolve-Path ./Bloodstream.exe).Path; $tmp = $env:RUNNER_TEMP; $bad = @()
 $ssl = "C:\Program Files\Git\usr\bin\openssl.exe"
 $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 & $ssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$tmp\k.pem" -out "$tmp\c.pem" -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" 2>&1 | Out-Null

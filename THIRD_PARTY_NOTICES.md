@@ -1,6 +1,6 @@
 # Third-party notices
 
-Blood OBS itself is released under the [MIT License](LICENSE) and ships as one executable. This lists what is inside it and what it uses from the system.
+Bloodstream itself is released under the [MIT License](LICENSE) and ships as one executable. This lists what is inside it and what it uses from the system.
 
 ## Compiled into the program
 
@@ -11,7 +11,7 @@ Blood OBS itself is released under the [MIT License](LICENSE) and ships as one e
 
 Blood's own sources include tables and algorithms from other projects (among them Unicode data, musl and FDLIBM).
 Blood's license, all of those notices and the Unicode license are copied unchanged in `licenses/blood/`, here and in the
-download. Not everything they list is compiled into Blood OBS.
+download. Not everything they list is compiled into Bloodstream.
 
 ## Used from Windows, not shipped
 

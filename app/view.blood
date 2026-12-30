@@ -104,7 +104,7 @@ fn top_bar(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(PANEL()), pad: ui.Insets.xy(14.0, 0.0) })
     v.row("top", ui.Box { h: fixed(TOP), align: .Center, gap: 6.0, style: st }) { mut v =>
         icon(mut v, "logo", .Drop, 20.0, BLOOD())
-        v.text("brand", "Blood OBS", v.style(ui.Style { font: font(14.0, ui.FACE_BOLD), color: .Some(TEXT()) }))
+        v.text("brand", "Bloodstream", v.style(ui.Style { font: font(14.0, ui.FACE_BOLD), color: .Some(TEXT()) }))
         v.spacer("gap0", fixed(10.0), fixed(1.0))
         let ps = v.style(look_style(.Plain, false, ui.Insets.xy(8.0, 5.0)).with_color(MUTED()))
         v.button_styled("project", a.p.name, ps, .Open(.Rename(.Project)))

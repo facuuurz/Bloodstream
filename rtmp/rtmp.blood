@@ -375,7 +375,7 @@ priv fn Client.send_connect(mut c: Client) {
     mux.amf_key(mut body, "type")
     mux.amf_string(mut body, "nonprivate")
     mux.amf_key(mut body, "flashVer")
-    mux.amf_string(mut body, "FMLE/3.0 (compatible; Blood OBS)")
+    mux.amf_string(mut body, "FMLE/3.0 (compatible; Bloodstream)")
     mux.amf_key(mut body, "tcUrl")
     mux.amf_string(mut body, c.tc_url)
     mux.amf_object_end(mut body)

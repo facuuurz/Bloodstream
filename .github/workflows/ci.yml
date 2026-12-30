@@ -48,17 +48,17 @@ jobs:
       - name: Build
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
-          $t = Measure-Command { blood build app.main -o blood-obs.exe | Out-Host }
-          if (-not (Test-Path blood-obs.exe)) { throw "build failed" }
-          "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item blood-obs.exe).Length)"
+          $t = Measure-Command { blood build app.main -o Bloodstream.exe | Out-Host }
+          if (-not (Test-Path Bloodstream.exe)) { throw "build failed" }
+          "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item Bloodstream.exe).Length)"
       - name: Record the real desktop
         run: pwsh -NoProfile -File tools/ci/record.ps1
       - name: Every kind of source
         if: success() || failure()
         run: |
           $b = Start-Process pwsh -ArgumentList '-NoProfile','-File','tools/ci/blue.ps1' -PassThru; Start-Sleep 4
-          ./blood-obs.exe devices | Select-String "Blood OBS blue"
-          python tools/ci/sources.py ./blood-obs.exe out/sources --window "Blood OBS blue" "pwsh.exe"
+          ./Bloodstream.exe devices | Select-String "Bloodstream blue"
+          python tools/ci/sources.py ./Bloodstream.exe out/sources --window "Bloodstream blue" "pwsh.exe"
           $code = $LASTEXITCODE; Stop-Process $b; Remove-Item out/sources/*.mp4; exit $code
       - name: Stream to a local server
         if: success() || failure()
@@ -67,9 +67,9 @@ jobs:
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/studio.ps1
       - name: Package
-        run: pwsh -NoProfile -File tools/ci/package.ps1 ./blood-obs.exe 0.1.0
+        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.0
       - uses: actions/upload-artifact@v4
-        with: { name: Blood-OBS-windows-x64, path: "out/*.zip", retention-days: 30 }
+        with: { name: Bloodstream-windows-x64, path: "out/*.zip", retention-days: 30 }
       - if: always()
         uses: ./.github/actions/publish-results
         with: { path: out, name: windows }

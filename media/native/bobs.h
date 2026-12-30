@@ -1,4 +1,4 @@
-// C host for Blood OBS: only what needs COM, the GPU, codecs or audio endpoints. No policy lives here.
+// C host for Bloodstream: only what needs COM, the GPU, codecs or audio endpoints. No policy lives here.
 // Strings are UTF-8 (pointer, length). Functions returning int32_t give 0 on success and a negative code on
 // failure, with a readable reason in bobs_error(). Times are nanoseconds on the bobs_now() clock.
 //

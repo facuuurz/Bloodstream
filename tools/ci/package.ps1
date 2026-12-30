@@ -1,8 +1,8 @@
-# Packs an executable into out/Blood-OBS-<version>-windows-x64.zip and records with the unpacked copy.
+# Packs an executable into out/Bloodstream-<version>-windows-x64.zip and records with the unpacked copy.
 param([string]$Exe, [string]$Version)
 $ErrorActionPreference = "Stop"
-$n = "Blood-OBS-$Version-windows-x64"; New-Item -ItemType Directory -Force "pkg/$n", out | Out-Null
-Copy-Item $Exe "pkg/$n/Blood OBS.exe"; Copy-Item tools/release/README.txt, CHANGELOG.md, THIRD_PARTY_NOTICES.md "pkg/$n"
+$n = "Bloodstream-$Version-windows-x64"; New-Item -ItemType Directory -Force "pkg/$n", out | Out-Null
+Copy-Item $Exe "pkg/$n/Bloodstream.exe"; Copy-Item tools/release/README.txt, CHANGELOG.md, THIRD_PARTY_NOTICES.md "pkg/$n"
 Copy-Item LICENSE "pkg/$n/LICENSE.txt"; Copy-Item licenses "pkg/$n/licenses" -Recurse
 Compress-Archive "pkg/$n" "out/$n.zip" -CompressionLevel Optimal -Force
 "$((Get-FileHash "out/$n.zip").Hash.ToLower())  $n.zip" | Set-Content out/SHA256SUMS.txt
@@ -10,7 +10,7 @@ Compress-Archive "pkg/$n" "out/$n.zip" -CompressionLevel Optimal -Force
 $needs = & "$env:VCToolsInstallDir/bin/Hostx64/x64/dumpbin.exe" /nologo /dependents $Exe | Select-String "^\s+(\S+\.dll)\s*$" | ForEach-Object { $_.Matches[0].Groups[1].Value }
 "needs: $($needs -join ' ')"
 if ($needs -match "vcruntime|msvcp") { throw "a clean Windows does not have $($needs -match 'vcruntime|msvcp')" }
-Expand-Archive "out/$n.zip" check -Force; $run = "check/$n/Blood OBS.exe"
+Expand-Archive "out/$n.zip" check -Force; $run = "check/$n/Bloodstream.exe"
 & $run record check/smoke.mp4 --seconds 4 | Out-Host # a windowed program: only a pipe makes PowerShell wait
 if ($LASTEXITCODE) { throw "the packaged program could not record" }
 ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames,duration -of compact check/smoke.mp4

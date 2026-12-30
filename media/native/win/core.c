@@ -164,7 +164,7 @@ void bobs_input_read(bobs_input *out) {
 }
 
 static WCHAR *cred_name(const uint8_t *name, size_t n) {
-    char b[256]; int k = snprintf(b, sizeof b, "Blood OBS/%.*s", (int)(n < 200 ? n : 200), (const char *)name);
+    char b[256]; int k = snprintf(b, sizeof b, "Bloodstream/%.*s", (int)(n < 200 ? n : 200), (const char *)name);
     return wide((const uint8_t *)b, (size_t)k);
 }
 int32_t bobs_secret_set(const uint8_t *name, size_t nn, const uint8_t *val, size_t vn) {

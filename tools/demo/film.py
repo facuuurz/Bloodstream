@@ -55,7 +55,7 @@ json.dump(proj, open(os.path.join(home, "project.json"), "w"))
 json.dump({"schema": 1, "fps": 30, "out_w": 1280, "out_h": 720, "video_kbps": 8000, "cursor_fx": False}, open(os.path.join(home, "settings.json"), "w"))
 
 p = subprocess.Popen([exe], env={**os.environ, "BLOOD_OBS_HOME": home}); h = None
-while not h: time.sleep(.1); h = u.FindWindowW(None, "Blood OBS")
+while not h: time.sleep(.1); h = u.FindWindowW(None, "Bloodstream")
 h = WT.HWND(h); time.sleep(3); u.ShowWindow(h, 3); u.SetForegroundWindow(h); time.sleep(5)
 r = WT.RECT(); u.GetClientRect(h, C.byref(r)); CW, CH = r.right, r.bottom
 o = WT.POINT(0, 0); u.ClientToScreen(h, C.byref(o))

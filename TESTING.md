@@ -41,10 +41,10 @@ These have code and, where possible, partial checks, but nobody has seen them wo
 
 ### Checklist for a real PC
 
-1. `& "./Blood OBS.exe" devices | Out-Host` lists your graphics card, monitors, cameras, microphones and encoders.
-2. `& "./Blood OBS.exe" levels 20 | Out-Host` prints rising levels while you talk and while music plays.
+1. `& "./Bloodstream.exe" devices | Out-Host` lists your graphics card, monitors, cameras, microphones and encoders.
+2. `& "./Bloodstream.exe" levels 20 | Out-Host` prints rising levels while you talk and while music plays.
 3. Record a minute at 1080p60. The status bar should stay at 60 fps with 0 dropped, and name a hardware encoder.
-4. `python tools/ci/sync.py "Blood OBS.exe" out` plays flashes with beeps, records them and prints how far sound and picture are apart. It needs Python and FFmpeg.
+4. `python tools/ci/sync.py "Bloodstream.exe" out` plays flashes with beeps, records them and prints how far sound and picture are apart. It needs Python and FFmpeg.
 5. Add the webcam, a second monitor and a window; cover the window with another.
 
 Streaming was only ever tested against servers on the same machine. Nothing was broadcast to Twitch or YouTube.

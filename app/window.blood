@@ -92,7 +92,7 @@ fn save(mut a: App, ps: Paths, mut kept: str) -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-/// A new file name such as `Blood OBS 2026-12-29 14-05-09.mp4` in the recordings folder.
+/// A new file name such as `Bloodstream 2026-12-29 14-05-09.mp4` in the recordings folder.
 fn new_file(a: App, prefix: str, ext: str) -> str needs { std.sys.Clock, std.sys.Fs } {
     let t = std.sys.Clock.wall()
     let dt = std.time.local(t) catch { std.sys.IoError { .. } => std.time.utc(t) }
@@ -136,7 +136,7 @@ fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.
         .StartRecording => {
             if a.disk_gb > 0.0 && a.disk_gb < 0.2 { a.say("The recording disk is full", true); return }
             a.out.push(.Format { f: a.format() })
-            a.out.push(.StartFile { path: new_file(a, "Blood OBS", if a.set.container == .Mkv { "mkv" } else { "mp4" }), container: a.set.container })
+            a.out.push(.StartFile { path: new_file(a, "Bloodstream", if a.set.container == .Mkv { "mkv" } else { "mp4" }), container: a.set.container })
         }
         .SaveReplay => a.out.push(.SaveReplay { path: new_file(a, "Replay", "mp4") })
         .StartStream => {
@@ -280,12 +280,12 @@ fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns
     let kept = file_name(a.p.name)
     let code = engine.launch(first, false) { port => window_loop(mut a, ps, port, trace, mut kept) }
     let _ = save(mut a, ps, mut kept)
-    if code == 2u8 { media.Host.alert("Blood OBS could not open a window. It needs Windows 10 or later with Direct3D 12. Updating the graphics driver often helps.") }
+    if code == 2u8 { media.Host.alert("Bloodstream could not open a window. It needs Windows 10 or later with Direct3D 12. Updating the graphics driver often helps.") }
     code
 }
 
 fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, media.Host, ui.WindowHost } {
-    let sh = ui.Window.open(START_W, START_H, "Blood OBS", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    let sh = ui.Window.open(START_W, START_H, "Bloodstream", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     let _ = sh.set_min_size(1100.0, 640.0)
     let w = ui.Scene.open<Msg>(1024u64, START_W, START_H)

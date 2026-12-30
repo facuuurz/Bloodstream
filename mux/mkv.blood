@@ -69,8 +69,8 @@ pub fn MkvWriter.start(mut w: mux.MkvWriter, mut out: Vec<u8>) {
     w.info_at = w.pos + out.len() - base
     let info = open_element(mut out, 0x1549_a966)
     uint_element(mut out, 0x2a_d7b1, 1_000_000)
-    string_element(mut out, 0x4d80, "Blood OBS")
-    string_element(mut out, 0x5741, "Blood OBS")
+    string_element(mut out, 0x4d80, "Bloodstream")
+    string_element(mut out, 0x5741, "Bloodstream")
     w.duration_at = w.pos + out.len() - base
     void_element(mut out, 11)
     close_element(mut out, info)

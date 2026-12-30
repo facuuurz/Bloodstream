@@ -1,6 +1,6 @@
 # Architecture
 
-Blood OBS is one native process. Everything that decides something is Blood; C only wraps the operating system
+Bloodstream is one native process. Everything that decides something is Blood; C only wraps the operating system
 calls Blood cannot make itself (COM-based capture, GPU, codec, audio and TLS APIs).
 
 ```

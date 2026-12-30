@@ -18,7 +18,7 @@ public static class U {
 }
 "@
 [U]::SetProcessDPIAware() | Out-Null
-$exe = (Resolve-Path ./blood-obs.exe).Path
+$exe = (Resolve-Path ./Bloodstream.exe).Path
 $env:BLOOD_OBS_TRACE = "1"; $env:BLOOD_OBS_HOME = "$env:RUNNER_TEMP\studio"; New-Item -ItemType Directory -Force $env:BLOOD_OBS_HOME | Out-Null
 $shots = Join-Path (Get-Location) "out"
 # Start light: this machine renders in software.
@@ -29,7 +29,7 @@ if ([BitConverter]::ToUInt16($pe, $at) -ne 2) { throw "the program would open a 
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $p = Start-Process $exe -PassThru -RedirectStandardOutput "$shots\studio.log" -RedirectStandardError "$shots\studio.err"
 $h = [IntPtr]::Zero
-while ($h -eq [IntPtr]::Zero -and $sw.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 20; $h = [U]::FindWindowW([NullString]::Value, "Blood OBS") }
+while ($h -eq [IntPtr]::Zero -and $sw.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 20; $h = [U]::FindWindowW([NullString]::Value, "Bloodstream") }
 if ($h -eq [IntPtr]::Zero) { Get-Content "$shots\studio.*"; throw "the studio window never opened" }
 "window after $([int]$sw.Elapsed.TotalMilliseconds) ms"
 Start-Sleep 3; [U]::SetForegroundWindow($h) | Out-Null; [U]::MoveWindow($h, 200, 60, 1256, 779, $true) | Out-Null; Start-Sleep 2
@@ -69,7 +69,7 @@ $kinds = ($proj.scenes | ForEach-Object { $_.items } | ForEach-Object { $_.sourc
 if ($kinds -notmatch "image") { throw "the picture chosen in the file dialog was not added" }
 if ($kinds -notmatch "text") { throw "the typed text was not added" }
 Get-Content "$shots\studio.log", "$shots\studio.err"
-$f = Get-ChildItem $env:BLOOD_OBS_HOME -Filter "Blood OBS*.mp4"
+$f = Get-ChildItem $env:BLOOD_OBS_HOME -Filter "Bloodstream*.mp4"
 if (-not $f) { throw "no recording was saved" }
 ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames,duration -of compact $f[0].FullName
 $err = ffmpeg -v error -i $f[0].FullName -f null - 2>&1 | Out-String; if ($err.Trim()) { throw "decode errors: $err" }
@@ -78,6 +78,6 @@ if (-not (Test-Path "$env:BLOOD_OBS_HOME\project.json")) { throw "the project wa
 # With "hide this window" on, a screenshot must show what is behind it.
 $set = Get-Content "$env:BLOOD_OBS_HOME\settings.json" -Raw | ConvertFrom-Json; $set.cloak = $true; $set | ConvertTo-Json | Set-Content "$env:BLOOD_OBS_HOME\settings.json" -NoNewline
 $p = Start-Process $exe -PassThru; Start-Sleep 8; Shot "ui-9-hidden"
-$h = [U]::FindWindowW([NullString]::Value, "Blood OBS"); "hidden window exists: $($h -ne [IntPtr]::Zero)"
+$h = [U]::FindWindowW([NullString]::Value, "Bloodstream"); "hidden window exists: $($h -ne [IntPtr]::Zero)"
 $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the hidden studio did not close" }
 "studio verified"

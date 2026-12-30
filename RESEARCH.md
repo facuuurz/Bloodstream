@@ -28,7 +28,7 @@ None was found in GitHub repository and code search or on the web. The closest p
 | Pointer | drawn by Windows | drawn by the program |
 | Yellow frame | on, unless Windows grants borderless capture | never |
 
-[Microsoft documents](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired) that borderless capture needs consent. Blood OBS asks, and for displays switches to Desktop Duplication when Windows says no.
+[Microsoft documents](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired) that borderless capture needs consent. Bloodstream asks, and for displays switches to Desktop Duplication when Windows says no.
 
 ## Encoding
 

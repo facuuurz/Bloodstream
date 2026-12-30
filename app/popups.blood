@@ -296,7 +296,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
                     toggle(mut v, "keys", "Show keyboard shortcuts", a.set.keys, .Keys(!a.set.keys))
                     say(mut v, "kn", "Only combinations with Ctrl, Alt or Win appear. Normal typing is never shown.", 12.0, ui.FACE_REGULAR, FAINT())
                     toggle(mut v, "cloak", "Hide this window from recordings", a.set.cloak, .Cloak(!a.set.cloak))
-                    say(mut v, "cn", "Screen captures show what is behind Blood OBS instead.", 12.0, ui.FACE_REGULAR, FAINT())
+                    say(mut v, "cn", "Screen captures show what is behind Bloodstream instead.", 12.0, ui.FACE_REGULAR, FAINT())
                 }
                 .Stream => {
                     let on: u64 = match a.set.service { .Twitch => 0u64, .YouTube => 1u64, .Custom => 2u64 }

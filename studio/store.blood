@@ -16,7 +16,7 @@ pub enum StoreError {
 pub fn StoreError.message(e: StoreError) -> str {
     match e {
         .Syntax { at } => "The file is damaged (byte $at)."
-        .NotOurs => "This is not a Blood OBS file."
+        .NotOurs => "This is not a Bloodstream file."
         .TooNew { schema } => "This file was made by a newer version (format $schema)."
     }
 }

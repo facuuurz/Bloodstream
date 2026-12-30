@@ -1,6 +1,6 @@
 # End-to-end recordings of the real Windows desktop, checked with ffprobe and by decoding every frame.
 $ErrorActionPreference = "Stop"
-$exe = (Resolve-Path ./blood-obs.exe).Path
+$exe = (Resolve-Path ./Bloodstream.exe).Path
 $failed = @()
 & $exe devices | Tee-Object out/devices.txt
 # Something that moves, so captured frames differ.

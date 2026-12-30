@@ -55,7 +55,7 @@ static View g_view[2] = { { .lock = SRWLOCK_INIT }, { .lock = SRWLOCK_INIT } };
 
 static ID3DBlob *compile(const char *entry, const char *target) {
     ID3DBlob *code = NULL, *err = NULL;
-    HRESULT hr = D3DCompile(HLSL, sizeof HLSL - 1, "blood-obs", NULL, NULL, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
+    HRESULT hr = D3DCompile(HLSL, sizeof HLSL - 1, "bloodstream", NULL, NULL, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
     if (FAILED(hr)) fail(-1, "shader %s: %s", entry, err ? (char *)ID3D10Blob_GetBufferPointer(err) : "compiler missing");
     RELEASE(err);
     return code;

@@ -1,11 +1,11 @@
 /// Command-line control of the engine, used by the automated tests and by anyone scripting a recording.
 namespace app
 
-const HELP: str = "blood-obs                       open the studio
-blood-obs record OUT [options]  record without a window
-blood-obs stream URL [options]   publish to an RTMP server without a window
-blood-obs levels [SECONDS]      listen to the default microphone and desktop audio (default 5 s)
-blood-obs devices               list monitors, windows, cameras, audio devices and encoders
+const HELP: str = "bloodstream                       open the studio
+bloodstream record OUT [options]  record without a window
+bloodstream stream URL [options]   publish to an RTMP server without a window
+bloodstream levels [SECONDS]      listen to the default microphone and desktop audio (default 5 s)
+bloodstream devices               list monitors, windows, cameras, audio devices and encoders
 
   --seconds N      length (default 5)
   --size WxH       canvas and output size (default 1280x720)

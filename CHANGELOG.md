@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-In `main`, not in the 0.1.0 download.
+Changes since the original Blood OBS 0.1.0 download.
+
+- Renamed the studio and Windows executable to Bloodstream. Existing configuration and recording folders are preserved.
 
 - MIT License
 - Moving a source or a fader while recording no longer slows the captured picture. In 0.1.0 it fell from 30 to about 5 new pictures a second for as long as the drag lasted
