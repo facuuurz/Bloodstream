@@ -4,6 +4,8 @@
 
 A native recording and streaming studio for Windows, written in [Blood](https://github.com/anomalyco/blood). One 3.1 MB executable. No Electron, no browser inside, no runtime to install.
 
+<p align="center"><a href="https://github.com/facuuurz/Blood-OBS/raw/main/release/Blood-OBS-0.1.0-windows-x64.zip"><img src="assets/download.svg" alt="Download for Windows" height="64"></a></p>
+
 > **Preview.** The 0.1.0 download passed its automated tests on a Windows machine without a graphics card, sound card or camera. It has not been tried on a physical Windows 11 PC yet. See [Known limits](#known-limits).
 
 ![The studio](assets/studio.png)
@@ -29,7 +31,7 @@ Watch the [30-second launch video](launch/blood-obs-launch.mp4) or a [step-by-st
 
 ## Get it
 
-Download [Blood-OBS-0.1.0-windows-x64.zip](release/Blood-OBS-0.1.0-windows-x64.zip), unpack it and run `Blood OBS.exe`. It needs Windows 10 (1903) or later on x64. The program is not signed, so SmartScreen will ask before the first run.
+Download [Blood-OBS-0.1.0-windows-x64.zip](https://github.com/facuuurz/Blood-OBS/raw/main/release/Blood-OBS-0.1.0-windows-x64.zip), unpack it and run `Blood OBS.exe`. It needs Windows 10 (1903) or later on x64. The program is not signed, so SmartScreen will ask before the first run.
 
 To build it yourself, see [BUILD.md](BUILD.md).
 
