@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, ci/bloodstream-preview]
     # Windows minutes count double on private repositories: pictures and text do not need a run.
     paths-ignore: ["**.md", "assets/**", "launch/**", "release/**", "tools/demo/**", "tools/release/**"]
   workflow_dispatch:
@@ -9,7 +9,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: write
+  contents: read
 jobs:
   unit:
     name: Unit tests
@@ -67,9 +67,26 @@ jobs:
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/studio.ps1
       - name: Package
-        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.0
+        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.1-preview.1
       - uses: actions/upload-artifact@v4
         with: { name: Bloodstream-windows-x64, path: "out/*.zip", retention-days: 30 }
-      - if: always()
-        uses: ./.github/actions/publish-results
-        with: { path: out, name: windows }
+      - name: Confirm the packaged recording has video
+        run: |
+          $frames = ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 check/smoke.mp4
+          if ($LASTEXITCODE -or [int]$frames -lt 2) { throw 'No video frames' }
+          ffmpeg -xerror -v error -i check/smoke.mp4 -f null -
+      - uses: actions/upload-artifact@v4
+        with: { name: checksums, path: out/SHA256SUMS.txt }
+  preview:
+    if: github.ref == 'refs/heads/ci/bloodstream-preview'
+    needs: [unit, windows]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create v0.1.1-preview.1 Bloodstream-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --title "Bloodstream 0.1.1 Preview 1" --notes "First Bloodstream preview for Windows x64. Extract the ZIP and open Bloodstream.exe. Unsigned preview. Check recordings before relying on them for live work. Hardware audio, webcam and public streaming services require further testing."
+        env:
+          GH_TOKEN: ${{ github.token }}
