@@ -1,92 +1,52 @@
-name: CI
+name: Publish verified Bloodstream MVP
 on:
   push:
-    branches: [main, ci/bloodstream-preview]
-    # Windows minutes count double on private repositories: pictures and text do not need a run.
-    paths-ignore: ["**.md", "assets/**", "launch/**", "release/**", "tools/demo/**", "tools/release/**"]
-  workflow_dispatch:
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+    branches: [ci/bloodstream-preview]
 permissions:
-  contents: read
+  contents: write
+  actions: read
 jobs:
-  unit:
-    name: Unit tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions: { contents: read }
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install Blood 0.0.26
-        run: |
-          curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
-          echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz" | sha256sum -c
-          mkdir -p "$HOME/blood" && tar xzf blood.tar.gz -C "$HOME/blood" && rm blood.tar.gz && echo "$HOME/blood" >> "$GITHUB_PATH"
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
-      - run: blood check
-      - name: Tests
-        run: for p in studio dsp mux rtmp; do echo "== $p"; blood test $p --engine native; done
-      - name: Judge the muxers with ffmpeg
-        run: blood build muxcheck.main -o muxcheck && python3 tools/muxcheck/verify.py ./muxcheck
-  windows:
-    name: Windows x64
-    runs-on: windows-2025
-    timeout-minutes: 40
-    defaults: { run: { shell: pwsh } }
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-blood
-      - name: Prepare the desktop
-        run: |
-          # Windows Server ships without Media Foundation; Windows 11 has it.
-          dism /online /enable-feature /featurename:ServerMediaFoundation /all /norestart | Select-Object -Last 2
-          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction SilentlyContinue
-          choco install ffmpeg -y --no-progress | Select-Object -Last 3
-          exit 0
-      - name: Build
-        run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          $t = Measure-Command { blood build app.main -o Bloodstream.exe | Out-Host }
-          if (-not (Test-Path Bloodstream.exe)) { throw "build failed" }
-          "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item Bloodstream.exe).Length)"
-      - name: Record the real desktop
-        run: pwsh -NoProfile -File tools/ci/record.ps1
-      - name: Every kind of source
-        if: success() || failure()
-        run: |
-          $b = Start-Process pwsh -ArgumentList '-NoProfile','-File','tools/ci/blue.ps1' -PassThru; Start-Sleep 4
-          ./Bloodstream.exe devices | Select-String "Bloodstream blue"
-          python tools/ci/sources.py ./Bloodstream.exe out/sources --window "Bloodstream blue" "pwsh.exe"
-          $code = $LASTEXITCODE; Stop-Process $b; Remove-Item out/sources/*.mp4; exit $code
-      - name: Stream to a local server
-        if: success() || failure()
-        run: pwsh -NoProfile -File tools/ci/stream.ps1
-      - name: Use the studio window
-        if: success() || failure()
-        run: pwsh -NoProfile -File tools/ci/studio.ps1
-      - name: Package
-        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.1-preview.1
-      - uses: actions/upload-artifact@v4
-        with: { name: Bloodstream-windows-x64, path: "out/*.zip", retention-days: 30 }
-      - name: Confirm the packaged recording has video
-        run: |
-          $frames = ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 check/smoke.mp4
-          if ($LASTEXITCODE -or [int]$frames -lt 2) { throw 'No video frames' }
-          ffmpeg -xerror -v error -i check/smoke.mp4 -f null -
-      - uses: actions/upload-artifact@v4
-        with: { name: checksums, path: out/SHA256SUMS.txt }
-  preview:
-    if: github.ref == 'refs/heads/ci/bloodstream-preview'
-    needs: [unit, windows]
+  publish:
     runs-on: ubuntu-latest
-    permissions: { contents: write }
+    timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@v4
-        with: { merge-multiple: true }
-      - run: |
-          sha256sum -c SHA256SUMS.txt
-          gh release create v0.1.1-preview.1 Bloodstream-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --title "Bloodstream 0.1.1 Preview 1" --notes "First Bloodstream preview for Windows x64. Extract the ZIP and open Bloodstream.exe. Unsigned preview. Check recordings before relying on them for live work. Hardware audio, webcam and public streaming services require further testing."
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52743775820
+          merge-multiple: true
+      - name: Verify original CI files and publish only the matching draft
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          target=aa4e9a1fb726b24e01872bccf09fdf12651920b3
+          build=b94d2e68024824678ee390b1bebb9fd723830b7d
+          zip=Bloodstream-0.1.1-preview.1-windows-x64.zip
+          test "$(gh api "$repo/actions/runs/52743775820" --jq '.head_sha + ":" + .conclusion')" = "$build:success"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = "$target"
+          test "$(gh api "$repo/compare/$target...$build" --jq '.files[].filename')" = .github/workflows/ci.yml
+          sha256sum -c SHA256SUMS.txt
+          sha256sum "$zip"
+          unzip -t "$zip" | tail -1
+          gh api "$repo/releases" | jq -e --arg b "$build" '[.[]|select(.draft and .tag_name=="v0.1.1-preview.1" and .target_commitish==$b)]|select(length==1)|.[0]' > draft.json
+          id=$(jq -r .id draft.json)
+          test "$(jq '.assets|length' draft.json)" = 2
+          for file in "$zip" SHA256SUMS.txt; do
+            aid=$(jq -er --arg f "$file" '.assets[]|select(.name==$f)|.id' draft.json)
+            gh api "$repo/releases/assets/$aid" -H 'Accept: application/octet-stream' > "draft-$file"
+            cmp "$file" "draft-$file"
+          done
+          notes="Native screen recording and streaming studio for Windows x64, built with Blood and C.
+
+          Download the ZIP, extract it and run Bloodstream.exe on Windows 10 (1903+) or 11. Close Blood OBS first. Existing profiles are retained. The executable is unsigned.
+
+          This MVP ships the exact ZIP tested in [CI #40](https://github.com/facuuurz/Bloodstream/actions/runs/52743775820), so its filename retains preview.1. The accompanying SHA256SUMS.txt verifies that file. 194 unit tests passed, along with desktop capture, source, studio, local RTMP/RTMPS and unpacked recording checks on Windows CI. Physical hardware and live services can vary. Test your setup before going live.
+
+          No HDR, exclusive fullscreen game capture, browser sources or plug-ins. Please report issues with your Windows version and capture settings."
+          gh api "$repo/releases/$id" -X PATCH -f tag_name=v0.1.1 -f target_commitish="$target" -f name="Bloodstream v0.1.1 MVP" -f body="$notes" -F draft=false -F prerelease=false --jq .html_url
+          test "$(gh api "$repo/commits/v0.1.1" --jq .sha)" = "$target"
+          curl --retry 4 --retry-all-errors -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.1.1/$zip" -o public.zip
+          cmp "$zip" public.zip
+          echo 'Public ZIP verified'
