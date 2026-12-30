@@ -85,6 +85,7 @@ test "collection names become safe file names" {
     assert file_name("Clase 3: intro/fin") == "Clase 3_ intro_fin"
     assert file_name("  ") == "Untitled"
     assert file_name("..") == "__"
+    assert file_name("con") == "con_" && file_name("Concert") == "Concert"
 }
 
 test "scene shortcuts move between scenes and choose the scene" {

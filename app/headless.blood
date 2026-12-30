@@ -235,6 +235,7 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
                     bad = true
                 }
                 .Note { text } => print("note\t$text")
+                .FileLost { text } => { print("problem\t$text"); bad = true }
                 .Problem { text } => {
                     print("problem\t$text")
                     bad = started && !o.air

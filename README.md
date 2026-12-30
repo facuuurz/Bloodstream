@@ -6,7 +6,7 @@ A native recording and streaming studio for Windows, written in [Blood](https://
 
 <p align="center"><a href="https://github.com/facuuurz/Blood-OBS/raw/main/release/Blood-OBS-0.1.0-windows-x64.zip"><img src="assets/download.svg" alt="Download for Windows" height="64"></a></p>
 
-> **Preview.** The 0.1.0 download passed its automated tests on a Windows machine without a graphics card, sound card or camera. It has not been tried on a physical Windows 11 PC yet. See [Known limits](#known-limits).
+> **Preview.** The 0.1.0 download passed its automated tests on a Windows machine without a graphics card, sound card or camera. It has only just been opened on a first real PC, where the preview runs at 60 fps. See [Known limits](#known-limits).
 
 ![The studio](assets/studio.png)
 

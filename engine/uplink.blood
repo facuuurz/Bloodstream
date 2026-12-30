@@ -34,13 +34,34 @@ fn Pipe.close(move p: Pipe) needs { media.Host, std.sys.Net } {
     match move fd { .Some(h) => std.sys.Net.close_quiet(move h), .None => media.Host.tls_close() }
 }
 
-fn Pipe.send(p: Pipe, bytes: [u8]) needs { media.Host, std.sys.Net } fails { Broken } {
+/// How long a server may take to answer or to accept more data. Without a limit, a silent one would keep the
+/// program from ever closing.
+const PATIENCE: u64 = 8000000000
+
+/// Waits a moment on a socket that is not ready, or gives up after `PATIENCE`.
+fn linger(since: u64) needs { std.sys.Clock } fails { Broken } {
+    if std.sys.Clock.now() - since > PATIENCE { fail Broken { why: "the server does not answer" } }
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
+fn send_plain(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    let none: [u8; 0] = []
+    let done: u64 = 0
+    let since = std.sys.Clock.now()
+    while done < bytes.len() {
+        let n = std.sys.Net.send_vectored2(fd, bytes[done..bytes.len()], none) catch { e => if e.kind == .WouldBlock { 0u64 } else { fail net(e) } }
+        done += n
+        if n > 0u64 { since = std.sys.Clock.now() } else { linger(since)? }
+    }
+}
+
+fn Pipe.send(p: Pipe, bytes: [u8]) needs { media.Host, std.sys.Net, std.sys.Clock } fails { Broken } {
     if bytes.is_empty() { return }
-    if p.fd is .Some(fd) { try { std.sys.Net.send(fd, bytes)? } catch { e => fail net(e) } }
+    if p.fd is .Some(fd) { send_plain(fd, bytes)? }
     else if media.Host.tls_send(bytes) != 0 { fail Broken { why: media.last_error() } }
 }
 
-fn flush(p: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) -> u64 needs { media.Host, std.sys.Net } fails { Broken } {
+fn flush(p: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) -> u64 needs { media.Host, std.sys.Net, std.sys.Clock } fails { Broken } {
     out.clear()
     c.take_output(mut out)
     p.send(out)?
@@ -48,15 +69,18 @@ fn flush(p: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) -> u64 needs { media.Hos
 }
 
 /// Reads what the server sent; waits for it when `block`.
-fn hear(mut p: Pipe, mut c: rtmp.Client, block: bool) needs { media.Host, std.sys.Net } fails { Broken } {
+fn hear(mut p: Pipe, mut c: rtmp.Client, block: bool) needs { media.Host, std.sys.Net, std.sys.Clock } fails { Broken } {
     let gone = false
     if p.fd is .Some(fd) {
-        try {
-            if !block && std.sys.Net.readable(fd)? == 0u64 { return }
-            p.inbox.clear()
-            gone = std.sys.Net.recv(fd, mut p.inbox)? == 0u64
-            if !gone { c.feed(p.inbox.view_of()) }
-        } catch { e => fail net(e) }
+        let since = std.sys.Clock.now()
+        p.inbox.clear()
+        while true {
+            let n: Option<u64> = try { .Some(std.sys.Net.recv(fd, mut p.inbox)?) } catch { e => if e.kind == .WouldBlock { .None } else { fail net(e) } }
+            if n is .Some(k) { gone = k == 0u64; break }
+            if !block { return }
+            linger(since)?
+        }
+        if !gone { c.feed(p.inbox.view_of()) }
     } else {
         let n = media.Host.tls_recv(mut p.buf, if block { 8000u32 } else { 0u32 })
         gone = n < 0i64 || (block && n == 0i64)
@@ -73,7 +97,10 @@ fn dial(host: str, port: u16) -> std.os.Fd from {} needs { std.sys.Net, std.sys.
     for a in addrs {
         let r = try std.sys.Net.connect(a, .Some(std.os.Timespec { sec: 8, nsec: 0 }))
         match move r {
-            .Ok(fd) => { return move fd }
+            .Ok(fd) => {
+                try { std.sys.Net.set_nonblocking(fd, true)? } catch { e => { std.sys.Net.close_quiet(move fd); fail net(e) } }
+                return move fd
+            }
             .Err(e) => { last = "could not reach $host: ${e.kind}" }
         }
     }
@@ -139,7 +166,7 @@ fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>,
     true
 }
 
-fn goodbye(link: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) needs { media.Host, std.sys.Net } {
+fn goodbye(link: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) needs { media.Host, std.sys.Net, std.sys.Clock } {
     c.close()
     let _ = flush(link, mut c, mut out) catch { Broken { .. } => 0u64 }
     if link.fd is .Some(fd) { try { std.sys.Net.shutdown_write(fd)? } catch { std.sys.IoError { .. } => {} } }

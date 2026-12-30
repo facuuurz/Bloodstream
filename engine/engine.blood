@@ -145,7 +145,9 @@ fn run_engine(
         tick += 1
         let begun = media.Host.now()
 
-        if e.dirty || e.src.pump(begun, events) {
+        // Pull new pictures first, also while an edit arrives with every frame.
+        let reopen = e.src.pump(begun, events)
+        if e.dirty || reopen {
             if e.dirty { e.mixer.sync(e.p.channels) }
             e.dirty = false
             if media.Host.canvas(e.p.canvas_w, e.p.canvas_h) != 0 { let _ = events.try_send(.Problem { text: media.last_error() }) }
@@ -179,7 +181,9 @@ fn run_engine(
             media.Host.preview_post(1u32, e.pv_w, e.pv_h)
         }
 
+        let was = e.encoding
         e.update_encoder(jobs, events, busy, t)
+        if e.encoding && !was { st.dropped = 0; st.lagged = 0 }
         if e.encoding && t >= e.t0 {
             if media.Host.venc_submit(t - e.t0) == 1 { st.dropped += 1u64 }
         }

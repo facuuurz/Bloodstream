@@ -5,6 +5,13 @@
 In `main`, not in the 0.1.0 download.
 
 - MIT License
+- Moving a source or a fader while recording no longer slows the captured picture. In 0.1.0 it fell from 30 to about 5 new pictures a second for as long as the drag lasted
+- A streaming server that accepts the connection and then stays silent no longer keeps the program from closing
+- When a recording cannot be written any more, it ends at once and says why. Before, the window went on showing a running recording
+- A typed server address counts without pressing Enter
+- Zoom to clicks follows screens that are plugged in or change size while the program runs
+- The dropped frame count starts again with each recording
+- Collections named CON or NUL can be saved, and changing only the case of a name no longer adds a number
 - Video files play with their sound. On Windows one of two runs passed (sound and picture 20 to 60 ms apart); in the other the video did not open. Picture and sound now open one after the other, which has not run on Windows yet. The sound thread alone passed under Wine: right pitch, within 35 ms, three loops
 - A normal MP4 cut off by a crash still plays, up to its last two seconds. Checked on Linux by killing the process; not run on Windows yet
 - When the computer sleeps or freezes for more than a second, that time is left out of files and streams. Before, the picture froze for as long as it lasted and the sound had a hole. Checked on Linux by suspending the process

@@ -8,6 +8,7 @@ pub struct Sources {
     priv live: Vec<Live> = []
     priv binds: Vec<Bind> = []
     priv monitors: Vec<media.Device> = []
+    priv listed: i64 = 0
 }
 
 const RETRY_NS: i64 = 2000000000
@@ -58,7 +59,6 @@ fn open_source(kind: studio.SourceKind, own: bool) -> u32 needs { media.Host } {
 /// `own` means the program draws the pointer, so displays are captured without the system's.
 /// Opens what the scenes on screen need, keeps what any scene still uses and closes the rest.
 pub fn Sources.sync(mut s: Sources, p: studio.Project, now: i64, own: bool) needs { media.Host } {
-    if s.monitors.is_empty() { s.monitors = media.list(.Monitors) }
     for l in mut s.live { l.wanted = false }
     let old = std.mem.take(mut s.binds)
     for sc in p.scenes {
@@ -105,6 +105,11 @@ pub fn Sources.tex(s: Sources, item: u64) -> u32 {
 /// Pulls new frames, reopens lost sources and reports size changes. Returns whether a reopen is due.
 pub fn Sources.pump(mut s: Sources, now: i64, events: std.sync.Channel<Event>) -> bool needs { media.Host } {
     media.Host.pump()
+    // Screens come, go and change size while the program runs.
+    if s.monitors.is_empty() || now - s.listed > RETRY_NS {
+        s.monitors = media.list(.Monitors)
+        s.listed = now
+    }
     let again = false
     for l in mut s.live {
         if l.tex == 0u32 { again = again || now >= l.retry; continue }

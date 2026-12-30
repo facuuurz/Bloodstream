@@ -23,18 +23,20 @@ A GitHub `windows-2025` machine: Windows Server 2025, 2 virtual CPUs, **no graph
 
 `tools/ci/monkey.py` clicks, drags and types at random. On the Linux development host 1,700 random actions in three runs caused no crash.
 
-The free Actions allowance of the owner's account ran out on 29 December at 10:44. Commits after `95c820c` have not run on Windows. Start the workflow by hand once there are minutes again.
+Commits after `95c820c` have not run on Windows yet.
 
 Wine runs the Windows build too, with Direct3D 11 in software: `probe` confirmed colors, pictures and the chroma key there. Wine has no H.264 encoder, and its video reader does not work with this code.
 
-## 3. Real hardware: **not done yet**
+## 3. Real hardware: **barely started**
 
-No physical Windows 11 PC was available. These have code and, where possible, partial checks, but nobody has seen them work on hardware:
+On 29 December 2026 the 0.1.0 download opened on one Windows 11 PC with an AMD card and 125% display scaling: the preview ran at 60 of 60 fps with 0 dropped and 4% CPU, and AMD's encoder was selected. No recording from that PC has been checked yet.
 
-- GPU rendering, and NVENC, AMF or Quick Sync encoding
+These have code and, where possible, partial checks, but nobody has seen them work on hardware:
+
+- NVENC, AMF or Quick Sync encoding
 - Desktop audio (a check through Wine confirmed microphone capture levels only)
 - Webcams
-- More than one monitor, display scaling above 100%, HDR
+- More than one monitor, HDR
 - Long sessions at 1080p60
 
 ### Checklist for a real PC

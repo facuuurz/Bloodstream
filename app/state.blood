@@ -447,7 +447,11 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Record => a.record()
         .Pause => a.pause()
         .Replay => a.replay()
-        .Stream => if a.stream.on { a.out.push(.StopStream) } else if a.has_key || !a.key.is_empty() || a.set.service == .Custom { a.wishes.push(.StartStream) } else {
+        .Stream => if a.stream.on { a.out.push(.StopStream) } else if a.has_key || !a.key.is_empty() || a.set.service == .Custom {
+            // An address counts as typed, without Enter.
+            if a.set.stream_url != a.url { a.set.stream_url = a.url.clone(); a.dirty = true }
+            a.wishes.push(.StartStream)
+        } else {
             a.popup = .Settings
             a.tab = .Stream
             a.say("Add your stream key first", true)

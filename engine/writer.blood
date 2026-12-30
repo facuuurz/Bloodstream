@@ -41,7 +41,6 @@ linear struct File {
     cut: Cutter = Cutter {}
     /// Encoder time after which the file ends.
     stop: Option<i64> = .None
-    failed: bool = false
 }
 
 fn File.empty() -> File { File { mx: Muxer.new(.Mp4, .None, .None) } }
@@ -63,7 +62,6 @@ fn File.open(mut f: File, path: str, container: studio.Container, s: Session) ne
     f.end = 0
     f.cut = Cutter.new()
     f.stop = .None
-    f.failed = false
     f.mx.start(mut f.out)
 }
 
@@ -291,7 +289,7 @@ fn end_file(mut f: File, events: std.sync.Channel<Event>) needs { std.sys.Fs } {
     let ms = f.cut.length() / 1000000i64
     try {
         let bytes = f.close()?
-        if !f.failed { let _ = events.try_send(.FileDone { path: f.path.clone(), ms, bytes }) }
+        let _ = events.try_send(.FileDone { path: f.path.clone(), ms, bytes })
     } catch { e => { let _ = events.try_send(.Problem { text: why(f.path, e) }) } }
 }
 
@@ -305,17 +303,18 @@ fn deliver(move p: mux.Packet, s: Session, mut f: File, mut pending: Option<(str
             try {
                 f.open(w.0, w.1, s)?
                 if !(p.track == .Video && p.key) { media.Host.venc_key() }
-            } catch { e => { let _ = events.try_send(.Problem { text: why(w.0, e) }) } }
+            } catch { e => { let _ = events.try_send(.FileLost { text: why(w.0, e) }) } }
         }
     }
     if f.is_open() {
         if f.stop is .Some(at) && p.pts >= at && p.track == .Video { end_file(mut f, events) }
-        else if !f.failed {
+        else {
             if f.cut.admit(p.track, p.pts, p.dur, p.key) is .Some(at) {
                 f.mx.packet(mux.Packet { track: p.track, pts: at, dts: at, dur: p.dur, key: p.key, data: p.data.clone() }, mut f.out)
                 try { f.flush()? } catch { e => {
-                    f.failed = true
-                    let _ = events.try_send(.Problem { text: why(f.path, e) })
+                    // The disk is full or gone. What was written so far stays as it is, which every format can play.
+                    if std.mem.replace(mut f.fd, .None) is .Some(h) { std.sys.Fs.close_quiet(move h) }
+                    let _ = events.try_send(.FileLost { text: why(f.path, e) })
                 } }
             }
         }
