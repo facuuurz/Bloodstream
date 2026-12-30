@@ -2,7 +2,9 @@
 
 A native recording and streaming studio for Windows, written in [Blood](https://github.com/anomalyco/blood). No Electron or browser runtime.
 
-> **Preview.** Bloodstream was previously called Blood OBS. The existing Windows ZIP, screenshots and videos below show the original 0.1.0 build. A Windows package under the new name has not been published yet.
+**[Download Bloodstream v0.1.1 MVP for Windows x64](https://github.com/facuuurz/Bloodstream/releases/download/v0.1.1/Bloodstream-0.1.1-preview.1-windows-x64.zip)** · [Release notes and SHA-256](https://github.com/facuuurz/Bloodstream/releases/tag/v0.1.1)
+
+Bloodstream was previously called Blood OBS. The screenshots and demos below show that earlier build.
 
 Existing scenes and settings stay in `%APPDATA%\Blood OBS` on Windows. The new executable is `Bloodstream.exe`. Close the previous version before starting it.
 
@@ -29,7 +31,7 @@ Watch the [29-second launch video](launch/blood-obs-launch.mp4) or a [step-by-st
 
 ## Get it
 
-For the **previous preview**, download [Blood-OBS-0.1.0-windows-x64.zip](https://github.com/facuuurz/Blood-OBS/raw/main/release/Blood-OBS-0.1.0-windows-x64.zip), unpack it and run `Blood OBS.exe`. It needs Windows 10 (1903) or later on x64. The program is not signed, so SmartScreen will ask before the first run.
+[Download Bloodstream v0.1.1 MVP for Windows x64](https://github.com/facuuurz/Bloodstream/releases/download/v0.1.1/Bloodstream-0.1.1-preview.1-windows-x64.zip). Extract the ZIP and run `Bloodstream.exe` on Windows 10 (1903+) or Windows 11. The app is unsigned and Windows SmartScreen may show a warning. The ZIP retains its `preview.1` filename to preserve the exact [tested package](https://github.com/facuuurz/Bloodstream/actions/runs/52743775820).
 
 To build it yourself, see [BUILD.md](BUILD.md).
 
@@ -46,7 +48,7 @@ To build it yourself, see [BUILD.md](BUILD.md).
 
 ## From the command line
 
-Use `Blood OBS.exe` with the original ZIP or `Bloodstream.exe` with the renamed build.
+From the extracted folder, open PowerShell and run the following commands.
 
 ```powershell
 & "./Bloodstream.exe" record clip.mp4 --seconds 10 --size 1920x1080 --fps 60 | Out-Host
@@ -62,9 +64,8 @@ About 9,300 lines of Blood hold the editor, engine, audio chain, containers, RTM
 ## Known limits
 
 - Hardware encoding (NVENC, AMF, Quick Sync) goes through Windows and has never been seen working on a real card. The status bar names the encoder in use.
-- Desktop audio, microphones and webcams have not been tried on real Windows hardware.
+- The author tested the microphone, webcam and live streaming on the previous Windows 11 build. The MVP was tested on Windows Server with local streaming endpoints. Check your devices before going live.
 - No HDR, no game capture for exclusive full screen, no browser source, no plug-ins.
-- In the 0.1.0 download, video files play without their sound, and a recording freezes for as long as the computer sleeps. `main` fixes both, but those fixes have not run on Windows yet.
 - Blood is a pre-alpha language, pinned here to version 0.0.26.
 
 [What is tested and how](TESTING.md) · [Measurements](BENCHMARKS.md) · [Roadmap](ROADMAP.md) · [Research](RESEARCH.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
