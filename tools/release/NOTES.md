@@ -1,6 +1,8 @@
 Arregla las grabaciones que tenían sonido pero no imagen, y los streams sin imagen ni sonido.
 
-> **Arreglo pendiente de confirmar en placas AMD, NVIDIA e Intel.** Se probó en Windows sin placa de video, con encoders que fallan a propósito. Nadie lo probó todavía en hardware real.
+> **Confirmado en una PC con placa AMD Radeon.** Sigue pendiente de confirmar en placas NVIDIA e Intel.
+
+**La causa:** el driver de AMD informaba una cabecera que no correspondía a su propio video, y la versión anterior le creía al driver. Sin la cabecera correcta, los reproductores no podían leer la imagen.
 
 **Qué cambia**
 

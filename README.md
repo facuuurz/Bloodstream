@@ -66,7 +66,7 @@ About 10,300 lines of Blood hold the editor, engine, audio chain, containers, RT
 
 ## Known limits
 
-- Hardware encoding (NVENC, AMF, Quick Sync) goes through Windows and has never been seen working on a real card. In 0.1.1 a PC with an AMD card recorded sound without picture. 0.1.2 tests each encoder before using it and falls back to another; that is not confirmed on AMD, NVIDIA or Intel cards yet.
+- Hardware encoding (NVENC, AMF, Quick Sync) goes through Windows and works on one PC with an AMD Radeon since 0.1.2; 0.1.1 recorded sound without picture there. NVIDIA and Intel cards have not been tried. Each encoder is tested before use, and another one takes over if it fails.
 - The author tested the microphone, webcam and live streaming on the previous Windows 11 build. The MVP was tested on Windows Server with local streaming endpoints. Check your devices before going live.
 - No HDR, no game capture for exclusive full screen, no browser source, no plug-ins.
 - Blood is a pre-alpha language, pinned here to version 0.0.26.

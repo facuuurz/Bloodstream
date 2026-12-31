@@ -144,3 +144,17 @@ test "assembling ordinary units into a warm buffer allocates nothing" {
     for _ in 0..100 { let _ = a.feed(delta, mut out) }
     assert std.perf.heap_allocs() == before
 }
+
+test "the headers of a real AMD driver lose to the ones in its video" {
+    // From `doctor` on a Radeon with driver 32.0.21042.1001. The header announces picture order type 2 and the video
+    // uses type 0, so every slice has five bits that a decoder with the header does not expect.
+    let pps = std.text.from_hex("68ee3c80") ?? []
+    let told = std.text.from_hex("6764042aacb280f0044fcbff80008000a101010140000003004000001e23c2211960") ?? []
+    let used = std.text.from_hex("6764042aacd140780227e5ffc000400050808080a0000003002000000f11e1108cb0") ?? []
+    let a = Assembler.new(1920, 1080, 60, 1)
+    let out: Vec<u8> = []
+    a.describe(unit([told, pps]))
+    assert a.feed(unit([used, pps, IDR]), mut out) == Access { picture: true, key: true, changed: true }
+    assert described_by(a, used, pps)
+    assert !a.feed(unit([used, pps, IDR]), mut out).changed
+}
