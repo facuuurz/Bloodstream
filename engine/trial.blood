@@ -129,6 +129,8 @@ fn try_encoder(row: i32, f: Format, cw: u32, ch: u32, mut keep: Vec<mux.Packet>,
     let moved = begun
     let stuck = false
     for n in 0..TRIAL_FRAMES {
+        // Key frames come by distance or on request; an encoder that knows one of the two will do.
+        if n == TRIAL_FRAMES / 2u64 { media.Host.venc_key() }
         pattern_layers(n, cw, ch, mut layers)
         let _ = media.Host.compose(0u32, layers)
         while media.Host.venc_submit(n.to_i64() * j.step) != 0 {
