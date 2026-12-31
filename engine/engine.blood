@@ -211,7 +211,7 @@ fn run_engine(
         media.Host.preview_post(0u32, e.pv_w, e.pv_h)
         if e.p.studio_mode {
             a.clear()
-            if e.p.scene_view(e.p.preview) is .Some(sc) { e.scene_layers(sc, mut a) }
+            if e.p.scene_view(e.p.preview) is .Some(sc) { e.scene_layers(sc, begun, mut a) }
             let _ = media.Host.compose(1u32, a)
             media.Host.preview_post(1u32, e.pv_w, e.pv_h)
         }
@@ -436,16 +436,17 @@ fn Engine.track_input(mut e: Engine, now: i64) needs { media.Host } {
         let label = e.keys.label(now).to_owned()
         if label != e.key_text && !label.is_empty() {
             media.Host.src_close(e.key_tex)
-            e.key_tex = media.Host.src_text(label, "Segoe UI", 44u32, 0xFFFFFFFFu32)
+            e.key_tex = media.Host.src_text(label, "Segoe UI", 44u32, 0xFFFFFFFFu32, 0u32, 0u32)
         }
         if !label.is_empty() { e.key_text = move label }
     }
 }
 
 /// Draw list of one scene, with the camera and click effects on its displays.
-fn Engine.scene_layers(e: Engine, sc: studio.Scene, mut out: Vec<studio.Layer>) {
+fn Engine.scene_layers(e: Engine, sc: studio.Scene, now: i64, mut out: Vec<studio.Layer>) {
     for it in sc.items {
         if !it.visible { continue }
+        if it.kind is .Text { .. } { studio.item_layers(it, e.src.tex(it.id), now, mut out); continue }
         if studio.item_layer(it, e.src.tex(it.id)) is .Some(got) {
             let ly = got
             if it.kind is .Display { cursor, .. } {
@@ -461,13 +462,13 @@ fn Engine.scene_layers(e: Engine, sc: studio.Scene, mut out: Vec<studio.Layer>) 
 /// Fills `out` with what goes on air. Returns the transition progress, 1 when idle.
 fn Engine.program_layers(mut e: Engine, now: i64, mut a: Vec<studio.Layer>, mut b: Vec<studio.Layer>, mut out: Vec<studio.Layer>) -> f32 needs { media.Host } {
     b.clear()
-    if e.p.scene_view(e.p.program) is .Some(sc) { e.scene_layers(sc, mut b) }
+    if e.p.scene_view(e.p.program) is .Some(sc) { e.scene_layers(sc, now, mut b) }
     let progress: f32 = 1.0
     if e.from is .Some(old) {
         progress = (now - e.from_t).to_f32() / 1000000.0 / std.f32.max(e.p.transition.ms.to_f32(), 1.0)
         if progress < 1.0 {
             a.clear()
-            e.scene_layers(old, mut a)
+            e.scene_layers(old, now, mut a)
             studio.transition_layers(a, b, e.p.transition, progress, e.p.canvas_w.to_f32(), e.p.canvas_h.to_f32(), mut out)
         }
     }

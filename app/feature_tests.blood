@@ -207,3 +207,77 @@ test "every new sheet draws at the smallest window" {
     }
     for t in [Tab.Output, .Video, .Effects, .Stream, .Keys, .Profiles] { go(mut a, .Settings(t)); frame_of(a, mut w) }
 }
+
+test "typed positions move the corner, sizes keep it, and the group follows" {
+    let a = fresh()
+    let sc = a.scene_id()
+    go(mut a, .AddColor)
+    let first = a.sel
+    a.p.set_transform(sc, first, studio.Transform { cx: 100.0, cy: 100.0, w: 100.0, h: 60.0 })
+    go(mut a, .Group(1))
+    go(mut a, .AddColor)
+    a.p.set_transform(sc, a.sel, studio.Transform { cx: 400.0, cy: 300.0, w: 200.0, h: 100.0 })
+    go(mut a, .Group(1))
+    go(mut a, .Open(.Props))
+    assert a.nums == ["300", "250", "200", "100", "0"]
+    go(mut a, .Number { which: .X, text: "310,5" })
+    let .Some(it) = a.selected() else { assert false; return }
+    assert it.xf.cx == 410.5
+    let .Some(mate) = a.p.item_view(sc, first) else { assert false; return }
+    assert mate.xf.cx == 110.5
+    go(mut a, .Number { which: .W, text: "400" })
+    let .Some(wide) = a.selected() else { assert false; return }
+    assert wide.xf.w == 400.0 && wide.xf.cx - 200.0 == 310.5
+    // Unfinished typing changes nothing.
+    let was = a.p.clone()
+    for t in ["", "-", "1x", "0"] { go(mut a, .Number { which: .W, text: t.clone() }) }
+    assert a.p == was
+    go(mut a, .Lock(a.sel))
+    let locked = a.p.clone()
+    go(mut a, .Number { which: .Y, text: "9" })
+    assert a.p == locked && a.toast.bad
+}
+
+test "numbers read as people type them" {
+    assert parse_num("12") == .Some(12.0) && parse_num("-3.5") == .Some(-3.5) && parse_num("0,25") == .Some(0.25)
+    for t in ["", "-", "1.2.3", "12px", "1e9", "123456789012"] { assert parse_num(t) is .None }
+}
+
+test "dragging one source of a group drags all, and undo brings all back" {
+    let a = fresh()
+    let sc = a.scene_id()
+    go(mut a, .AddColor)
+    let other = a.sel
+    a.p.set_transform(sc, other, studio.Transform { cx: 1500.0, cy: 900.0, w: 100.0, h: 100.0 })
+    go(mut a, .Group(2))
+    go(mut a, .AddColor)
+    a.p.set_transform(sc, a.sel, studio.Transform { cx: 500.0, cy: 400.0, w: 200.0, h: 100.0 })
+    go(mut a, .Group(2))
+    go(mut a, down(500.0, 400.0))
+    go(mut a, drag(540.0, 410.0, false))
+    go(mut a, drag(600.0, 450.0, false))
+    go(mut a, up())
+    let .Some(it) = a.p.item_view(sc, other) else { assert false; return }
+    assert it.xf.cx == 1600.0 && it.xf.cy == 950.0
+    go(mut a, .Undo)
+    let .Some(back) = a.p.item_view(sc, other) else { assert false; return }
+    assert back.xf.cx == 1500.0
+}
+
+test "a font that is not here is pointed out, and the text keeps its name" {
+    let a = fresh()
+    a.fonts = ["Arial", "Segoe UI"]
+    assert !font_missing(a, "segoe ui") && font_missing(a, "Bahnschrift")
+    a.fonts.clear()
+    assert !font_missing(a, "Bahnschrift")
+    a.draft = "Hello"
+    a.popup = .Text
+    go(mut a, .TextOk)
+    a.fonts = ["Arial", "Segoe UI"]
+    go(mut a, .PickFont(0))
+    let .Some(it) = a.selected() else { assert false; return }
+    assert it.kind is .Text { .. }
+    if it.kind is .Text { font, .. } { assert font == "Arial" }
+    let w = ui.Scene.open<Msg>(1024u64, 1100.0, 640.0)
+    for s in [Side.Source, .Position, .Color] { a.popup = .Props; a.side = s; frame_of(a, mut w) }
+}

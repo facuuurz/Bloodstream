@@ -1,0 +1,105 @@
+namespace studio
+
+/// A scene with three boxes of different sizes at uneven places, all in group 1.
+fn trio() -> (Project, u64, [u64; 3]) {
+    let p = Project.starter()
+    let sc = p.edited_scene()
+    let at: [(f32, f32, f32, f32); 3] = [(100.0, 100.0, 100.0, 50.0), (900.0, 300.0, 200.0, 80.0), (350.0, 220.0, 60.0, 60.0)]
+    let ids: [u64; 3] = [0u64; 3]
+    for i in 0..3u64 {
+        ids[i] = p.add_item(sc, .Color { rgba: 0xFF0000FF }, "Box")
+        p.set_transform(sc, ids[i], Transform { cx: at[i].0, cy: at[i].1, w: at[i].2, h: at[i].3 })
+        p.set_group(sc, ids[i], 1)
+    }
+    (p, sc, ids)
+}
+
+fn spot(p: Project, sc: u64, id: u64) -> Transform { if p.item_view(sc, id) is .Some(it) { it.xf } else { Transform {} } }
+
+test "a group moves together, without its locked members" {
+    let (p, sc, ids) = trio()
+    p.set_locked(sc, ids[2], true)
+    p.move_mates(sc, ids[0], 10.0, -5.0)
+    assert spot(p, sc, ids[0]).cx == 100.0
+    assert spot(p, sc, ids[1]).cx == 910.0 && spot(p, sc, ids[1]).cy == 295.0
+    assert spot(p, sc, ids[2]).cx == 350.0
+    // Items outside a group have no company.
+    p.set_group(sc, ids[1], 0)
+    p.move_mates(sc, ids[1], 50.0, 50.0)
+    assert spot(p, sc, ids[0]).cx == 100.0
+}
+
+test "distributing leaves the outer two and makes equal gaps" {
+    let (p, sc, ids) = trio()
+    assert p.distribute(sc, ids[1], true)
+    let a = bounds(spot(p, sc, ids[0]))
+    let b = bounds(spot(p, sc, ids[2]))
+    let c = bounds(spot(p, sc, ids[1]))
+    assert near(a.x0, 50.0, 0.01) && near(c.x1, 1000.0, 0.01)
+    assert near(b.x0 - a.x1, c.x0 - b.x1, 0.01)
+    assert spot(p, sc, ids[2]).cy == 220.0
+    let once = p.clone()
+    assert p.distribute(sc, ids[0], true)
+    for id in ids { assert near(spot(p, sc, id).cx, spot(once, sc, id).cx, 0.01) }
+    p.set_group(sc, ids[0], 2)
+    assert !p.distribute(sc, ids[1], true)
+}
+
+test "aligning a group uses its own edges, not those of the canvas" {
+    let (p, sc, ids) = trio()
+    assert p.align_group(sc, ids[0], .Left)
+    for id in ids { assert near(bounds(spot(p, sc, id)).x0, 50.0, 0.01) }
+    assert p.align_group(sc, ids[0], .Bottom)
+    for id in ids { assert near(bounds(spot(p, sc, id)).y1, 340.0, 0.01) }
+    p.set_group(sc, ids[0], 9)
+    assert !p.align_group(sc, ids[0], .Left)
+}
+
+test "color correction reaches the compositor as signed bytes" {
+    assert tone_flags(Tone {}) == 0
+    assert tone_flags(Tone { light: 1.0, contrast: -1.0, color: 0.5 }) == (127u32 << 8 | 129u32 << 16 | 64u32 << 24)
+    let p = Project.starter()
+    let sc = p.edited_scene()
+    let id = p.add_item(sc, .Webcam { device: "" }, "Camera")
+    p.set_native_size(sc, id, 640, 480)
+    p.set_key(sc, id, .Green, 0.5)
+    p.set_tone(sc, id, Tone { light: -9.0, contrast: 0.0, color: 0.0 })
+    let .Some(it) = p.item_view(sc, id) else { assert false; return }
+    let .Some(l) = item_layer(it, 7) else { assert false; return }
+    assert l.flags == (LAYER_KEY_GREEN | 129u32 << 8)
+}
+
+test "a rolling text is drawn in two pieces that cover its box exactly" {
+    let p = Project.starter()
+    let sc = p.edited_scene()
+    let id = p.add_item(sc, .Text { text: "News", font: "", size: 40, rgba: 0xFFFFFFFF }, "News")
+    p.set_native_size(sc, id, 400, 50)
+    p.set_transform(sc, id, Transform { cx: 500.0, cy: 300.0, w: 400.0, h: 50.0, rot: 90.0 })
+    p.set_look(sc, id, TextLook { roll: 100.0, back: 0x000000FF })
+    let .Some(it) = p.item_view(sc, id) else { assert false; return }
+    let out: Vec<Layer> = []
+    item_layers(it, 3, 1000000000, mut out)
+    assert out.len() == 3 && out[0].flags == LAYER_SOLID && out[0].w == 400.0
+    // A quarter of the width has gone after a second; the box is turned, so the pieces lie above each other.
+    assert near(out[1].w, 300.0, 0.1) && near(out[2].w, 100.0, 0.1)
+    assert near(out[1].u0, 0.25, 0.001) && out[1].u1 == 1.0 && out[2].u0 == 0.0 && near(out[2].u1, 0.25, 0.001)
+    assert near(out[1].cy, 250.0, 0.1) && near(out[2].cy, 450.0, 0.1) && near(out[1].cx, 500.0, 0.1)
+    // Days later it is still exact.
+    out.clear()
+    item_layers(it, 3, 4000000000 * 100000 + 1000000000, mut out)
+    assert near(out[1].w, 300.0, 0.1)
+}
+
+test "looks, groups and delays survive saving and hostile files" {
+    let (p, sc, ids) = trio()
+    let t = p.add_item(sc, .Text { text: "x", font: "Arial", size: 40, rgba: 0xFFFFFFFF }, "T")
+    p.set_look(sc, t, TextLook { back: 0x11223344, line: 0xFFFFFFFF, line_px: 7, roll: 55.5 })
+    p.set_tone(sc, ids[0], Tone { light: 0.25, contrast: -0.5, color: 1.0 })
+    let ch = p.channels[0].id
+    p.set_channel_filters(ch, Filters { delay_ms: 5000 })
+    assert p.channels[0].filters.delay_ms == MAX_DELAY_MS
+    assert from_json(to_json(p)) == .Ok(p)
+    let .Ok(q) = from_json(r#"{"schema": 1, "scenes": [{"id": 1, "items": [{"id": 2, "group": 77, "light": 1e999, "line_px": 9999, "roll": -4, "source": {"type": "text"}}]}]}"#) else { assert false; return }
+    let it = q.scenes[0].items[0].clone()
+    assert it.group == 0 && it.look.line_px == MAX_LINE_PX && it.look.roll == 0.0 && it.tone.light <= 1.0
+}

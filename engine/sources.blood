@@ -14,14 +14,14 @@ pub struct Sources {
 const RETRY_NS: i64 = 2000000000
 
 /// Identifies the capture an item needs; `.None` for items without one.
-fn key_of(kind: studio.SourceKind, own: bool) -> Option<str> {
-    match kind {
+fn key_of(it: studio.Item, own: bool) -> Option<str> {
+    match it.kind {
         .Display { monitor, cursor } => .Some("display:$monitor:${cursor && !own}")
         .Window { title, exe, cursor } => .Some("window:$exe:$title:$cursor")
         .Webcam { device } => .Some("webcam:$device")
         .Image { path } => .Some("image:$path")
         .Media { path, looped } => .Some("media:$path:$looped")
-        .Text { text, font, size, rgba } => .Some("text:$size:$rgba:$font:$text")
+        .Text { text, font, size, rgba } => .Some("text:$size:$rgba:${if it.look.line_px > 0u32 { "${it.look.line_px}:${it.look.line}" } else { "" }}:$font:$text")
         .Color { .. } => .None
     }
 }
@@ -36,8 +36,8 @@ fn same_window(all: [media.Device], title: str, exe: str) -> Option<u64> {
 
 fn find_window(title: str, exe: str) -> Option<u64> needs { media.Host } { same_window(media.list(.Windows), title, exe) }
 
-fn open_source(kind: studio.SourceKind, own: bool) -> u32 needs { media.Host } {
-    match kind {
+fn open_source(it: studio.Item, own: bool) -> u32 needs { media.Host } {
+    match it.kind {
         .Display { monitor, cursor } => media.Host.src_monitor(monitor, if cursor && !own { 1u32 } else { 0u32 })
         .Window { title, exe, cursor } => match find_window(title, exe) {
             .Some(id) => media.Host.src_window(id, if cursor { 1u32 } else { 0u32 })
@@ -46,7 +46,7 @@ fn open_source(kind: studio.SourceKind, own: bool) -> u32 needs { media.Host } {
         .Webcam { device } => media.Host.src_webcam(device)
         .Image { path } => media.Host.src_image(path)
         .Media { path, looped } => media.Host.src_media(path, if looped { 1u32 } else { 0u32 })
-        .Text { text, font, size, rgba } => media.Host.src_text(text, font, size, rgba)
+        .Text { text, font, size, rgba } => media.Host.src_text(text, font, size, rgba, it.look.line_px, it.look.line)
         .Color { .. } => 0u32
     }
 }
@@ -59,7 +59,7 @@ pub fn Sources.sync(mut s: Sources, p: studio.Project, now: i64, own: bool) need
     for sc in p.scenes {
         let shown = sc.id == p.program || (p.studio_mode && sc.id == p.preview)
         for it in sc.items {
-            let .Some(key) = key_of(it.kind, own) else { continue }
+            let .Some(key) = key_of(it, own) else { continue }
             let ix = s.find(key)
             if ix is .None && shown {
                 s.live.push(Live { key: key.clone() })
@@ -68,7 +68,7 @@ pub fn Sources.sync(mut s: Sources, p: studio.Project, now: i64, own: bool) need
             let .Some(i) = ix else { continue }
             s.live[i].wanted = true
             if s.live[i].tex == 0u32 && shown && now >= s.live[i].retry {
-                s.live[i].tex = open_source(it.kind, own)
+                s.live[i].tex = open_source(it, own)
                 s.live[i].retry = now + RETRY_NS
                 if s.live[i].tex == 0u32 { s.live[i].bad = true }
             }

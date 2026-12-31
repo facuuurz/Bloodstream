@@ -145,6 +145,18 @@ priv fn write_item(mut o: Out, it: Item) {
     if it.key != .Off { o.text("key", if it.key == .Green { "green" } else { "blue" }) }
     o.num("key_amount", it.key_amount)
     o.num("volume", it.volume)
+    if it.tone != (Tone {}) {
+        o.num("light", it.tone.light)
+        o.num("contrast", it.tone.contrast)
+        o.num("saturation", it.tone.color)
+    }
+    if it.look != (TextLook {}) {
+        o.text("back_color", show_rgba(it.look.back))
+        o.text("line_color", show_rgba(it.look.line))
+        o.uint("line_px", it.look.line_px.to_u64())
+        o.num("roll", it.look.roll)
+    }
+    if it.group > 0 { o.uint("group", it.group.to_u64()) }
     o.flag("visible", it.visible)
     o.flag("locked", it.locked)
     o.uint("native_w", it.native_w.to_u64())
@@ -176,6 +188,7 @@ priv fn write_channel(mut o: Out, c: Channel) {
     o.flag("comp", c.filters.comp)
     o.num("comp_db", c.filters.comp_db)
     o.num("comp_ratio", c.filters.comp_ratio)
+    if c.filters.delay_ms > 0 { o.uint("delay_ms", c.filters.delay_ms.to_u64()) }
     o.close("}")
     o.close("}")
 }
@@ -337,6 +350,9 @@ priv fn read_item(n: std.json.DocNode) -> Option<Item> {
     it.key = if key == "green" { .Green } else if key == "blue" { .Blue } else { .Off }
     it.key_amount = get_f32(n, "key_amount", 0.5)
     it.volume = get_f32(n, "volume", 1.0)
+    it.tone = Tone { light: get_f32(n, "light", 0.0), contrast: get_f32(n, "contrast", 0.0), color: get_f32(n, "saturation", 0.0) }
+    it.look = TextLook { back: get_rgba(n, "back_color", 0), line: get_rgba(n, "line_color", 0x000000FF), line_px: get_u32(n, "line_px", 0), roll: get_f32(n, "roll", 0.0) }
+    it.group = std.num.min(get_u32(n, "group", 0), 255).to_u8()
     it.visible = get_flag(n, "visible", true)
     it.locked = get_flag(n, "locked", false)
     it.native_w = get_u32(n, "native_w", 0)
@@ -374,6 +390,7 @@ priv fn read_channel(n: std.json.DocNode) -> Channel {
             comp: get_flag(f, "comp", false)
             comp_db: get_f32(f, "comp_db", d.comp_db)
             comp_ratio: get_f32(f, "comp_ratio", d.comp_ratio)
+            delay_ms: get_u32(f, "delay_ms", 0)
         }
     }
     c
@@ -509,6 +526,9 @@ priv fn repair_item(mut it: Item) {
     it.volume = clean(it.volume, 0.0, 1.0, 1.0)
     it.key_amount = clean(it.key_amount, 0.0, 1.0, 0.5)
     it.radius = clean(it.radius, 0.0, MAX_COORD, 0.0)
+    it.tone = clean_tone(it.tone)
+    it.look = clean_look(it.look)
+    if it.group > GROUPS { it.group = 0 }
     if it.other is .Some(t) { it.other = .Some(Turned { xf: clean_transform(t.xf), crop: clean_crop(t.crop), radius: clean(t.radius, 0.0, MAX_COORD, 0.0) }) }
     it.native_w = std.num.min(it.native_w, MAX_NATIVE)
     it.native_h = std.num.min(it.native_h, MAX_NATIVE)

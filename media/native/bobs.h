@@ -14,9 +14,9 @@ typedef struct bobs_layer {
     uint32_t tex, flags;
     float cx, cy, w, h, cos, sin, u0, v0, u1, v1, r, g, b, a, radius, stroke;
 } bobs_layer;
-enum { BOBS_SOLID = 1, BOBS_RING = 2, BOBS_KEY_GREEN = 4, BOBS_KEY_BLUE = 8 }; // keys: stroke is the strength, 0..1
+enum { BOBS_SOLID = 1, BOBS_RING = 2, BOBS_KEY_GREEN = 4, BOBS_KEY_BLUE = 8 }; // keys: stroke is the strength, 0..1. The upper three bytes are signed: light, contrast and color, 127 for 1
 
-enum { BOBS_LIST_MONITORS = 0, BOBS_LIST_WINDOWS, BOBS_LIST_WEBCAMS, BOBS_LIST_MICS, BOBS_LIST_SPEAKERS, BOBS_LIST_ENCODERS, BOBS_LIST_GPU, BOBS_LIST_CPU };
+enum { BOBS_LIST_MONITORS = 0, BOBS_LIST_WINDOWS, BOBS_LIST_WEBCAMS, BOBS_LIST_MICS, BOBS_LIST_SPEAKERS, BOBS_LIST_ENCODERS, BOBS_LIST_GPU, BOBS_LIST_CPU, BOBS_LIST_FONTS };
 
 typedef struct bobs_input { float x, y; uint32_t buttons; uint32_t keys[8]; } bobs_input; // keys: one bit per virtual key
 typedef struct bobs_stats { int64_t cpu_ns; uint64_t rss, disk_free; uint32_t cpus, pad; } bobs_stats;
@@ -56,7 +56,7 @@ uint32_t bobs_src_window(uint64_t hwnd, uint32_t cursor);
 uint32_t bobs_src_webcam(const uint8_t *id, size_t n);
 uint32_t bobs_src_media(const uint8_t *path, size_t n, uint32_t looped);
 uint32_t bobs_src_image(const uint8_t *path, size_t n);
-uint32_t bobs_src_text(const uint8_t *s, size_t n, const uint8_t *font, size_t fn, uint32_t px, uint32_t rgba);
+uint32_t bobs_src_text(const uint8_t *s, size_t n, const uint8_t *font, size_t fn, uint32_t px, uint32_t rgba, uint32_t line_px, uint32_t line_rgba); // line: a border around the letters, up to 24 pixels
 uint32_t bobs_src_pixels(const uint8_t *bgra, size_t n, uint32_t w, uint32_t h); // straight alpha
 void     bobs_src_info(uint32_t id, bobs_src *out);
 size_t   bobs_src_sound(uint32_t id, float *out, size_t cap);  // sound of a video file that is due by now; interleaved stereo 48 kHz floats

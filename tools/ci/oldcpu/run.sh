@@ -14,7 +14,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 want=ok; [ "$1" = --expect-crash ] && { want=crash; shift; }
 exe=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2"); shift 2
-cpus=("$@"); [ ${#cpus[@]} -gt 0 ] || cpus=(IvyBridge Opteron_G4 Nehalem Haswell)
+# TCG cannot boot QEMU's own FX model (it lacks XOP and FMA4), so this is an older Opteron with what matters of an FX: AVX, no AVX2.
+fx=Opteron_G3,+avx,+xsave,+ssse3,+sse4.1,+sse4.2,+aes
+cpus=("$@"); [ ${#cpus[@]} -gt 0 ] || cpus=(IvyBridge "$fx" Nehalem Haswell)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 k=${KERNEL:-}
 if [ -z "$k" ]; then

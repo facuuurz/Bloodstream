@@ -68,11 +68,21 @@ pub fn clean_kind(move kind: SourceKind) -> SourceKind {
 }
 
 /// Settings within the ranges the audio chain accepts.
+pub const MAX_DELAY_MS: u32 = 1000
+pub const GROUPS: u8 = 4
+pub const MAX_LINE_PX: u32 = 24
+pub const MAX_ROLL: f32 = 1000.0
+
+pub fn clean_tone(t: Tone) -> Tone { Tone { light: clean(t.light, -1.0, 1.0, 0.0), contrast: clean(t.contrast, -1.0, 1.0, 0.0), color: clean(t.color, -1.0, 1.0, 0.0) } }
+
+pub fn clean_look(l: TextLook) -> TextLook { TextLook { line_px: std.num.min(l.line_px, MAX_LINE_PX), roll: clean(l.roll, 0.0, MAX_ROLL, 0.0), ..l } }
+
 pub fn clean_filters(f: Filters) -> Filters {
     Filters {
         gate_db: clean(f.gate_db, -90.0, 0.0, -45.0)
         comp_db: clean(f.comp_db, MIN_DB, 0.0, -18.0)
         comp_ratio: clean(f.comp_ratio, 1.0, 20.0, 4.0)
+        delay_ms: std.num.min(f.delay_ms, MAX_DELAY_MS)
         ..f
     }
 }
@@ -434,6 +444,89 @@ pub fn Project.set_native_size(mut p: Project, scene: u64, item: u64, w: u32, h:
 }
 
 /// Moves an item's rotated bounding box against a canvas edge or centre line.
+pub fn Project.set_tone(mut p: Project, scene: u64, item: u64, t: Tone) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].tone = clean_tone(t) }
+}
+
+pub fn Project.set_look(mut p: Project, scene: u64, item: u64, l: TextLook) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].look = clean_look(l) }
+}
+
+/// Puts an item into group 1 to `GROUPS`, or into none with 0.
+pub fn Project.set_group(mut p: Project, scene: u64, item: u64, group: u8) {
+    if p.item(scene, item) is .Some(at) { p.scenes[at.0].items[at.1].group = if group > GROUPS { 0u8 } else { group } }
+}
+
+/// Places of the unlocked items in the group of `item`, itself included. Empty when it is in none.
+priv fn Project.mates(p: Project, scene: u64, item: u64) -> (u64, Vec<u64>) {
+    let out: Vec<u64> = []
+    let .Some(at) = p.item(scene, item) else { return (0u64, out) }
+    let g = p.scenes[at.0].items[at.1].group
+    if g > 0u8 { for i in 0..p.scenes[at.0].items.len() { if p.scenes[at.0].items[i].group == g && !p.scenes[at.0].items[i].locked { out.push(i) } } }
+    (at.0, move out)
+}
+
+/// Moves everything else in the group of `item`.
+pub fn Project.move_mates(mut p: Project, scene: u64, item: u64, dx: f32, dy: f32) {
+    let (s, all) = p.mates(scene, item)
+    for i in all { if p.scenes[s].items[i].id != item { p.scenes[s].items[i].xf = clean_transform(drag_move(p.scenes[s].items[i].xf, dx, dy)) } }
+}
+
+/// Lines up a group on the edge or the middle of what it covers together. False when it has fewer than two items.
+pub fn Project.align_group(mut p: Project, scene: u64, item: u64, to: Align) -> bool {
+    let (s, all) = p.mates(scene, item)
+    if all.len() < 2 { return false }
+    let u = bounds(p.scenes[s].items[all[0]].xf)
+    for i in all {
+        let b = bounds(p.scenes[s].items[i].xf)
+        u = Bounds { x0: std.f32.min(u.x0, b.x0), y0: std.f32.min(u.y0, b.y0), x1: std.f32.max(u.x1, b.x1), y1: std.f32.max(u.y1, b.y1) }
+    }
+    for i in all {
+        let xf = p.scenes[s].items[i].xf
+        let b = bounds(xf)
+        match to {
+            .Left => { xf.cx += u.x0 - b.x0 }
+            .Right => { xf.cx += u.x1 - b.x1 }
+            .Top => { xf.cy += u.y0 - b.y0 }
+            .Bottom => { xf.cy += u.y1 - b.y1 }
+            .HCenter => { xf.cx = (u.x0 + u.x1) / 2.0 }
+            .VCenter => { xf.cy = (u.y0 + u.y1) / 2.0 }
+            .Center => { xf.cx = (u.x0 + u.x1) / 2.0; xf.cy = (u.y0 + u.y1) / 2.0 }
+        }
+        p.scenes[s].items[i].xf = clean_transform(xf)
+    }
+    true
+}
+
+/// Puts the same gap between the items of a group; the outermost two stay. False when it has fewer than three.
+pub fn Project.distribute(mut p: Project, scene: u64, item: u64, across: bool) -> bool {
+    let (s, all) = p.mates(scene, item)
+    if all.len() < 3 { return false }
+    // In order along the axis, by their middle.
+    let row: Vec<(f32, f32, u64)> = []
+    for i in all {
+        let b = bounds(p.scenes[s].items[i].xf)
+        let mid = if across { (b.x0 + b.x1) / 2.0 } else { (b.y0 + b.y1) / 2.0 }
+        let size = if across { b.x1 - b.x0 } else { b.y1 - b.y0 }
+        let k = row.len()
+        while k > 0 && row[k - 1].0 > mid { k = k - 1 }
+        row.insert(k, (mid, size, i)) catch { std.NotFound {} => { return false } }
+    }
+    let n = row.len()
+    let used: f32 = 0.0
+    for r in row { used += r.1 }
+    let from = row[0].0 - row[0].1 / 2.0
+    let gap = (row[n - 1].0 + row[n - 1].1 / 2.0 - from - used) / (n - 1).to_f32()
+    let at = from
+    for r in row {
+        let d = at + r.1 / 2.0 - r.0
+        let xf = p.scenes[s].items[r.2].xf
+        p.scenes[s].items[r.2].xf = clean_transform(if across { drag_move(xf, d, 0.0) } else { drag_move(xf, 0.0, d) })
+        at += r.1 + gap
+    }
+    true
+}
+
 pub fn Project.align(mut p: Project, scene: u64, item: u64, to: Align) {
     let .Some(at) = p.item(scene, item) else { return }
     let cw = p.canvas_w.to_f32()

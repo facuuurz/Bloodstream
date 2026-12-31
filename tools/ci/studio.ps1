@@ -52,8 +52,8 @@ Click ($W - 27) 23; Shot "ui-5-settings"
 [System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 2600
 Click ($W - 150) ($dock + 14 + 19); Start-Sleep 3; Shot "ui-6-saved"
 # Settings > Video > Test my PC, then the report goes to the clipboard.
-Click ($W - 27) 23; Click ($W / 2 - 196) ($Ht / 2 - 156); Shot "ui-6-video"
-Click ($W / 2 - 242) ($Ht / 2 + 142); Start-Sleep 12; Shot "ui-6-report"
+Click ($W - 27) 23; Click ($W / 2 - 141) ($Ht / 2 - 170); Shot "ui-6-video"
+Click ($W / 2 - 266) ($Ht / 2 + 126); Start-Sleep 12; Shot "ui-6-report"
 Click ($W / 2 - 292) ($Ht / 2 + 233); $report = [System.Windows.Forms.Clipboard]::GetText(); $report
 if ($report -notmatch "PASSED  H264 Encoder MFT") { throw "Test my PC gave no report" }
 [System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 2600
@@ -82,8 +82,20 @@ $err = ffmpeg -v error -i $f[0].FullName -f null - 2>&1 | Out-String; if ($err.T
 Copy-Item $f[0].FullName out/studio.mp4
 if (-not (Test-Path "$env:BLOOD_OBS_HOME\project.json")) { throw "the project was not saved" }
 # With "hide this window" on, a screenshot must show what is behind it.
-$set = Get-Content "$env:BLOOD_OBS_HOME\settings.json" -Raw | ConvertFrom-Json; $set.cloak = $true; $set | ConvertTo-Json | Set-Content "$env:BLOOD_OBS_HOME\settings.json" -NoNewline
+$set = Get-Content "$env:BLOOD_OBS_HOME\settings.json" -Raw | ConvertFrom-Json; $set.cloak = $true; $set | ConvertTo-Json -Depth 6 | Set-Content "$env:BLOOD_OBS_HOME\settings.json" -NoNewline
 $p = Start-Process $exe -PassThru; Start-Sleep 8; Shot "ui-9-hidden"
 $h = [U]::FindWindowW([NullString]::Value, "Bloodstream"); "hidden window exists: $($h -ne [IntPtr]::Zero)"
 $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the hidden studio did not close" }
+# A first start: the assistant opens by itself, and its last page records a clip of ten seconds.
+$env:BLOOD_OBS_HOME = "$env:RUNNER_TEMP\first"; New-Item -ItemType Directory -Force $env:BLOOD_OBS_HOME | Out-Null
+$p = Start-Process $exe -PassThru; Start-Sleep 8; $h = [U]::FindWindowW([NullString]::Value, "Bloodstream")
+[U]::SetForegroundWindow($h) | Out-Null; [U]::MoveWindow($h, 200, 60, 1256, 779, $true) | Out-Null; Start-Sleep 2; Shot "ui-10-welcome"
+for ($i = 1; $i -le 4; $i++) { Click ($W / 2 + 197) ($Ht / 2 + 171); if ($i -eq 4) { Click ($W / 2) ($Ht / 2 - 137); Shot "ui-10-quality" } }
+Click ($W / 2 + 197) ($Ht / 2 + 171); Click ($W / 2 - 170) ($Ht / 2 - 115); Start-Sleep 25; Shot "ui-11-clip"
+Click ($W / 2 + 197) ($Ht / 2 + 171)
+$p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the studio did not close after the first steps" }
+$f = Get-ChildItem $env:BLOOD_OBS_HOME -Filter "Test clip*.mp4"; if (-not $f) { throw "the first steps recorded no clip" }
+$len = [double](ffprobe -v error -show_entries format=duration -of csv=p=0 $f[0].FullName); "test clip $len s"
+if ($len -lt 9 -or $len -gt 14) { throw "the test clip has the wrong length" }
+if (-not (Get-Content "$env:BLOOD_OBS_HOME\settings.json" -Raw | ConvertFrom-Json).welcomed) { throw "the first steps would open again" }
 "studio verified"

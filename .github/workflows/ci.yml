@@ -36,6 +36,8 @@ jobs:
         run: blood build muxcheck.main -o muxcheck && python3 tools/muxcheck/verify.py ./muxcheck
       - name: What the program concludes about processors
         run: clang -Wall -Wextra -Werror -Imedia/native tools/cpu/detect_test.c -o detect && ./detect
+      - name: Borders around text
+        run: gcc -Wall -Wextra -Werror -fsanitize=address,undefined -Imedia/native tools/cpu/outline_test.c -o outline && ./outline
       - name: The same sound as a build for newer processors
         run: |
           blood build cpubench.main -o bench-base && BLOOD_CPU=x86-64-v3 blood build cpubench.main -o bench-v3
@@ -75,6 +77,9 @@ jobs:
           ./Bloodstream.exe devices | Select-String "Bloodstream blue"
           python tools/ci/sources.py ./Bloodstream.exe out/sources --window "Bloodstream blue" "pwsh.exe"
           $code = $LASTEXITCODE; Stop-Process $b; Remove-Item out/sources/*.mp4; exit $code
+      - name: Colors and text
+        if: success() || failure()
+        run: python tools/ci/looks.py ./Bloodstream.exe
       - name: Stream to a local server
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/stream.ps1
@@ -100,7 +105,7 @@ jobs:
         with: { name: program, path: program }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 busybox-static cpio zstd wine wine64 xvfb
       - name: Start on Ivy Bridge, AMD FX, Nehalem and Haswell
-        run: sudo tools/ci/oldcpu/run.sh program/Bloodstream.exe out IvyBridge Opteron_G4 Nehalem Haswell
+        run: sudo tools/ci/oldcpu/run.sh program/Bloodstream.exe out
       - name: The test notices a build that is too new
         run: |
           curl -fsSL --retry 3 -o old.zip https://github.com/facuuurz/Bloodstream/releases/download/v0.1.2/Bloodstream-0.1.2-windows-x64.zip

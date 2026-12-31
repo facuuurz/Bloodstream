@@ -41,6 +41,15 @@ pub struct Turned { xf: Transform = Transform {}, crop: Crop = Crop {}, radius: 
 /// Background color to remove from a source.
 @derive(Copy, Eq) pub enum Key { Off, Green, Blue }
 
+/// Color correction, each from -1 to 1 with 0 changing nothing.
+@derive(Copy, Eq)
+pub struct Tone { light: f32 = 0.0, contrast: f32 = 0.0, color: f32 = 0.0 }
+
+/// How a text looks beyond its font: a box behind it, a border around the letters and movement to the left in canvas
+/// pixels per second. Colors are 0xRRGGBBAA; an alpha of 0 draws nothing.
+@derive(Copy, Eq)
+pub struct TextLook { back: u32 = 0, line: u32 = 0x000000FF, line_px: u32 = 0, roll: f32 = 0.0 }
+
 @derive(Eq)
 pub struct Item {
     id: u64
@@ -56,6 +65,10 @@ pub struct Item {
     key: Key = .Off
     /// How much is removed, 0 to 1.
     key_amount: f32 = 0.5
+    tone: Tone = Tone {}
+    look: TextLook = TextLook {}
+    /// Items with the same number move together; 0 is none.
+    group: u8 = 0
     visible: bool = true
     locked: bool = false
     /// Last known size of the source in its own pixels; 0 until the host reports it.
@@ -89,6 +102,8 @@ pub struct Filters {
     comp: bool = false
     comp_db: f32 = -18.0
     comp_ratio: f32 = 4.0
+    /// Holds the channel back, for sound that is ahead of its picture.
+    delay_ms: u32 = 0
 }
 
 @derive(Eq)

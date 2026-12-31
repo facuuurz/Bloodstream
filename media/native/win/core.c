@@ -118,6 +118,15 @@ static BOOL CALLBACK on_window(HWND w, LPARAM lp) {
     return TRUE;
 }
 
+static int CALLBACK on_font(const LOGFONTW *f, const TEXTMETRICW *m, DWORD kind, LPARAM lp) {
+    (void)m; (void)kind; Text *t = (Text *)lp; char name[LF_FACESIZE * 4], row[LF_FACESIZE * 4 + 2];
+    if (f->lfFaceName[0] == L'@') return 1; // turned for vertical writing
+    size_t n = put_utf8(f->lfFaceName, name, sizeof name - 1); name[n] = 0;
+    snprintf(row, sizeof row, "\n%s\t", name); // families come once per script
+    if (t->p && (strstr(t->p, row) || !strncmp(t->p, row + 1, n + 1))) return 1;
+    text_add(t, "%s\t%s\n", name, name);
+    return 1;
+}
 size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
     Text t = { 0 };
     switch (what) {
@@ -128,6 +137,11 @@ size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
         RTL_OSVERSIONINFOW v = { sizeof v }; LONG (WINAPI *ask)(RTL_OSVERSIONINFOW *) = (LONG (WINAPI *)(RTL_OSVERSIONINFOW *))(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
         if (ask) ask(&v); // GetVersion answers with what the manifest asks for
         text_add(&t, "%s\t%s\t0\t0\t0\t0\tdriver %s, Windows %lu.%lu.%lu\n", G.software ? "software" : "hardware", G.name, G.driver[0] ? G.driver : "unknown", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
+        break;
+    }
+    case BOBS_LIST_FONTS: {
+        LOGFONTW f = { .lfCharSet = DEFAULT_CHARSET }; HDC dc = CreateCompatibleDC(NULL);
+        EnumFontFamiliesExW(dc, &f, (FONTENUMPROCW)on_font, (LPARAM)&t, 0); DeleteDC(dc);
         break;
     }
     case BOBS_LIST_CPU: { char row[256]; cpu_row(row, sizeof row); text_add(&t, "%s", row); break; }

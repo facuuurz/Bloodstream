@@ -5,13 +5,17 @@ namespace app
 @derive(Copy, Eq) pub enum Tab { Output, Video, Effects, Stream, Keys, Profiles }
 
 @derive(Copy, Eq)
-pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition, Props, Collections, Report, Vitals, Rehearsal, Sharing(bool), Welcome(u8) }
+pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition, Props, Collections, Report, Vitals, Rehearsal, Sharing(bool), Welcome(u8), Fonts }
 
 /// What the rename box edits.
 @derive(Copy, Eq) pub enum Named { Project, Scene(u64), Item(u64), Profile }
 
 @derive(Copy, Eq) pub enum Phase { Down, Move, Up, Cancel }
-@derive(Copy, Eq) pub enum FilterKnob { Denoise, Gate, GateDb, Comp, CompDb }
+@derive(Copy, Eq) pub enum FilterKnob { Delay, Denoise, Gate, GateDb, Comp, CompDb }
+/// Pages of the sheet about one source, and the numbers on the second.
+@derive(Copy, Eq) pub enum Side { Source, Position, Color }
+@derive(Copy, Eq) pub enum Num { X, Y, W, H, Turn }
+@derive(Copy, Eq) pub enum ToneKnob { Light, Contrast, Color }
 @derive(Copy, Eq) pub enum Place { Fit, Fill, Stretch, Reset }
 
 @derive(Eq)
@@ -63,6 +67,15 @@ pub enum Msg {
     SetKey(studio.Key)
     KeyAmount(f32)
     ItemVolume(f32)
+    Side(Side)
+    Number { which: Num, text: str }
+    Tone { knob: ToneKnob, x: f32 }
+    PlainTone
+    Look(studio.TextLook)
+    Group(u8)
+    AlignGroup(studio.Align)
+    Distribute(bool)
+    PickFont(u64)
     FlipH
     FlipV
     ItemCursor(bool)
@@ -238,6 +251,10 @@ pub struct App {
     disk_gb: f32 = 0.0
     now: i64 = 0
     toast: Toast = Toast {}
+    side: Side = .Source
+    /// The position of the selected source as typed: x, y, width, height and degrees.
+    nums: [str; 5] = ["", "", "", "", ""]
+    fonts: Vec<str> = []
     /// The format of the recording or stream that opened the encoder.
     fixed_f: engine.Format = engine.Format {}
     binder: Binder = Binder {}
@@ -398,6 +415,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
                 .Mics => a.wishes.push(.Devices(.Mics))
                 .Speakers => a.wishes.push(.Devices(.Speakers))
                 .Text => { a.draft = "" }
+                .Props => { a.numbers(); if a.fonts.is_empty() { a.wishes.push(.Devices(.Fonts)) } }
                 .Collections => a.wishes.push(.ListCollections)
                 .Rename(n) => { a.draft = a.name_of(n) }
                 _ => {}
@@ -441,7 +459,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             let xf = studio.Transform {}
             let ok = false
             if a.selected() is .Some(it) { xf = it.xf; ok = !it.locked }
-            if ok { a.p.set_transform(sc, sel, studio.drag_move(xf, dx, dy)); a.changed("nudge") }
+            if ok { a.p.set_transform(sc, sel, studio.drag_move(xf, dx, dy)); a.p.move_mates(sc, sel, dx, dy); a.changed("nudge") }
         }
         .Align(to) => if sel > 0 { a.p.align(sc, sel, to); a.changed("") }
         .Place(how) => if sel > 0 {
@@ -494,6 +512,24 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .SetKey(k) => { let n = if a.selected() is .Some(it) { it.key_amount } else { 0.5 }; a.p.set_key(sc, sel, k, n); a.changed("") }
         .KeyAmount(x) => { let k = if a.selected() is .Some(it) { it.key } else { studio.Key.Off }; a.p.set_key(sc, sel, k, x); a.changed("key$sel") }
         .ItemVolume(x) => { a.p.set_volume(sc, sel, x); a.changed("volume$sel") }
+        .Side(s) => { a.side = s; a.numbers() }
+        .Number { which, text } => a.number(which, text)
+        .Tone { knob, x } => {
+            let t = if a.selected() is .Some(it) { it.tone } else { studio.Tone {} }
+            match knob { .Light => { t.light = x }, .Contrast => { t.contrast = x }, .Color => { t.color = x } }
+            a.p.set_tone(sc, sel, t)
+            a.changed("tone$sel")
+        }
+        .PlainTone => { a.p.set_tone(sc, sel, studio.Tone {}); a.changed("") }
+        .Look(l) => { a.p.set_look(sc, sel, l); a.changed("look$sel") }
+        .Group(g) => { a.p.set_group(sc, sel, g); a.changed("") }
+        .AlignGroup(to) => if a.p.align_group(sc, sel, to) { a.changed(""); a.numbers() } else { a.say("Put at least two unlocked sources into this group", true) }
+        .Distribute(across) => if a.p.distribute(sc, sel, across) { a.changed(""); a.numbers() } else { a.say("Put at least three unlocked sources into this group", true) }
+        .PickFont(i) => if i < a.fonts.len() {
+            let f = a.fonts[i].clone()
+            a.popup = .Props
+            if a.kind_of() is .Some(.Text { text, size, rgba, .. }) { a.rekind(.Text { text: text.clone(), font: f, size, rgba }, "") }
+        }
         .FlipH => { let xf = a.xf_of(); a.p.set_transform(sc, sel, studio.Transform { flip_h: !xf.flip_h, ..xf }); a.changed("") }
         .FlipV => { let xf = a.xf_of(); a.p.set_transform(sc, sel, studio.Transform { flip_v: !xf.flip_v, ..xf }); a.changed("") }
         .ItemCursor(on) => match a.kind_of() {
@@ -546,6 +582,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             let f = studio.Filters {}
             if a.p.channel_view(id) is .Some(c) { f = c.filters }
             match knob {
+                .Delay => { f.delay_ms = (std.f32.max(value, 0.0) + 0.5).to_u32() }
                 .Denoise => { f.denoise = value > 0.5 }
                 .Gate => { f.gate = value > 0.5 }
                 .GateDb => { f.gate_db = value }
@@ -682,6 +719,63 @@ fn App.mute_mics(mut a: App) {
 }
 
 /// Does what a shortcut stands for.
+/// Shows where the selected source is, rounded to what can be seen.
+fn App.numbers(mut a: App) {
+    let .Some(it) = a.selected() else { return }
+    let q = it.xf
+    a.nums = [trim_num(q.cx - q.w * 0.5), trim_num(q.cy - q.h * 0.5), trim_num(q.w), trim_num(q.h), trim_num(q.rot)]
+}
+
+/// Takes a typed number at once; what is no number yet waits for the next letter. The upper left corner stays while
+/// the size changes.
+fn App.number(mut a: App, which: Num, text: str) {
+    let k: u64 = match which { .X => 0u64, .Y => 1u64, .W => 2u64, .H => 3u64, .Turn => 4u64 }
+    a.nums[k] = text.clone()
+    let .Some(n) = parse_num(text) else { return }
+    let xf = studio.Transform {}
+    if a.selected() is .Some(it) {
+        if it.locked { a.say("This source is locked", true); return }
+        xf = it.xf
+    } else { return }
+    let was = xf
+    match which {
+        .X => { xf.cx = n + xf.w * 0.5 }
+        .Y => { xf.cy = n + xf.h * 0.5 }
+        .W => { if n < 1.0 { return }; xf.cx = xf.cx + (n - xf.w) * 0.5; xf.w = n }
+        .H => { if n < 1.0 { return }; xf.cy = xf.cy + (n - xf.h) * 0.5; xf.h = n }
+        .Turn => { xf.rot = n }
+    }
+    let sc = a.scene_id()
+    let sel = a.sel
+    a.p.set_transform(sc, sel, xf)
+    if which == .X || which == .Y { a.p.move_mates(sc, sel, xf.cx - was.cx, xf.cy - was.cy) }
+    a.changed("num$k$sel")
+}
+
+/// One decimal at most, and none when it is zero.
+fn trim_num(x: f32) -> str {
+    let t = (std.f32.abs(x) * 10.0 + 0.5).to_u64()
+    let s = if t % 10u64 == 0u64 { "${t / 10u64}" } else { "${t / 10u64}.${t % 10u64}" }
+    if x < 0.0 && t > 0u64 { "-$s" } else { s }
+}
+
+/// A plain number with a point or a comma; `.None` for anything else.
+pub fn parse_num(s: str) -> Option<f32> {
+    let b: [u8] = s
+    let n: f32 = 0.0
+    let part: f32 = 0.0
+    let digits: u64 = 0
+    for i in 0..b.len() {
+        if i == 0u64 && b[0] == 45u8 { continue }
+        if (b[i] == 46u8 || b[i] == 44u8) && part == 0.0 { part = 1.0; continue }
+        if b[i] < 48u8 || b[i] > 57u8 || digits > 8u64 { return .None }
+        digits += 1
+        if part > 0.0 { part = part * 0.1; n += (b[i] - 48u8).to_f32() * part } else { n = n * 10.0 + (b[i] - 48u8).to_f32() }
+    }
+    if digits == 0u64 { return .None }
+    .Some(if b[0] == 45u8 { -n } else { n })
+}
+
 fn App.act(mut a: App, k: studio.Hotkey) {
     match k { .Record => a.record(), .Pause => a.pause(), .Replay => a.replay(), .Mute => a.mute_mics(), .Scene(d) => a.scene_digit(d) }
 }
@@ -972,7 +1066,7 @@ fn App.pointer(mut a: App, phase: Phase, x: f32, y: f32, px: f32, shift: bool, c
             a.drag.moved = true
             a.guide_n = 0
             let others: Vec<studio.Transform> = []
-            if a.p.scene_view(sc) is .Some(s) { for it in s.items { if it.id != d.item && it.visible { others.push(it.xf) } } }
+            if a.p.scene_view(sc) is .Some(s) { let g = if a.selected() is .Some(me) { me.group } else { 0u8 }; for it in s.items { if it.id != d.item && it.visible && (g == 0u8 || it.group != g) { others.push(it.xf) } } }
             let cw = a.p.canvas_w.to_f32()
             let ch = a.p.canvas_h.to_f32()
             let reach = px * 7.0
@@ -985,7 +1079,9 @@ fn App.pointer(mut a: App, phase: Phase, x: f32, y: f32, px: f32, shift: bool, c
                         a.guides = s.guides
                         a.guide_n = s.count
                     }
+                    let was = if a.selected() is .Some(it) { it.xf } else { to }
                     a.p.set_transform(sc, d.item, to)
+                    a.p.move_mates(sc, d.item, to.cx - was.cx, to.cy - was.cy)
                 }
                 .Rotate => a.p.set_transform(sc, d.item, studio.drag_rotate(d.xf, x, y, shift))
                 _ => if alt {

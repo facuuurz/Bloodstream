@@ -1,0 +1,41 @@
+namespace dsp
+
+test "a delay moves sound by exactly that many frames, across the wrap" {
+    for frames in [0u64, 1, 479, 1024, 4800, MAX_DELAY] {
+        let d = Delay.new()
+        d.set(frames)
+        let sent: u64 = 0
+        while sent < 100000 {
+            let pcm = counted(sent, 1024)
+            d.process(mut pcm)
+            for f in 0..1024u64 {
+                let want: f32 = if sent + f >= frames { (sent + f - frames).to_f32() } else { 0.0 }
+                assert pcm[2 * f] == want && pcm[2 * f + 1] == -want
+            }
+            sent += 1024
+        }
+    }
+}
+
+test "changing the delay does not click" {
+    let d = Delay.new()
+    d.set(100)
+    let last: f32 = 0.0
+    let worst: f32 = 0.0
+    for b in 0..200u64 {
+        if b == 50 { d.set(3000) }
+        if b == 120 { d.set(0) }
+        let pcm = Vec.filled(2048u64, 0.0f32)
+        for f in 0..1024u64 {
+            // A slow wave: neighbouring samples differ by less than 0.03.
+            let x = std.f32.sin((b * 1024 + f).to_f32() % 480.0 * 0.0130899694)
+            pcm[2 * f] = x
+            pcm[2 * f + 1] = x
+        }
+        d.process(mut pcm)
+        if b > 4 { for f in 0..1024u64 { worst = std.f32.max(worst, std.f32.abs(pcm[2 * f] - last)); last = pcm[2 * f] } } else { last = pcm[2046] }
+    }
+    assert worst < 0.03
+    d.set(999999999)
+    assert d.frames() == MAX_DELAY
+}

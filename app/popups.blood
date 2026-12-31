@@ -118,6 +118,12 @@ fn popups(a: App, mut v: ui.View<Msg>, _w: f32, _h: f32) {
         .Rename(.Scene(id)) => sheet(mut v, "pop", "Scene", 580.0) { mut v => scene_sheet(a, mut v, id) }
         .Rename(_) => sheet(mut v, "pop", "Rename", 420.0) { mut v => entry(a, mut v, "Name", "Rename") }
         .Vitals => vitals_sheet(a, mut v)
+        .Fonts => sheet(mut v, "pop", "Choose a font", 420.0) { mut v =>
+            let now = if a.selected() is .Some(it) { if it.kind is .Text { font: face, .. } { face.clone() } else { "" } } else { "" }
+            v.scroll("list", ui.Box { h: fixed(420.0), gap: 0.0 }) { mut v =>
+                for i in 0..a.fonts.len() { v.row_ix(i, ui.Box {}) { mut v => button(mut v, "b", a.fonts[i], if a.fonts[i].eq_ignore_ascii_case(now) { .On } else { .Plain }, .Hug, .PickFont(i)) } }
+            }
+        }
         .Rehearsal => rehearsal_sheet(a, mut v)
         .Sharing(stream) => sharing_sheet(a, mut v, stream)
         .Welcome(n) => welcome_sheet(a, mut v, n)
@@ -150,7 +156,6 @@ fn popups(a: App, mut v: ui.View<Msg>, _w: f32, _h: f32) {
 }
 
 const SWATCHES: [u32; 10] = [0xFFFFFFFFu32, 0x0B0C0FFFu32, 0xE5263CFFu32, 0xFF7A45FFu32, 0xF5C542FFu32, 0x3FCF8EFFu32, 0x2FB8C6FFu32, 0x4C8DFFFFu32, 0x8E6BFFFFu32, 0xE66BB8FFu32]
-const FONTS: [str; 4] = ["Segoe UI", "Georgia", "Consolas", "Impact"]
 
 fn swatches(mut v: ui.View<Msg>, now: u32) {
     v.col("sw", ui.Box { gap: 6.0 }) { mut v =>
@@ -165,56 +170,121 @@ fn swatches(mut v: ui.View<Msg>, now: u32) {
     }
 }
 
-/// Everything about one source that does not fit beside the canvas.
+/// Everything about one source that does not fit beside the canvas, on three pages.
 fn props(a: App, mut v: ui.View<Msg>) {
     let .Some(it) = a.selected() else { return }
-    sheet(mut v, "pop", it.name, 460.0) { mut v =>
-        match it.kind {
-            .Display { cursor, .. } => {
-                toggle(mut v, "cur", "Show the mouse pointer", cursor, .ItemCursor(!cursor))
-                v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another display", .Solid, .Hug, .Repick) }
-            }
-            .Window { cursor, .. } => {
-                toggle(mut v, "cur", "Show the mouse pointer", cursor, .ItemCursor(!cursor))
-                v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another window", .Solid, .Hug, .Repick) }
-            }
-            .Webcam { .. } => v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another webcam", .Solid, .Hug, .Repick) }
-            .Media { looped, .. } => {
-                toggle(mut v, "loop", "Play again at the end", looped, .ItemLoop(!looped))
-                labelled(mut v, "vl", "Sound", if it.volume < 0.005 { "Off" } else { "${(it.volume * 100.0 + 0.5).to_u32()}%" })
-                slider(mut v, "vs", "Sound", 424.0, it.volume, 0.0, 1.0, .ItemVolume(1.0)) { x => .ItemVolume(x) }
-            }
-            .Text { text, font: face, size, rgba } => {
-                text_input(mut v, "text", "Text", text) { move s => .ItemText(move s) }
-                let on: u64 = 9
-                for i in 0..4u64 { if FONTS[i] == face { on = i } }
-                options(mut v, "font", "Font", FONTS, on) { i => .ItemFont(FONTS[i]) }
-                labelled(mut v, "sl", "Letter size", "$size px")
-                slider(mut v, "ss", "Letter size", 424.0, size.to_f32(), 16.0, 400.0, .ItemSize(96.0)) { x => .ItemSize(x) }
-                swatches(mut v, rgba)
-            }
-            .Color { rgba } => swatches(mut v, rgba)
-            .Image { path } => clip(mut v, "path", path, 424.0, 12.0, ui.FACE_REGULAR, MUTED())
+    sheet(mut v, "pop", it.name, 500.0) { mut v =>
+        let sides: [(Side, str); 3] = [(.Source, "Source"), (.Position, "Position"), (.Color, "Color")]
+        v.row("tabs", ui.Box { gap: 4.0 }) { mut v => for t in sides { button(mut v, t.1, t.1, if a.side == t.0 { .On } else { .Plain }, .Hug, .Side(t.0)) } }
+        match a.side { .Source => source_side(a, mut v, it), .Position => position_side(a, mut v, it), .Color => color_side(mut v, it) }
+    }
+}
+
+const WIDE: f32 = 464.0
+const LINES: [u32; 4] = [0x000000FFu32, 0xFFFFFFFFu32, 0xE5263CFFu32, 0x4C8DFFFFu32]
+const BACKS: [u32; 4] = [0u32, 0x000000B0u32, 0xFFFFFFE6u32, 0xE5263CFFu32]
+
+fn source_side(a: App, mut v: ui.View<Msg>, it: studio.Item) {
+    match it.kind {
+        .Display { cursor, .. } => {
+            toggle(mut v, "cur", "Show the mouse pointer", cursor, .ItemCursor(!cursor))
+            v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another display", .Solid, .Hug, .Repick) }
         }
-        if it.kind is .Webcam { .. } | .Image { .. } | .Media { .. } | .Window { .. } {
-            let keys: [studio.Key; 3] = [.Off, .Green, .Blue]
-            options(mut v, "key", "Remove the background", ["Off", "Green screen", "Blue screen"], if it.key == .Off { 0u64 } else if it.key == .Green { 1u64 } else { 2u64 }) { i => .SetKey(keys[i]) }
-            if it.key != .Off {
-                labelled(mut v, "kl", "Strength", "${(it.key_amount * 100.0 + 0.5).to_u32()}%")
-                slider(mut v, "ks", "Strength", 424.0, it.key_amount, 0.0, 1.0, .KeyAmount(0.5)) { x => .KeyAmount(x) }
+        .Window { cursor, .. } => {
+            toggle(mut v, "cur", "Show the mouse pointer", cursor, .ItemCursor(!cursor))
+            v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another window", .Solid, .Hug, .Repick) }
+        }
+        .Webcam { .. } => v.row("re", ui.Box {}) { mut v => button(mut v, "b", "Choose another webcam", .Solid, .Hug, .Repick) }
+        .Media { looped, .. } => {
+            toggle(mut v, "loop", "Play again at the end", looped, .ItemLoop(!looped))
+            labelled(mut v, "vl", "Sound", if it.volume < 0.005 { "Off" } else { "${(it.volume * 100.0 + 0.5).to_u32()}%" })
+            slider(mut v, "vs", "Sound", WIDE, it.volume, 0.0, 1.0, .ItemVolume(1.0)) { x => .ItemVolume(x) }
+        }
+        .Text { text, font: face, size, rgba } => {
+            text_input(mut v, "text", "Text", text) { move s => .ItemText(move s) }
+            v.row("font", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                say(mut v, "l", "Font", 12.5, ui.FACE_REGULAR, TEXT())
+                v.space()
+                button(mut v, "b", face, .Solid, .Hug, .Open(.Fonts))
+            }
+            if font_missing(a, face) { say(mut v, "gone", "This font is not installed here, so Windows shows a similar one.", 12.0, ui.FACE_MEDIUM, AMBER()) }
+            labelled(mut v, "sl", "Letter size", "$size px")
+            slider(mut v, "ss", "Letter size", WIDE, size.to_f32(), 16.0, 400.0, .ItemSize(96.0)) { x => .ItemSize(x) }
+            swatches(mut v, rgba)
+            let look = it.look
+            labelled(mut v, "ol", "Border around the letters", if look.line_px == 0u32 { "None" } else { "${look.line_px} px" })
+            slider(mut v, "os", "Border around the letters", WIDE, look.line_px.to_f32(), 0.0, studio.MAX_LINE_PX.to_f32(), .Look(studio.TextLook { line_px: 0, ..look })) { x => .Look(studio.TextLook { line_px: (x + 0.5).to_u32(), ..look }) }
+            if look.line_px > 0u32 { options(mut v, "oc", "Color of the border", ["Black", "White", "Red", "Blue"], at_of(LINES, look.line)) { i => .Look(studio.TextLook { line: LINES[i], ..look }) } }
+            options(mut v, "bg", "Background", ["None", "Dark", "Light", "Red"], at_of(BACKS, look.back)) { i => .Look(studio.TextLook { back: BACKS[i], ..look }) }
+            labelled(mut v, "rl", "Moves to the left", if look.roll < 1.0 { "No" } else { "${look.roll.to_u32()} px a second" })
+            slider(mut v, "rs", "Moves to the left", WIDE, look.roll, 0.0, 600.0, .Look(studio.TextLook { roll: 0.0, ..look })) { x => .Look(studio.TextLook { roll: if x < 10.0 { 0.0 } else { x }, ..look }) }
+        }
+        .Color { rgba } => swatches(mut v, rgba)
+        .Image { path } => clip(mut v, "path", path, WIDE, 12.0, ui.FACE_REGULAR, MUTED())
+    }
+}
+
+pub fn font_missing(a: App, face: str) -> bool {
+    for f in a.fonts { if f.eq_ignore_ascii_case(face) { return false } }
+    !a.fonts.is_empty()
+}
+
+fn position_side(a: App, mut v: ui.View<Msg>, it: studio.Item) {
+    let fields: [(Num, str); 5] = [(.X, "X"), (.Y, "Y"), (.W, "Width"), (.H, "Height"), (.Turn, "Degrees")]
+    v.row("num", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..5u64 {
+            let which = fields[i].0
+            v.col_ix(i, ui.Box { gap: 5.0 }) { mut v =>
+                say(mut v, "l", fields[i].1, 12.0, ui.FACE_REGULAR, MUTED())
+                text_input(mut v, "f", fields[i].1, a.nums[i]) { move s => .Number { which, text: move s } }
             }
         }
-        v.col("al", ui.Box { gap: 6.0 }) { mut v =>
-            say(mut v, "l", "Align to the canvas", 12.5, ui.FACE_REGULAR, MUTED())
-            v.row("r", ui.Box { gap: 6.0 }) { mut v =>
-                let all: [(str, studio.Align); 6] = [("Left", .Left), ("Center", .HCenter), ("Right", .Right), ("Top", .Top), ("Middle", .VCenter), ("Bottom", .Bottom)]
-                for x in all { button(mut v, x.0, x.0, .Solid, .Fill, .Align(x.1)) }
-            }
+    }
+    if it.locked { say(mut v, "lk", "Locked: open the lock in the list of sources to change this.", 12.0, ui.FACE_MEDIUM, AMBER()) }
+    aligns(mut v, "al", "Align to the canvas", false)
+    v.row("fl", ui.Box { gap: 6.0 }) { mut v =>
+        button(mut v, "h", "Flip left to right", if it.xf.flip_h { .On } else { .Solid }, .Fill, .FlipH)
+        button(mut v, "v", "Flip upside down", if it.xf.flip_v { .On } else { .Solid }, .Fill, .FlipV)
+        button(mut v, "s", "Stretch to fill", .Solid, .Fill, .Place(.Stretch))
+    }
+    options(mut v, "gr", "Group: sources with the same letter move together", ["None", "A", "B", "C", "D"], it.group.to_u64()) { i => .Group(i.to_u8()) }
+    if it.group > 0u8 {
+        aligns(mut v, "ag", "Align the group with itself", true)
+        v.row("di", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, "h", "Equal gaps across", .Solid, .Fill, .Distribute(true))
+            button(mut v, "v", "Equal gaps down", .Solid, .Fill, .Distribute(false))
         }
-        v.row("fl", ui.Box { gap: 6.0 }) { mut v =>
-            button(mut v, "h", "Flip left to right", if it.xf.flip_h { .On } else { .Solid }, .Fill, .FlipH)
-            button(mut v, "v", "Flip upside down", if it.xf.flip_v { .On } else { .Solid }, .Fill, .FlipV)
-            button(mut v, "s", "Stretch to fill", .Solid, .Fill, .Place(.Stretch))
+    }
+}
+
+fn aligns(mut v: ui.View<Msg>, key: str, label: str, group: bool) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        say(mut v, "l", label, 12.5, ui.FACE_REGULAR, MUTED())
+        v.row("r", ui.Box { gap: 6.0 }) { mut v =>
+            let all: [(str, studio.Align); 6] = [("Left", .Left), ("Center", .HCenter), ("Right", .Right), ("Top", .Top), ("Middle", .VCenter), ("Bottom", .Bottom)]
+            for x in all { button(mut v, x.0, x.0, .Solid, .Fill, if group { .AlignGroup(x.1) } else { .Align(x.1) }) }
+        }
+    }
+}
+
+fn color_side(mut v: ui.View<Msg>, it: studio.Item) {
+    if it.kind is .Color { .. } { swatches(mut v, if it.kind is .Color { rgba } { rgba } else { 0u32 }); return }
+    let rows: [(str, ToneKnob, f32); 3] = [("Brightness", .Light, it.tone.light), ("Contrast", .Contrast, it.tone.contrast), ("Saturation", .Color, it.tone.color)]
+    for r in rows {
+        let knob = r.1
+        let n = (r.2 * 100.0 + (if r.2 < 0.0 { -0.5 } else { 0.5 })).to_i32()
+        v.col(r.0, ui.Box { gap: 6.0 }) { mut v =>
+            labelled(mut v, "l", r.0, if n > 0 { "+$n" } else { "$n" })
+            slider(mut v, "s", r.0, WIDE, r.2, -1.0, 1.0, .Tone { knob, x: 0.0 }) { x => .Tone { knob, x } }
+        }
+    }
+    v.row("pl", ui.Box {}) { mut v => button(mut v, "b", "Back to the original colors", .Solid, .Hug, .PlainTone) }
+    if it.kind is .Webcam { .. } | .Image { .. } | .Media { .. } | .Window { .. } {
+        let keys: [studio.Key; 3] = [.Off, .Green, .Blue]
+        options(mut v, "key", "Remove the background", ["Off", "Green screen", "Blue screen"], if it.key == .Off { 0u64 } else if it.key == .Green { 1u64 } else { 2u64 }) { i => .SetKey(keys[i]) }
+        if it.key != .Off {
+            labelled(mut v, "kl", "Strength", "${(it.key_amount * 100.0 + 0.5).to_u32()}%")
+            slider(mut v, "ks", "Strength", WIDE, it.key_amount, 0.0, 1.0, .KeyAmount(0.5)) { x => .KeyAmount(x) }
         }
     }
 }
@@ -255,6 +325,8 @@ fn filters(mut v: ui.View<Msg>, c: studio.Channel) {
             labelled(mut v, "cl", "Threshold", "${f.comp_db.to_i32()} dB")
             slider(mut v, "cs", "Compressor threshold", 384.0, f.comp_db, -50.0, 0.0, .Filter { id, knob: .CompDb, value: -18.0 }) { x => .Filter { id, knob: .CompDb, value: x } }
         }
+        labelled(mut v, "dl", "Delay, when the sound is ahead of the picture", if f.delay_ms == 0u32 { "None" } else { "${f.delay_ms} ms" })
+        slider(mut v, "ds", "Delay", 384.0, f.delay_ms.to_f32(), 0.0, studio.MAX_DELAY_MS.to_f32(), .Filter { id, knob: .Delay, value: 0.0 }) { x => .Filter { id, knob: .Delay, value: x } }
         if c.kind == .Mic { toggle(mut v, "mo", "Hear yourself", c.monitor, .Monitor(id)) }
         v.row("rm", ui.Box { gap: 8.0 }) { mut v =>
             button(mut v, "dev", "Change device", .Solid, .Hug, .Rewire(id))

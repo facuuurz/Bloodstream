@@ -1,0 +1,50 @@
+namespace dsp
+
+/// Longest delay in frames: one second.
+pub const MAX_DELAY: u64 = 48000
+
+/// Holds stereo sound back, for a microphone that is ahead of a camera. A new length fades in over one block.
+pub struct Delay {
+    priv buf: Vec<f32>
+    /// Frame that is written next.
+    priv at: u64 = 0
+    priv now: u64 = 0
+    priv want: u64 = 0
+    /// Whether anything has passed; before that a new length needs no fade.
+    priv used: bool = false
+}
+
+pub fn Delay.new() -> Delay { Delay { buf: Vec.filled(2 * (MAX_DELAY + 1), 0.0f32) } }
+
+pub fn Delay.set(mut d: Delay, frames: u64) {
+    d.want = std.num.min(frames, MAX_DELAY)
+    if !d.used { d.now = d.want }
+}
+
+pub fn Delay.frames(d: Delay) -> u64 { d.want }
+
+/// Processes interleaved stereo in place.
+pub fn Delay.process(mut d: Delay, mut pcm: [f32]) {
+    let n = pcm.len() / 2
+    if n == 0 { return }
+    let size = MAX_DELAY + 1
+    let still = d.now == d.want
+    for f in 0..n {
+        let w = d.at
+        d.buf[2 * w] = finite(pcm[2 * f])
+        d.buf[2 * w + 1] = finite(pcm[2 * f + 1])
+        let a = (w + size - d.now) % size
+        if still {
+            pcm[2 * f] = d.buf[2 * a]
+            pcm[2 * f + 1] = d.buf[2 * a + 1]
+        } else {
+            let b = (w + size - d.want) % size
+            let t = (f + 1).to_f32() / n.to_f32()
+            pcm[2 * f] = d.buf[2 * a] * (1.0 - t) + d.buf[2 * b] * t
+            pcm[2 * f + 1] = d.buf[2 * a + 1] * (1.0 - t) + d.buf[2 * b + 1] * t
+        }
+        d.at = if w + 1 == size { 0 } else { w + 1 }
+    }
+    d.now = d.want
+    d.used = true
+}

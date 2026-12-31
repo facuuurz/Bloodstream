@@ -219,6 +219,11 @@ fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.
         .Doctor => a.out.push(.Doctor { version: VERSION, scratch: "${ps.config}/doctor.mp4" })
         // The window loop has the clipboard.
         .Copy(_) => {}
+        .Devices(.Fonts) => {
+            a.fonts.clear()
+            for f in media.list(.Fonts) { a.fonts.push(f.name.clone()) }
+            a.fonts.sort()
+        }
         .Devices(kind) => { a.devices = media.list(kind) }
         .SaveKey => {
             if media.Host.secret_set(key_name(a), a.key) == 0 { a.has_key = true; a.say("Stream key saved", false) } else { a.say(media.last_error(), true) }
