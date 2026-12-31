@@ -232,7 +232,7 @@ fn probe(l: engine.Port, o: Opts, w: u32, h: u32) -> u8 needs { std.sys.Stdio, m
 /// Drives one recording from start to finish and reports it. Exit code 0 means a file was completed.
 fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.Stdio, media.Host } {
     let f = engine.Format { out_w: o.w, out_h: o.h, fps: o.fps, video_kbps: o.kbps, encoder: o.encoder }
-    l.send(.Format { f: if o.air && is_twitch(o.out) { for_twitch(f) } else { f } })
+    l.send(.Format { f })
     l.send(.Effects { fx: engine.Effects { cursor: o.fx, zoom: o.fx, keys: o.fx, smooth: o.fx } })
     let t0 = media.Host.now()
     let started = false
@@ -247,7 +247,8 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
     // The length counts from when the encoder is open; its trial comes before.
     let ready = false
     let timed = false
-    if o.replay > 0u32 { l.send(.Replay { seconds: o.replay }) }
+    // The replay buffer goes first, so that the file or stream joins an encoder that is already at work.
+    let warm: i64 = 0
     while !done && !bad {
         media.Host.wait_until(media.Host.now() + 10000000i64)
         while l.next_event() is .Some(ev) {
@@ -279,10 +280,14 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
             }
         }
         let now = media.Host.now()
-        if !started && (live || now - t0 > 3000000000i64) {
+        if o.replay > 0u32 && warm == 0i64 && (live || now - t0 > 3000000000i64) {
+            warm = now
+            l.send(.Replay { seconds: o.replay })
+        }
+        if !started && (if o.replay > 0u32 { warm > 0i64 && ready && now - warm > 1000000000i64 } else { live || now - t0 > 3000000000i64 }) {
             started = true
             begun = now
-            if o.air { l.send(.StartStream { url: o.out.clone(), key: o.key.clone() }) } else { l.send(.StartFile { path: o.out.clone(), container: o.container }) }
+            if o.air { if is_twitch(o.out) { l.send(.Format { f: for_twitch(f) }) }; l.send(.StartStream { url: o.out.clone(), key: o.key.clone() }) } else { l.send(.StartFile { path: o.out.clone(), container: o.container }) }
         }
         if !started { continue }
         if !timed {

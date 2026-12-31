@@ -258,7 +258,11 @@ pub fn for_twitch(f: engine.Format) -> engine.Format {
     engine.Format { video_kbps: std.num.min(f.video_kbps, TWITCH_VIDEO), audio_kbps: std.num.min(f.audio_kbps, TWITCH_AUDIO), ..f }
 }
 
-pub fn is_twitch(url: str) -> bool { url.lower().contains("twitch.tv") }
+/// Twitch hands out servers under both names.
+pub fn is_twitch(url: str) -> bool {
+    let u = url.lower()
+    u.contains("twitch.tv") || u.contains("contribute.live-video.net")
+}
 
 /// The format for a stream to the chosen service. Recordings alone keep the full quality.
 pub fn App.air_format(a: App) -> engine.Format { if is_twitch(a.set.stream_url) { for_twitch(a.format()) } else { a.format() } }

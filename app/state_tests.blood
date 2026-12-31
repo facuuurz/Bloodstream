@@ -122,8 +122,10 @@ test "Twitch gets what it accepts and a recording alone keeps its quality" {
     go(mut a, .SetKbps(12000))
     // The address counts, not the button.
     a.set.service = .Custom
-    a.set.stream_url = "rtmp://eze01.contribute.live-video.net/app"
+    a.set.stream_url = "rtmps://a.rtmps.youtube.com:443/live2"
     assert a.air_format() == a.format()
+    a.set.stream_url = "rtmp://eze01.contribute.live-video.net/app"
+    assert a.air_format().video_kbps == 6000
     a.set.stream_url = "rtmps://LIVE.Twitch.TV/app"
     assert a.air_format().video_kbps == 6000
 }
