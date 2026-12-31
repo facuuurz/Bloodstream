@@ -64,4 +64,4 @@ These have code and, where possible, partial checks, but nobody has seen them wo
 4. `python tools/ci/sync.py "Bloodstream.exe" out` plays flashes with beeps, records them and prints how far sound and picture are apart. It needs Python and FFmpeg.
 5. Add the webcam, a second monitor and a window; cover the window with another.
 
-Streaming was only ever tested against servers on the same machine. Nothing was broadcast to Twitch or YouTube.
+The automated tests stream only to servers on the same machine. On 31 December 2026 the owner of the AMD PC streamed to YouTube with 0.1.2 and reports that it worked. Twitch has not been tried.
