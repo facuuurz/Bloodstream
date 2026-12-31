@@ -1,0 +1,146 @@
+namespace mux
+
+const SPS_A: [u8; 5] = [0x67u8, 0x42, 0xc0, 0x1e, 0xd9]
+const PPS_A: [u8; 3] = [0x68u8, 0xcb, 0x83]
+/// Another encode: High profile, other picture parameters.
+const SPS_B: [u8; 6] = [0x67u8, 0x64, 0x00, 0x1f, 0xac, 0xd9]
+const PPS_B: [u8; 3] = [0x68u8, 0xeb, 0xe3]
+/// Picture parameter set number 1 (Exp-Golomb 010), next to number 0.
+const PPS_ONE: [u8; 2] = [0x68u8, 0x5b]
+const IDR: [u8; 3] = [0x65u8, 0x88, 0x84]
+const DELTA: [u8; 3] = [0x41u8, 0x9a, 0x02]
+
+fn unit(nals: [[u8]]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in nals { out.push_bytes([0u8, 0, 0, 1]); out.push_bytes(n) }
+    out
+}
+
+fn fresh() -> Assembler { Assembler.new(1280, 720, 30, 1) }
+
+fn described_by(a: Assembler, sps: [u8], pps: [u8]) -> bool {
+    let .Some(v) = a.info() else { return false }
+    std.bytes.eq(v.sps, sps) && std.bytes.eq(v.pps, pps)
+}
+
+test "a header that contradicts the video loses to the sets inside the video" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    a.describe(unit([SPS_B, PPS_B]))
+    assert a.feed(unit([SPS_A, PPS_A, IDR]), mut out) == Access { picture: true, key: true, changed: true }
+    assert described_by(a, SPS_A, PPS_A)
+    assert std.bytes.eq(out, b"\x00\x00\x00\x03\x65\x88\x84")
+}
+
+test "a new header does not replace sets that the video goes on repeating" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    let _ = a.feed(unit([SPS_A, PPS_A, IDR]), mut out)
+    a.describe(unit([SPS_B, PPS_B]))
+    assert a.feed(unit([SPS_A, PPS_A, IDR]), mut out) == Access { picture: true, key: true, changed: false }
+    assert described_by(a, SPS_A, PPS_A)
+}
+
+test "repeated sets change nothing and stay out of the data" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    let _ = a.feed(unit([SPS_A, PPS_A, IDR]), mut out)
+    for _ in 0..3 {
+        assert a.feed(unit([DELTA]), mut out) == Access { picture: true, key: false, changed: false }
+        assert a.feed(unit([SPS_A, PPS_A, IDR]), mut out) == Access { picture: true, key: true, changed: false }
+        assert out.len() == 7
+    }
+}
+
+test "sets that change at a key frame describe the stream from there on" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    let _ = a.feed(unit([SPS_A, PPS_A, IDR]), mut out)
+    assert a.feed(unit([SPS_B, PPS_B, IDR]), mut out) == Access { picture: true, key: true, changed: true }
+    assert described_by(a, SPS_B, PPS_B)
+    assert out.len() == 7
+}
+
+test "sets that change between key frames stay in the video until the next one" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    let _ = a.feed(unit([SPS_A, PPS_A, IDR]), mut out)
+    assert a.feed(unit([PPS_B, DELTA]), mut out) == Access { picture: true, key: false, changed: false }
+    assert std.bytes.eq(out, b"\x00\x00\x00\x03\x68\xeb\xe3\x00\x00\x00\x03\x41\x9a\x02")
+    assert described_by(a, SPS_A, PPS_A)
+    assert a.feed(unit([IDR]), mut out).changed
+    assert described_by(a, SPS_A, PPS_B)
+}
+
+test "without sets in the video the header describes it, and is read again after a format change" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    a.describe(unit([SPS_A, PPS_A]))
+    assert a.feed(unit([IDR]), mut out) == Access { picture: true, key: true, changed: true }
+    assert described_by(a, SPS_A, PPS_A)
+    assert !a.feed(unit([IDR]), mut out).changed
+    a.describe(unit([SPS_B, PPS_B]))
+    assert !a.feed(unit([DELTA]), mut out).changed
+    assert a.feed(unit([IDR]), mut out).changed
+    assert described_by(a, SPS_B, PPS_B)
+}
+
+test "the video may bring one set and the header the other" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    a.describe(unit([SPS_A, PPS_B]))
+    assert a.feed(unit([PPS_A, IDR]), mut out).key
+    assert described_by(a, SPS_A, PPS_A)
+}
+
+test "an IDR picture is a key frame, whatever the driver says, and a stream without a description has none" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    assert a.feed(unit([IDR]), mut out) == Access { picture: true, key: false, changed: false }
+    assert a.info().is_none()
+    assert a.feed(unit([DELTA]), mut out).key == false
+    assert a.feed(unit([SPS_A, PPS_A, IDR]), mut out).key
+    assert a.feed(unit([DELTA]), mut out).key == false
+}
+
+test "sets sent on their own are no picture and count for the next one" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    assert a.feed(unit([SPS_A, PPS_A]), mut out) == Access {}
+    assert out.is_empty()
+    assert a.feed(unit([IDR]), mut out) == Access { picture: true, key: true, changed: true }
+    assert described_by(a, SPS_A, PPS_A)
+}
+
+test "every set of a stream that uses several reaches the decoder record" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    let _ = a.feed(unit([SPS_A, PPS_A, PPS_ONE, IDR]), mut out)
+    let .Some(v) = a.info() else { assert false; return }
+    assert std.bytes.eq(avcc_record(v), b"\x01\x42\xc0\x1e\xff\xe1\x00\x05\x67\x42\xc0\x1e\xd9\x02\x00\x03\x68\xcb\x83\x00\x02\x68\x5b")
+    assert !a.feed(unit([SPS_A, PPS_A, PPS_ONE, IDR]), mut out).changed
+}
+
+test "a packet goes back to Annex B with the sets before a key frame" {
+    let a = fresh()
+    let packed: Vec<u8> = []
+    let back: Vec<u8> = []
+    let _ = a.feed(unit([SPS_A, PPS_A, IDR]), mut packed)
+    let .Some(v) = a.info() else { assert false; return }
+    avcc_to_annexb(v, true, packed, mut back)
+    assert std.bytes.eq(back, unit([SPS_A, PPS_A, IDR]))
+    avcc_to_annexb(v, false, packed, mut back)
+    assert std.bytes.eq(back, unit([IDR]))
+}
+
+test "assembling ordinary units into a warm buffer allocates nothing" {
+    let a = fresh()
+    let out: Vec<u8> = []
+    let key = unit([SPS_A, PPS_A, IDR])
+    let delta = unit([DELTA])
+    let _ = a.feed(key, mut out)
+    let _ = a.feed(delta, mut out)
+    let before = std.perf.heap_allocs()
+    for _ in 0..100 { let _ = a.feed(delta, mut out) }
+    assert std.perf.heap_allocs() == before
+}

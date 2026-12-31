@@ -1,5 +1,6 @@
 namespace mux
 
+priv const NAL_IDR: u8 = 5
 priv const NAL_SPS: u8 = 7
 priv const NAL_PPS: u8 = 8
 priv const NAL_AUD: u8 = 9
@@ -68,17 +69,30 @@ pub fn annexb_to_avcc(data: [u8], mut out: Vec<u8>) {
 pub fn avcc_record(v: mux.VideoInfo) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(v.sps.len() + v.pps.len() + 16)
     let profile = v.sps[1]
-    out.push_bytes([1u8, profile, v.sps[2], v.sps[3], 0xff, 0xe1])
-    out.push_u16_be(v.sps.len().to_u16())
-    out.push_bytes(v.sps)
-    out.push_byte(1)
-    out.push_u16_be(v.pps.len().to_u16())
-    out.push_bytes(v.pps)
+    out.push_bytes([1u8, profile, v.sps[2], v.sps[3], 0xff])
+    push_sets(v, NAL_SPS, 0xe0, mut out)
+    push_sets(v, NAL_PPS, 0, mut out)
     if profile != 66 && profile != 77 && profile != 88 {
         let format = SpsFormat.read(v.sps)
         out.push_bytes([0xfcu8 | format.chroma, 0xf8u8 | format.luma_depth, 0xf8u8 | format.chroma_depth, 0])
     }
     out
+}
+
+/// Every set of one kind: how many there are, then each with its length.
+priv fn push_sets(v: VideoInfo, kind: u8, reserved: u8, mut out: Vec<u8>) {
+    let first: [u8] = if kind == NAL_SPS { v.sps } else { v.pps }
+    let n = 1u8
+    for set in v.more { if set[0] & 31 == kind { n += 1 } }
+    out.push_byte(reserved | n)
+    out.push_u16_be(first.len().to_u16())
+    out.push_bytes(first)
+    for set in v.more {
+        if set[0] & 31 == kind {
+            out.push_u16_be(set.len().to_u16())
+            out.push_bytes(set)
+        }
+    }
 }
 
 /// The SPS fields that only high profiles carry. Depths are bits above 8.
@@ -118,4 +132,10 @@ priv fn SpsBits.golomb(mut b: SpsBits, nal: [u8]) -> u64 {
     let value = 1u64
     for _ in 0..zeros { value = (value << 1) | b.bit(nal) }
     value - 1
+}
+
+/// The number a parameter set carries, which is how pictures refer to it. A new set replaces the one it shares it with.
+priv fn set_id(nal: [u8]) -> u64 {
+    let bits = SpsBits { at: if nal[0] & 31 == NAL_SPS { 32 } else { 8 }, end: nal.len() * 8 }
+    bits.golomb(nal)
 }
