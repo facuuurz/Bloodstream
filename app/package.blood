@@ -1,6 +1,6 @@
 Package {
     name: "app"
-    version: "0.1.0"
+    version: "0.1.2"
     entry: "app.main"
     caps: [.Fs, .Net, .Clock, .Env, .Stdio, .Process, .Scheduler]
     deps: [

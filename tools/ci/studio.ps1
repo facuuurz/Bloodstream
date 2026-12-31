@@ -51,6 +51,12 @@ Drag 600 300 520 260; Shot "ui-4-drag"
 Click ($W - 27) 23; Shot "ui-5-settings"
 [System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 2600
 Click ($W - 150) ($dock + 14 + 19); Start-Sleep 3; Shot "ui-6-saved"
+# Settings > Video > Test my PC, then the report goes to the clipboard.
+Click ($W - 27) 23; Click ($W / 2 - 196) ($Ht / 2 - 156); Shot "ui-6-video"
+Click ($W / 2 - 242) ($Ht / 2 + 142); Start-Sleep 12; Shot "ui-6-report"
+Click ($W / 2 - 292) ($Ht / 2 + 233); $report = [System.Windows.Forms.Clipboard]::GetText(); $report
+if ($report -notmatch "PASSED  H264 Encoder MFT") { throw "Test my PC gave no report" }
+[System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Milliseconds 2600
 # A picture through the Windows file dialog, then a text typed on the keyboard.
 $pic = "$env:BLOOD_OBS_HOME\foto.png"; Copy-Item assets/logo.png $pic
 Click 322 ($dock + 19); Click ($W / 2) ($Ht / 2 - 141 + 46 * 4); Start-Sleep 3; Shot "ui-7-dialog"

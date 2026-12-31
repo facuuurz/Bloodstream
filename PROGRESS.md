@@ -2,16 +2,16 @@
 
 | Area | State |
 |---|---|
-| Capture, compositor, recording, pause, replay | Works; checked on Windows by CI |
+| Capture, compositor, recording, pause, replay | Works; checked on Windows by CI, also through Media Foundation |
+| Choice of encoder | Each one is tried and its video decoded before use; checked with encoders that fail on purpose |
 | Scenes, sources, properties, regions, collections, undo | Works; checked by unit tests and by driving the window |
 | Mixer and filters | Works; device sound not checked on Windows (CI has no sound card) |
 | RTMP, RTMPS, reconnection | Works against local servers; never tried with Twitch or YouTube |
-| Real PC | Opened on one Windows 11 PC with an AMD card: preview at 60 of 60 fps, 4% CPU, AMD's encoder selected. Recordings there have not been checked yet |
+| Real PC | Opened on one Windows 11 PC with an AMD card: preview at 60 of 60 fps, 4% CPU, AMD's encoder selected. Recordings there had no picture. 0.1.2 is meant to repair that; not confirmed |
 | NVIDIA and Intel encoders, webcams, several monitors | Written, never seen on hardware |
-| Everything under "Unreleased" in the [changelog](CHANGELOG.md) | Tested on Linux; needs a Windows run |
 
 ## Next release
 
-1. Run the CI workflow on `main`.
-2. When it is green, move "Unreleased" in the changelog to a version, build the archive and replace `release/`.
-3. Push a tag such as `v0.1.1`: the release workflow builds, checks and publishes it.
+1. Get the report of `Bloodstream.exe doctor` from PCs with AMD, NVIDIA and Intel cards.
+2. Run the CI workflow. When it is green, move "Unreleased" in the changelog to a version, and update the version in every `package.blood`, `app/headless.blood` and `ci.yml`, and the text in `tools/release/NOTES.md`.
+3. Push a tag such as `v0.1.3`: the release workflow builds, checks and publishes it.

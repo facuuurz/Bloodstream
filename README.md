@@ -53,17 +53,20 @@ From the extracted folder, open PowerShell and run the following commands.
 ```powershell
 & "./Bloodstream.exe" record clip.mp4 --seconds 10 --size 1920x1080 --fps 60 | Out-Host
 & "./Bloodstream.exe" devices | Out-Host
+& "./Bloodstream.exe" doctor | Out-Host
 ```
+
+`doctor` tries every video encoder of the PC and saves a report, `bloodstream-doctor.txt`, without keys, addresses or window names. Please attach it when you report a problem.
 
 `| Out-Host` makes PowerShell wait for the program to finish.
 
 ## How it is built
 
-About 9,300 lines of Blood hold the editor, engine, audio chain, containers, RTMP client and interface. About 1,800 lines of C call the Windows APIs Blood cannot reach yet: capture, Direct3D 11, Media Foundation, WASAPI. [ARCHITECTURE.md](ARCHITECTURE.md) explains the split.
+About 10,300 lines of Blood hold the editor, engine, audio chain, containers, RTMP client and interface. About 2,200 lines of C call the Windows APIs Blood cannot reach yet: capture, Direct3D 11, Media Foundation, WASAPI. [ARCHITECTURE.md](ARCHITECTURE.md) explains the split.
 
 ## Known limits
 
-- Hardware encoding (NVENC, AMF, Quick Sync) goes through Windows and has never been seen working on a real card. The status bar names the encoder in use.
+- Hardware encoding (NVENC, AMF, Quick Sync) goes through Windows and has never been seen working on a real card. In 0.1.1 a PC with an AMD card recorded sound without picture. 0.1.2 tests each encoder before using it and falls back to another; that is not confirmed on AMD, NVIDIA or Intel cards yet.
 - The author tested the microphone, webcam and live streaming on the previous Windows 11 build. The MVP was tested on Windows Server with local streaming endpoints. Check your devices before going live.
 - No HDR, no game capture for exclusive full screen, no browser source, no plug-ins.
 - Blood is a pre-alpha language, pinned here to version 0.0.26.

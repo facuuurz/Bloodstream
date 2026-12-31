@@ -7,7 +7,7 @@ $failed = @()
 $mover = Start-Process pwsh -ArgumentList '-NoProfile','-File',"$PSScriptRoot/mover.ps1" -PassThru
 Start-Sleep 4
 
-function Test-Recording($name, $argsList, $w, $h, $fps, $seconds, $codecAudio = "aac") {
+function Test-Recording($name, $argsList, $w, $h, $fps, $seconds, $codecAudio = "aac", $slack = 1.0) {
   "=== $name"
   $out = "out/$name"
   & $exe record $out @argsList 2>&1 | Tee-Object "out/$name.log"
@@ -23,7 +23,7 @@ function Test-Recording($name, $argsList, $w, $h, $fps, $seconds, $codecAudio = 
   "video $($v.codec_name) $($v.profile) $($v.width)x$($v.height) $($v.avg_frame_rate) frames $($v.nb_read_frames) distinct $uniq | audio $($a.codec_name) $($a.sample_rate) frames $($a.nb_read_frames) | $dur s | black $dark of $($luma.Count)"
   if ($v.codec_name -ne "h264" -or $v.width -ne $w -or $v.height -ne $h) { $script:failed += "$name wrong video format" }
   if (-not $a) { $script:failed += "$name has no audio track" }
-  if ([math]::Abs($dur - $seconds) -gt 1.0) { $script:failed += "$name lasts $dur s, expected $seconds" }
+  if ([math]::Abs($dur - $seconds) -gt $slack) { $script:failed += "$name lasts $dur s, expected $seconds" }
   if ($uniq -lt 5) { $script:failed += "$name has only $uniq distinct frames" }
   if ($err.Trim()) { $script:failed += "$name decode errors: $err" }
   if (-not $luma.Count -or $dark) { $script:failed += "$name has $dark black frames of $($luma.Count)" }
@@ -65,7 +65,10 @@ function Test-Fault($fault, $name, $say, $argsList = @()) {
 Test-Fault "header" "fault-header.mp4" "encoder\tFaulty encoder"
 Test-Fault "header" "fault-header.mkv" "encoder\tFaulty encoder" @("--container","mkv")
 Test-Fault "header" "fault-header-frag.mp4" "encoder\tFaulty encoder" @("--container","fmp4")
-Test-Fault "nokey" "fault-nokey.mp4" "encoder\tFaulty encoder" @("--replay","15")
+Test-Fault "nokey" "fault-nokey.mp4" "encoder\tFaulty encoder"
+# A file that joins a running encoder which ignores requests has to wait for its next key frame, two seconds at most.
+"=== fault-nokey while the encoder is at work"
+$env:BLOOD_OBS_FAULT = "nokey"; Test-Recording "fault-nokey-running.mp4" @("--seconds","5","--replay","15") 1280 720 30 4 "aac" 1.2; $env:BLOOD_OBS_FAULT = ""
 Test-Fault "bare" "fault-bare.mp4" "encoder\tFaulty encoder"
 Test-Fault "black" "fault-black.mp4" "warning\tUsing .*come out black"
 Test-Fault "silent" "fault-silent.mp4" "warning\tUsing .*delivered no video"
