@@ -64,12 +64,14 @@ On 29 December 2026 the 0.1.0 download opened on one Windows 11 PC with an AMD c
 
 On 31 December 2026 the owner of that PC (Radeon Graphics, driver 32.0.21042.1001, Windows build 26300) ran 0.1.2: recordings have their picture, and `doctor` passes AMD's encoder at 720p30 and 1080p60 with 14 of 14 pictures right. It also shows the cause: the driver's header announces picture order type 2 and its video uses type 0. Those headers are now a unit test.
 
+The same day the owner ran the 0.1.3 candidate from [this CI run](https://github.com/facuuurz/Bloodstream/actions/runs/53055967348) on a Windows 11 PC with an AMD card. With two displays and a window as sources it recorded at 60 of 60 fps with 0 dropped, 9% CPU and AMD's encoder. The captured window was closed during the recording: the studio showed the amber "That window is not open" and kept recording. The owner reports that the file has good picture and sound. It was a short recording. Microsoft Defender did not stop this download, while it blocks 0.1.2 as `Trojan:Win32/Wacatac.H!ml`; that detection was reported to Microsoft as a mistake on 31 December and has no answer yet.
+
 These have code and, where possible, partial checks, but nobody has seen them work on hardware:
 
 - NVENC or Quick Sync encoding, and long recordings with AMF
-- Desktop audio (a check through Wine confirmed microphone capture levels only)
+- Microphones on Windows itself (a check through Wine confirmed capture levels), and desktop audio beyond the short recording above
 - Webcams
-- More than one monitor, HDR
+- Unplugging a monitor while it is captured, HDR
 - Long sessions at 1080p60
 
 ### Still to be done on hardware
@@ -78,7 +80,7 @@ These have code and, where possible, partial checks, but nobody has seen them wo
 |---|---|---|---|---|
 | Issue #2 | Core i5-3330 or any processor without AVX2, Windows 10 | Extract the zip, run `Diagnose.cmd`, record a minute, play it | `starts: yes`; picture and sound | `bloodstream-diagnosis.txt`, the clip, output of `ffprobe` |
 | NVENC, Quick Sync | NVIDIA card; Intel graphics | `doctor`, then a minute at 1080p60 | PASSED; 60 of 60 fps, 0 dropped | the report |
-| Lost window | Windows 11, a browser with two windows | Capture one, close it | Amber "That window is not open"; never the other one | a recording of it |
+| Lost window, with another of the same program open | Windows 11, a browser with two windows | Capture one, close it | Amber "That window is not open"; never the other one | a recording of it |
 | Lost display | Two displays | Capture the second, unplug it, plug it in | "This display is not connected", then the picture again | a recording of it |
 | Taken shortcut | Any PC with a program that registers one | Assign the same one for other programs | Refused, the old one stays | a screenshot |
 | Twitch test | A Twitch account | Test before going live, with the channel page open elsewhere | "Twitch accepted the key"; the channel stays offline | the panel and inspector.twitch.tv |
