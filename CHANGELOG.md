@@ -2,7 +2,7 @@
 
 ## 0.1.2 (2026-12-31)
 
-Recordings that had sound and no picture, and streams that had neither. **Not confirmed on AMD, NVIDIA or Intel cards yet**: it was tested on Windows without a graphics card, with encoders made to fail on purpose.
+Recordings that had sound and no picture, and streams that had neither. The cause was AMD's driver: the header it gives says picture order type 2 and its video uses type 0, so players could not read the pictures. **Confirmed on one PC with an AMD Radeon; not on NVIDIA or Intel cards yet.**
 
 - SPS and PPS now come from the video itself. Before, the header that the driver gives had priority and the ones in the video were thrown away; when the two disagree, the file plays its sound over a black or broken picture
 - A key frame is one that holds an IDR picture, whatever the driver says. Before, a driver that marks none left a stream "Live" at 0 kb/s, without picture or sound, whenever the encoder was already at work

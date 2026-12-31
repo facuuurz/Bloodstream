@@ -43,11 +43,13 @@ Wine runs the Windows build too, with Direct3D 11 in software: `probe` confirmed
 
 ## 3. Real hardware: **barely started**
 
-On 29 December 2026 the 0.1.0 download opened on one Windows 11 PC with an AMD card and 125% display scaling: the preview ran at 60 of 60 fps with 0 dropped and 4% CPU, and AMD's encoder was selected. A recording made there later had sound and no picture, and a stream had neither. 0.1.2 repairs every cause found in the code, but **nobody has confirmed it on that PC or on any other card**.
+On 29 December 2026 the 0.1.0 download opened on one Windows 11 PC with an AMD card and 125% display scaling: the preview ran at 60 of 60 fps with 0 dropped and 4% CPU, and AMD's encoder was selected. A recording made there with 0.1.1 had sound and no picture, and a stream had neither.
+
+On 31 December 2026 the owner of that PC (Radeon Graphics, driver 32.0.21042.1001, Windows build 26300) ran 0.1.2: recordings have their picture, and `doctor` passes AMD's encoder at 720p30 and 1080p60 with 14 of 14 pictures right. It also shows the cause: the driver's header announces picture order type 2 and its video uses type 0. Those headers are now a unit test.
 
 These have code and, where possible, partial checks, but nobody has seen them work on hardware:
 
-- NVENC, AMF or Quick Sync encoding
+- NVENC or Quick Sync encoding, and long recordings with AMF
 - Desktop audio (a check through Wine confirmed microphone capture levels only)
 - Webcams
 - More than one monitor, HDR
