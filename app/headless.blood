@@ -98,7 +98,7 @@ fn print(s: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out("$s\n
 
 fn devices() -> u8 needs { std.sys.Stdio, media.Host } {
     let _ = media.Host.open(0u32)
-    let kinds: [(str, media.List); 7] = [("gpu", .Gpu), ("monitor", .Monitors), ("window", .Windows), ("webcam", .Webcams), ("microphone", .Mics), ("speaker", .Speakers), ("encoder", .Encoders)]
+    let kinds: [(str, media.List); 8] = [("processor", .Cpu), ("gpu", .Gpu), ("monitor", .Monitors), ("window", .Windows), ("webcam", .Webcams), ("microphone", .Mics), ("speaker", .Speakers), ("encoder", .Encoders)]
     for k in kinds {
         for d in media.list(k.1) { print("${k.0}\t${d.id}\t${d.name}\t${d.w}x${d.h}\t${d.extra}") }
     }

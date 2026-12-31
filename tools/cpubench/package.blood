@@ -1,0 +1,8 @@
+/// Times the audio chain and the container code, and prints samples, to compare builds for different processors.
+Package {
+    name: "cpubench"
+    version: "0.1.2"
+    entry: "cpubench.main"
+    deps: [Dep { name: "dsp" }, Dep { name: "mux" }]
+    caps: [.Stdio, .Clock]
+}

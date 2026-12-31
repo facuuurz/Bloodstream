@@ -1,5 +1,6 @@
 // Clock, errors, enumeration, process statistics, pointer state and the credential store.
 #include "host.h"
+#include "cpu.h"
 #include <combaseapi.h>
 #include <dwmapi.h>
 #include <psapi.h>
@@ -129,6 +130,7 @@ size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
         text_add(&t, "%s\t%s\t0\t0\t0\t0\tdriver %s, Windows %lu.%lu.%lu\n", G.software ? "software" : "hardware", G.name, G.driver[0] ? G.driver : "unknown", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
         break;
     }
+    case BOBS_LIST_CPU: { char row[256]; cpu_row(row, sizeof row); text_add(&t, "%s", row); break; }
     default: list_media_devices(what, &t); break;
     }
     size_t n = copy_out(t.p ? t.p : "", t.n, out, cap);

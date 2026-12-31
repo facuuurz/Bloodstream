@@ -27,6 +27,14 @@ fn agreement(v: Verdict) -> str {
 
 fn or_none(s: str) -> str { if s.is_empty() { "none" } else { s.clone() } }
 
+/// The processor, and which route through the program it takes. There is one route and no AVX in it, so the reason is
+/// the same everywhere: what a faster one would gain was measured and is not worth a second copy (BENCHMARKS.md).
+fn processor(c: media.Device) -> [str; 2] {
+    let route = if c.id == "x86-64" { "the common one, for every x86-64 processor; AVX, AVX2 and BMI are not used" }
+        else { "built for ${c.id} only; it does not start on processors without it" }
+    ["processor: ${c.name} (${if c.extra.is_empty() { "features unknown" } else { c.extra.clone() }})", "code route: $route"]
+}
+
 /// Writes the packets of a trial as a recording would and lets Windows open it.
 fn play_back(keep: Vec<mux.Packet>, info: Option<mux.VideoInfo>, scratch: str) -> str needs { media.Host, std.sys.Fs } {
     if keep.is_empty() || info.is_none() { return "nothing to write" }
@@ -51,6 +59,7 @@ fn play_back(keep: Vec<mux.Packet>, info: Option<mux.VideoInfo>, scratch: str) -
 pub fn doctor(version: str, scratch: str) -> Report needs { media.Host, std.sys.Fs } {
     let r = Report {}
     r.line("Bloodstream $version doctor")
+    for c in media.list(.Cpu) { for s in processor(c) { r.line(s) } }
     for g in media.list(.Gpu) { r.line("graphics: ${g.name} (${g.id}${if g.extra.is_empty() { "" } else { ", ${g.extra}" }})") }
     let rows = media.list(.Encoders)
     if rows.is_empty() { r.line("encoders: none. The N editions of Windows need the Media Feature Pack") }

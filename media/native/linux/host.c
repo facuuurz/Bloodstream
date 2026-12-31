@@ -32,6 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "bobs.h"
+#include "cpu.h"
 #include "diag.h"
 
 #define MAX_SRC 64
@@ -67,6 +68,7 @@ size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
     else if (what == BOBS_LIST_WEBCAMS) n = (size_t)snprintf(b, sizeof b, "pattern\tTest pattern (development)\n");
     else if (what == BOBS_LIST_ENCODERS) n = (size_t)snprintf(b, sizeof b, "%ssoftware\tx264 (development)\n", fault_extra() ? "hardware\t" FAULT_NAME "\n" : "");
     else if (what == BOBS_LIST_GPU) n = (size_t)snprintf(b, sizeof b, "software\tCPU compositor (development)\n");
+    else if (what == BOBS_LIST_CPU) n = cpu_row(b, sizeof b);
     return copy_out(b, n, out, cap);
 }
 void bobs_stats_read(const uint8_t *dir, size_t n, bobs_stats *o) {
