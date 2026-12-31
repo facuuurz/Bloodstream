@@ -6,7 +6,7 @@
 | Choice of encoder | Each one is tried and its video decoded before use; checked with encoders that fail on purpose |
 | Scenes, sources, properties, regions, collections, undo | Works; checked by unit tests and by driving the window |
 | Mixer and filters | Works; device sound not checked on Windows (CI has no sound card) |
-| RTMP, RTMPS, reconnection | Works against local servers; never tried with Twitch or YouTube |
+| RTMP, RTMPS, reconnection | Works against local servers, and with YouTube on one PC; never tried with Twitch |
 | Real PC | Opened on one Windows 11 PC with an AMD card: preview at 60 of 60 fps, 4% CPU, AMD's encoder selected. Recordings there had no picture until 0.1.2, which its owner confirms |
 | NVIDIA and Intel encoders, webcams, several monitors | Written, never seen on hardware |
 
