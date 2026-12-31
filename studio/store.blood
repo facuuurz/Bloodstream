@@ -524,6 +524,25 @@ priv fn repair_item(mut it: Item) {
 
 @derive(Copy, Eq) pub enum StreamService { Twitch, YouTube, Custom }
 
+/// A named set of output choices. The one in use is also what `Settings` holds, and follows every change to it.
+@derive(Eq)
+pub struct Profile {
+    name: str
+    container: Container = .Mp4
+    fps: u32 = 60
+    out_w: u32 = 1920
+    out_h: u32 = 1080
+    video_kbps: u32 = 12000
+    audio_kbps: u32 = 192
+    encoder: str = ""
+    air_h: u32 = 0
+    air_kbps: u32 = 0
+    /// Turns the canvas upright.
+    vertical: bool = false
+}
+
+pub const MAX_PROFILES: u64 = 12
+
 /// Output preferences, separate from projects. The stream key is a secret and is never part of this:
 /// `stream_url` is the server address alone.
 @derive(Eq)
@@ -539,6 +558,15 @@ pub struct Settings {
     audio_kbps: u32 = 192
     /// Encoder name; `""` picks the best one available.
     encoder: str = ""
+    /// Height and bitrate of streams; 0 means the same as recordings.
+    air_h: u32 = 0
+    air_kbps: u32 = 0
+    profiles: Vec<Profile> = []
+    /// The profile in use, a place in `profiles`.
+    profile: u64 = 0
+    shortcuts: Shortcuts = Shortcuts.default()
+    /// Whether the first steps were shown.
+    welcomed: bool = false
     /// Length of the replay buffer in seconds: 0 (off), 15, 30 or 60.
     replay_s: u32 = 0
     cursor_fx: bool = true
@@ -554,7 +582,64 @@ pub struct Settings {
     stream_url: str = "rtmp://live.twitch.tv/app"
 }
 
-pub fn Settings.default() -> Settings { Settings {} }
+pub fn Settings.default() -> Settings { let s = Settings {}; s.repair(); s }
+
+/// The choices in use as a profile called `name`.
+priv fn Settings.snapshot(s: Settings, name: str, vertical: bool) -> Profile {
+    Profile { name: name.clone(), container: s.container, fps: s.fps, out_w: s.out_w, out_h: s.out_h, video_kbps: s.video_kbps, audio_kbps: s.audio_kbps, encoder: s.encoder.clone(), air_h: s.air_h, air_kbps: s.air_kbps, vertical }
+}
+
+/// Writes the choices in use into their profile.
+pub fn Settings.keep(mut s: Settings, vertical: bool) {
+    if s.profile >= s.profiles.len() { return }
+    s.profiles[s.profile] = s.snapshot(s.profiles[s.profile].name, vertical)
+}
+
+/// Uses profile `i`.
+pub fn Settings.pick(mut s: Settings, i: u64) {
+    if i >= s.profiles.len() { return }
+    let p = s.profiles[i].clone()
+    s.profile = i
+    s.container = p.container
+    s.fps = p.fps
+    s.out_w = p.out_w
+    s.out_h = p.out_h
+    s.video_kbps = p.video_kbps
+    s.audio_kbps = p.audio_kbps
+    s.encoder = p.encoder.clone()
+    s.air_h = p.air_h
+    s.air_kbps = p.air_kbps
+    s.repair()
+}
+
+/// Adds a copy of the profile in use and uses it. False when there are too many.
+pub fn Settings.copy_profile(mut s: Settings) -> bool {
+    if s.profiles.len() >= MAX_PROFILES { return false }
+    let p = s.profiles[s.profile].clone()
+    let names = Names.new()
+    for q in s.profiles { let _ = names.claim(q.name, "Profile") }
+    p.name = names.claim(p.name, "Profile")
+    s.profiles.push(move p)
+    s.profile = s.profiles.len() - 1
+    true
+}
+
+pub fn Settings.rename_profile(mut s: Settings, name: str) -> bool {
+    let n = clean_name(name, 40)
+    if n.is_empty() { return false }
+    for i in 0..s.profiles.len() { if i != s.profile && s.profiles[i].name == n { return false } }
+    s.profiles[s.profile].name = n
+    true
+}
+
+/// Removes the profile in use and goes to the one before it. The last one stays.
+pub fn Settings.drop_profile(mut s: Settings) -> bool {
+    if s.profiles.len() < 2 { return false }
+    let _ = s.profiles.remove(s.profile) catch { std.NotFound {} => { return false } }
+    let to = if s.profile > 0 { s.profile - 1 } else { 0u64 }
+    s.pick(to)
+    true
+}
 
 priv fn container_name(c: Container) -> str {
     match c {
@@ -585,6 +670,39 @@ pub fn Settings.to_json(s: Settings) -> str {
     o.uint("video_kbps", s.video_kbps.to_u64())
     o.uint("audio_kbps", s.audio_kbps.to_u64())
     o.text("encoder", s.encoder)
+    o.uint("air_h", s.air_h.to_u64())
+    o.uint("air_kbps", s.air_kbps.to_u64())
+    o.key("profiles")
+    o.open("[")
+    for p in s.profiles {
+        o.next()
+        o.open("{")
+        o.text("name", p.name)
+        o.text("container", container_name(p.container))
+        o.uint("fps", p.fps.to_u64())
+        o.uint("out_w", p.out_w.to_u64())
+        o.uint("out_h", p.out_h.to_u64())
+        o.uint("video_kbps", p.video_kbps.to_u64())
+        o.uint("audio_kbps", p.audio_kbps.to_u64())
+        o.text("encoder", p.encoder)
+        o.uint("air_h", p.air_h.to_u64())
+        o.uint("air_kbps", p.air_kbps.to_u64())
+        o.flag("vertical", p.vertical)
+        o.close("}")
+    }
+    o.close("]")
+    o.uint("profile", s.profile)
+    o.key("shortcuts")
+    o.open("{")
+    for i in 0..ACTIONS {
+        o.key(action_key(i))
+        o.open("{")
+        o.text("window", s.shortcuts.at[i].local.text())
+        o.text("everywhere", s.shortcuts.at[i].global.text())
+        o.close("}")
+    }
+    o.close("}")
+    o.flag("welcomed", s.welcomed)
     o.uint("replay_s", s.replay_s.to_u64())
     o.flag("cursor_fx", s.cursor_fx)
     o.flag("zoom", s.zoom)
@@ -612,6 +730,11 @@ pub fn Settings.from_json(text: str) -> Result<Settings, StoreError> {
         video_kbps: get_u32(root, "video_kbps", d.video_kbps)
         audio_kbps: get_u32(root, "audio_kbps", d.audio_kbps)
         encoder: get_text(root, "encoder", d.encoder)
+        air_h: get_u32(root, "air_h", 0)
+        air_kbps: get_u32(root, "air_kbps", 0)
+        profile: get_id(root, "profile")
+        // A file without the field is from before the first steps existed: its owner knows the studio.
+        welcomed: get_flag(root, "welcomed", true)
         replay_s: get_u32(root, "replay_s", d.replay_s)
         cursor_fx: get_flag(root, "cursor_fx", d.cursor_fx)
         zoom: get_flag(root, "zoom", d.zoom)
@@ -621,16 +744,72 @@ pub fn Settings.from_json(text: str) -> Result<Settings, StoreError> {
         cloak: get_flag(root, "cloak", d.cloak)
         stream_url: get_text(root, "stream_url", d.stream_url)
     }
-    let container = get_text(root, "container", "")
-    for c in [Container.Mp4, .Mkv, .FragmentedMp4] { if container == container_name(c) { s.container = c } }
+    s.container = read_container(root)
+    if root.get("profiles") is .Some(list) {
+        let at = list.elems()
+        while at.next(list) is .Some(e) { if e.is_object() && s.profiles.len() < MAX_PROFILES { s.profiles.push(read_profile(e)) } }
+    }
+    if root.get("shortcuts") is .Some(n) { s.shortcuts = read_shortcuts(n) }
     let service = get_text(root, "service", "")
     for v in [StreamService.Twitch, .YouTube, .Custom] { if service == service_name(v) { s.service = v } }
     s.repair()
     .Ok(s)
 }
 
-/// Limits every number to what the encoders accept, taking the nearest supported frame rate and length.
+priv fn read_container(n: std.json.DocNode) -> Container {
+    let name = get_text(n, "container", "")
+    for c in [Container.Mp4, .Mkv, .FragmentedMp4] { if name == container_name(c) { return c } }
+    .Mp4
+}
+
+priv fn read_profile(n: std.json.DocNode) -> Profile {
+    Profile {
+        name: get_text(n, "name", ""), container: read_container(n), fps: get_u32(n, "fps", 60), out_w: get_u32(n, "out_w", 1920), out_h: get_u32(n, "out_h", 1080)
+        video_kbps: get_u32(n, "video_kbps", 12000), audio_kbps: get_u32(n, "audio_kbps", 192), encoder: get_text(n, "encoder", "")
+        air_h: get_u32(n, "air_h", 0), air_kbps: get_u32(n, "air_kbps", 0), vertical: get_flag(n, "vertical", false)
+    }
+}
+
+/// Missing rows get their standard chords; what makes no sense or is there twice gets none.
+priv fn read_shortcuts(n: std.json.DocNode) -> Shortcuts {
+    let s = Shortcuts { at: [Binding {}; 13] }
+    let d = Shortcuts.default()
+    for i in 0..ACTIONS {
+        let b = d.at[i]
+        if n.get(action_key(i)) is .Some(row) {
+            b.local = Chord.parse(get_text(row, "window", b.local.text())) ?? Chord.none()
+            b.global = Chord.parse(get_text(row, "everywhere", b.global.text())) ?? Chord.none()
+        }
+        let _ = s.assign(i, false, b.local)
+        let _ = s.assign(i, true, b.global)
+    }
+    s
+}
+
+priv fn repair_output(mut p: Profile) {
+    p.fps = nearest(p.fps, [24, 25, 30, 50, 60])
+    p.out_w = clean_side(p.out_w)
+    p.out_h = clean_side(p.out_h)
+    p.video_kbps = std.num.clamp(p.video_kbps, 200, 200000)
+    p.audio_kbps = std.num.clamp(p.audio_kbps, 64, 320)
+    if p.air_h > 0 { p.air_h = clean_side(p.air_h) }
+    if p.air_kbps > 0 { p.air_kbps = std.num.clamp(p.air_kbps, 200, 200000) }
+}
+
+/// Limits every number to what the encoders accept, taking the nearest supported frame rate and length. There is
+/// always at least one profile; settings from before profiles become the first of three.
 pub fn Settings.repair(mut s: Settings) {
+    if s.air_h > 0 { s.air_h = clean_side(s.air_h) }
+    if s.air_kbps > 0 { s.air_kbps = std.num.clamp(s.air_kbps, 200, 200000) }
+    if s.profiles.is_empty() {
+        s.profiles.push(s.snapshot("Recording", false))
+        s.profiles.push(Profile { name: "Streaming", video_kbps: 6000, audio_kbps: 160 })
+        s.profiles.push(Profile { name: "Vertical video", fps: 30, vertical: true })
+        s.profile = 0
+    }
+    let names = Names.new()
+    for p in mut s.profiles { p.name = names.claim(p.name, "Profile"); repair_output(mut p) }
+    if s.profile >= s.profiles.len() { s.profile = 0 }
     s.fps = nearest(s.fps, [24, 25, 30, 50, 60])
     s.replay_s = nearest(s.replay_s, [0, 15, 30, 60])
     s.out_w = clean_side(s.out_w)

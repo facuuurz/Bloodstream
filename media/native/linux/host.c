@@ -89,7 +89,7 @@ void bobs_input_read(bobs_input *o) {
     if (m & ControlMask) { o->keys[0] |= 1u << 17; o->keys[5] |= 1u << 2; }
     if (m & Mod1Mask) { o->keys[0] |= 1u << 18; o->keys[5] |= 1u << 4; }
     XQueryKeymap(d, keys);
-    for (int k = 8; k < 256; k++) if (keys[k / 8] & (1 << (k % 8))) { KeySym s = XLookupKeysym(&(XKeyEvent){ .type = KeyPress, .display = d, .keycode = (unsigned)k }, 0); if (s >= 'a' && s <= 'z') { int v = (int)s - 32; o->keys[v >> 5] |= 1u << (v & 31); } }
+    for (int k = 8; k < 256; k++) if (keys[k / 8] & (1 << (k % 8))) { KeySym s = XLookupKeysym(&(XKeyEvent){ .type = KeyPress, .display = d, .keycode = (unsigned)k }, 0); int v = s >= 'a' && s <= 'z' ? (int)s - 32 : s >= '0' && s <= '9' ? (int)s : s >= XK_F1 && s <= XK_F24 ? (int)(s - XK_F1) + 0x70 : 0; if (v) o->keys[v >> 5] |= 1u << (v & 31); }
 }
 static struct { char name[64]; uint8_t val[512]; size_t n; } g_secret[8]; // memory only
 int32_t bobs_secret_set(const uint8_t *name, size_t nn, const uint8_t *val, size_t vn) {
@@ -107,6 +107,7 @@ int32_t bobs_gpu_ok(void) { const char *f = getenv("BLOOD_OBS_LOSE_GPU"); return
 void bobs_console(void) {}
 void bobs_alert(const uint8_t *t, size_t n) { fprintf(stderr, "%.*s\n", (int)n, (const char *)t); }
 int32_t bobs_only_one(void) { return 1; }
+int32_t bobs_hotkey_free(uint32_t mods, uint32_t vk) { const char *t = getenv("BLOOD_OBS_TAKEN_KEY"); return !(t && (uint32_t)atoi(t) == vk && mods); } // tests name a key that is taken
 void bobs_cloak(uint32_t on) { (void)on; }
 void bobs_reveal(const uint8_t *p, size_t n) { (void)p; (void)n; }
 void bobs_launch(const uint8_t *p, size_t n) { (void)p; (void)n; }

@@ -30,14 +30,14 @@ fn vks_down(vks: [u32]) -> [u32; 8] {
 
 test "global shortcuts fire once per press and ignore AltGr" {
     let h = Hotkeys {}
-    assert h.poll(vks_down([])) is .None
-    assert h.poll(vks_down([0xA2u32, 0xA4u32])) is .None
-    assert h.poll(vks_down([0xA2u32, 0xA4u32, 0x52u32])) == Option<Hotkey>.Some(.Record)
-    assert h.poll(vks_down([0xA2u32, 0xA4u32, 0x52u32])) is .None
-    assert h.poll(vks_down([0xA2u32, 0xA4u32, 0x33u32])) == Option<Hotkey>.Some(.Scene(3u8))
+    assert h.poll(Shortcuts.default(), vks_down([])) is .None
+    assert h.poll(Shortcuts.default(), vks_down([0xA2u32, 0xA4u32])) is .None
+    assert h.poll(Shortcuts.default(), vks_down([0xA2u32, 0xA4u32, 0x52u32])) == Option<Hotkey>.Some(.Record)
+    assert h.poll(Shortcuts.default(), vks_down([0xA2u32, 0xA4u32, 0x52u32])) is .None
+    assert h.poll(Shortcuts.default(), vks_down([0xA2u32, 0xA4u32, 0x33u32])) == Option<Hotkey>.Some(.Scene(3u8))
     // AltGr + 2 types @ on Spanish keyboards.
-    assert h.poll(vks_down([0xA2u32, 0xA5u32, 0x32u32])) is .None
-    assert h.poll(vks_down([0xA2u32, 0x50u32])) is .None
+    assert h.poll(Shortcuts.default(), vks_down([0xA2u32, 0xA5u32, 0x32u32])) is .None
+    assert h.poll(Shortcuts.default(), vks_down([0xA2u32, 0x50u32])) is .None
 }
 
 test "a chroma key reaches the draw list and survives saving" {

@@ -8,6 +8,8 @@ enum Up {
     Header { v: mux.VideoInfo }
     /// A video frame the writer had to skip.
     Dropped
+    /// Connects without publishing and tells how it went.
+    Knock { url: str }
     Stop
     Quit
 }
@@ -220,7 +222,7 @@ fn publish(mut t: Target, ups: std.sync.Channel<Up>, events: std.sync.Channel<Ev
                 t.v = move v
             }
             .Dropped => { st.dropped += 1u64 }
-            .Start { .. } => {}
+            .Start { .. } | .Knock { .. } => {}
             .Stop => { goodbye(link, mut c, mut out); return false }
             .Quit => { goodbye(link, mut c, mut out); return true }
         } }
@@ -260,8 +262,28 @@ fn uplink_run(ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream
                 if on_air(move t, ups, events, stream) { return }
                 stream.with { mut s => s = Stream {} }
             }
+            .Knock { url } => {
+                let why = ""
+                try { knock(url)? } catch { Broken { why: said, .. } => { why = said } }
+                let _ = events.try_send(.Knocked { why })
+            }
             _ => {}
         }
+    }
+}
+
+/// Goes as far as a server that accepts the connection. The stream key is not part of it and nothing is published, so
+/// nobody can see anything and the key stays unproven.
+fn knock(url: str) needs { media.Host, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Broken } {
+    let .Some(u) = rtmp.parse_url(url) else { fail Broken { why: "that server address is not an rtmp:// or rtmps:// URL" } }
+    let link = Pipe.open(u)?
+    defer link.close()
+    let c = rtmp.Client.new(u.app, u.tc_url(), "", 8192u32)
+    let out: Vec<u8> = []
+    // From `Creating` on the client asks for a stream; that request is never sent.
+    while c.state() is .Handshake | .Connecting {
+        let _ = push_out(mut link, mut c, mut out)?
+        hear(mut link, mut c, true)?
     }
 }
 

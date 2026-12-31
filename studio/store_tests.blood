@@ -164,6 +164,7 @@ test "settings round trip" {
         audio_kbps: 128, encoder: "NVIDIA H.264", replay_s: 60, cursor_fx: false, zoom: true, keys: true
         service: .Custom, stream_url: "rtmp://example.test/live"
     }
+    other.repair()
     assert Settings.from_json(other.to_json()) == .Ok(other)
 }
 

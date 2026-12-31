@@ -142,6 +142,9 @@ fn run_engine(
                 if e.encoding || busy.load(.Acquire) != 0u64 { let _ = events.try_send(.Doctor { text: "Stop recording, streaming and the replay buffer first." }) }
                 else { let _ = events.try_send(.Doctor { text: doctor(version, scratch).text }) }
                 e.dirty = true
+            } else if c is .TryEncoder { f } {
+                let _ = events.try_send(e.try_out(f, busy.load(.Acquire) != 0u64))
+                e.dirty = true
             } else if e.apply(c, jobs) { quit = true }
         }
         if quit { break }
@@ -313,10 +316,22 @@ fn Engine.apply(mut e: Engine, c: Cmd, jobs: std.sync.Channel<Job>) -> bool need
             e.out.stream = false
             e.begin(jobs, .StopStream)
         }
-        .Doctor { .. } => {}
+        .Knock { url } => { let _ = jobs.send(.Knock { url: url.clone() }) }
+        .Doctor { .. } | .TryEncoder { .. } => {}
         .Quit => { return true }
     }
     false
+}
+
+/// Opens the encoder for `f` as a recording would, and closes it again.
+fn Engine.try_out(mut e: Engine, f: Format, busy: bool) -> Event needs { media.Host } {
+    if e.encoding { return .Tried { on: e.using.clone(), why: "" } }
+    if busy { return .Tried { on: "", why: "the encoder is still finishing. Try again in a moment" } }
+    if media.Host.canvas(e.p.canvas_w, e.p.canvas_h) != 0 { return .Tried { on: "", why: media.last_error() } }
+    let c = e.picker.open(f, e.p.canvas_w, e.p.canvas_h)
+    if !c.why.is_empty() { return .Tried { on: "", why: c.why.clone() } }
+    media.Host.enc_close()
+    .Tried { on: c.on.clone(), why: "" }
 }
 
 /// While only the replay buffer keeps the encoder busy, a new recording or stream may still have the format asked for.

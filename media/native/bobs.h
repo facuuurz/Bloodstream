@@ -43,6 +43,7 @@ int32_t  bobs_file_check(const uint8_t *path, size_t n, uint32_t all, bobs_check
 void     bobs_console(void);                                   // lets a windowed program print to the console it was started from
 void     bobs_alert(const uint8_t *text, size_t n);            // a message box, for errors before there is a window
 int32_t  bobs_only_one(void);                                 // 0 when the studio already runs for this user; shows its window
+int32_t  bobs_hotkey_free(uint32_t mods, uint32_t vk);        // 0 when another program or Windows has this shortcut; mods: 1 Ctrl, 2 Alt, 4 Shift
 void     bobs_cloak(uint32_t on);                            // keeps this program's windows out of screen captures
 uint64_t bobs_preview_take(uint32_t target, uint64_t seen, uint8_t *out, size_t cap, uint32_t *w, uint32_t *h); // newest frame number, or `seen`
 

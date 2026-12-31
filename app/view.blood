@@ -82,9 +82,17 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'z' }, cmd, .Undo)
     v.key(.Char { ch: 'y' }, cmd, .Redo)
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
-    v.key(.Char { ch: 'r' }, cmd, .Record)
-    v.key(.Char { ch: 'p' }, cmd, .Pause)
-    v.key(.Char { ch: 'b' }, cmd, .Replay)
+    // While a shortcut waits for its new keys, the old ones must do nothing.
+    if !a.binder.on {
+        for i in 0..studio.ACTIONS {
+            let c = a.set.shortcuts.at[i].local
+            if !c.is_set() { continue }
+            let mods = ui.Mods { cmd: c.ctrl, opt: c.alt, shift: c.shift }
+            let msg: Msg = match studio.action(i) { .Record => .Record, .Pause => .Pause, .Replay => .Replay, .Mute => .MuteMics, .Scene(d) => .SceneDigit(d) }
+            if studio.action(i) is .Scene(_) && a.popup != .None { continue }
+            if c.vk >= 0x70u32 { v.key(.F { n: (c.vk - 0x6Fu32).to_u8() }, mods, move msg) } else { v.key(.Char { ch: if c.vk >= 0x41u32 { c.vk + 32u32 } else { c.vk } }, mods, move msg) }
+        }
+    }
     v.key(.Char { ch: 'd' }, cmd, .CopyItem)
     v.key(.Char { ch: ',' }, cmd, .Settings(.Output))
     v.key(.F { n: 11u8 }, ui.Mods {}, .FullScreen)
@@ -96,7 +104,6 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
         v.key(.Right, ui.Mods {}, .Nudge { dx: 1.0, dy: 0.0 })
         v.key(.Up, ui.Mods {}, .Nudge { dx: 0.0, dy: -1.0 })
         v.key(.Down, ui.Mods {}, .Nudge { dx: 0.0, dy: 1.0 })
-        for d in 1..10u32 { v.key(.Char { ch: 48u32 + d }, cmd, .SceneDigit(d.to_u8())) }
     }
 }
 
@@ -118,6 +125,7 @@ fn top_bar(a: App, mut v: ui.View<Msg>) {
         icon_button(mut v, "wide", .Wide, "Landscape canvas", !tall, false, .Vertical(false))
         icon_button(mut v, "tall", .Tall, "Vertical canvas", tall, false, .Vertical(true))
         button(mut v, "layouts", "Layouts", .Plain, .Hug, .Open(.Layouts))
+        button(mut v, "prof", a.set.profiles[a.set.profile].name, .Plain, .Hug, .Settings(.Profiles))
         v.spacer("gap2", fixed(10.0), fixed(1.0))
         icon_button(mut v, "gear", .Gear, "Settings", false, false, .Settings(.Output))
     }
@@ -366,11 +374,17 @@ fn scenes(a: App, mut v: ui.View<Msg>) {
                     v.rect("dot", ui.Box { w: fixed(3.0), h: fixed(14.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(if air { BLOOD() } else { ui.Color.clear() }) }) })
                     clip(mut v, "n", s.name, 106.0, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT())
                     v.space()
-                    if i < 9u64 { say(mut v, "k", "Ctrl ${if s.hotkey > 0u8 { s.hotkey.to_u64() } else { i + 1u64 }}", 11.0, ui.FACE_REGULAR, FAINT()) }
+                    if i < 9u64 { say(mut v, "k", scene_keys(a, if s.hotkey > 0u8 { s.hotkey.to_u64() } else { i + 1u64 }), 11.0, ui.FACE_REGULAR, FAINT()) }
                 }
             }
         }
     }
+}
+
+/// The keys for scene `d`, short enough for the list; empty when it has none.
+fn scene_keys(a: App, d: u64) -> str {
+    let c = a.set.shortcuts.at[d + 3u64].local
+    if c.is_set() { c.text().replace(" + ", " ") } else { "" }
 }
 
 fn sources(a: App, mut v: ui.View<Msg>) {
@@ -489,6 +503,7 @@ fn controls(a: App, mut v: ui.View<Msg>) {
 }
 
 fn stream_label(a: App) -> str {
+    if a.testing() { return "Testing, not public" }
     match a.stream.link {
         .Off => "Start streaming"
         .Connecting => "Connecting"
@@ -507,13 +522,20 @@ fn status_bar(a: App, mut v: ui.View<Msg>) {
                 say(mut v, "t", "${if a.io.paused { "Paused" } else { "Recording" }}  ${clock(a.io.file_ms)}  ${one(a.io.file_bytes.to_f32() / 1048576.0)} MB", 11.5, ui.FACE_MEDIUM, TEXT())
             }
         }
-        if a.stream.on { say(mut v, "air", "Stream ${a.stream.kbps} kb/s, ${a.stream.dropped} dropped", 11.5, ui.FACE_REGULAR, MUTED()) }
+        if a.stream.on { say(mut v, "air", "${if a.testing() { "Test" } else { "Stream" }} ${a.stream.kbps} kb/s, ${a.stream.dropped} dropped", 11.5, ui.FACE_REGULAR, MUTED()) }
         v.space()
         let low = a.st.fps + 2u32 < a.st.target_fps
-        say(mut v, "fps", "${a.st.fps} / ${a.st.target_fps} fps", 11.5, ui.FACE_REGULAR, if low { AMBER() } else { MUTED() })
-        say(mut v, "drop", "${a.st.dropped} dropped", 11.5, ui.FACE_REGULAR, if a.st.dropped > 0u64 { AMBER() } else { MUTED() })
-        say(mut v, "cpu", "CPU ${one(a.cpu)}%", 11.5, ui.FACE_REGULAR, MUTED())
-        say(mut v, "ram", "${a.ram_mb} MB", 11.5, ui.FACE_REGULAR, MUTED())
+        // One place to click for all the numbers.
+        v.row("perf", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 18.0, style: v.style(ui.Style { hover_bg: .Some(HOVER()), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0), bg: .Some(ui.Color.clear()) }) }) { mut v =>
+            v.on_click(.Open(.Vitals))
+            v.describe_click_label("Performance")
+            say(mut v, "fps", "${a.st.fps} / ${a.st.target_fps} fps", 11.5, ui.FACE_REGULAR, if low { AMBER() } else { MUTED() })
+            let lost = recent(a.past)
+            say(mut v, "drop", "${a.st.dropped} dropped", 11.5, ui.FACE_REGULAR, if a.st.dropped > 0u64 { AMBER() } else { MUTED() })
+            if low || lost.dropped > 0u64 || lost.net > 0u64 { say(mut v, "why", "Why?", 11.5, ui.FACE_SEMIBOLD, AMBER()) }
+            say(mut v, "cpu", "CPU ${one(a.cpu)}%", 11.5, ui.FACE_REGULAR, MUTED())
+            say(mut v, "ram", "${a.ram_mb} MB", 11.5, ui.FACE_REGULAR, MUTED())
+        }
         say(mut v, "enc", if a.encoders.is_empty() { "No encoder" } else { encoder_label(a) }, 11.5, ui.FACE_REGULAR, if a.io.stalled { AMBER() } else { MUTED() })
         if a.disk_gb > 0.0 {
             say(mut v, "disk", "${one(a.disk_gb)} GB free", 11.5, ui.FACE_REGULAR, if a.disk_gb < 2.0 { AMBER() } else { MUTED() })

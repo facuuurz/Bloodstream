@@ -31,6 +31,10 @@ pub enum Cmd {
     StopStream
     /// Tries every encoder and answers with `Event.Doctor`. `scratch` is a file it may write and removes.
     Doctor { version: str, scratch: str }
+    /// Tries the encoder that a recording or stream in this format would use, and answers with `Event.Tried`.
+    TryEncoder { f: Format }
+    /// Connects to a streaming server without publishing anything, and answers with `Event.Knocked`.
+    Knock { url: str }
     Quit
 }
 
@@ -51,6 +55,10 @@ pub enum Event {
     Checked { path: str, why: str }
     /// The report asked for with `Cmd.Doctor`.
     Doctor { text: str }
+    /// `on` is the encoder that passed; `why` tells why none did.
+    Tried { on: str, why: str }
+    /// `why` is empty when the server answered as a streaming server does.
+    Knocked { why: str }
     /// The encoder that is now at work, or empty when it closed.
     Encoder { name: str }
     /// The stream could not start or gave up reconnecting.

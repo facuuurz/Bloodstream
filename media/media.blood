@@ -47,6 +47,7 @@ shareable extern service Host {
     fn alert(text: [u8]) -> () = "bobs_alert"
     fn only_one() -> i32 = "bobs_only_one"
     fn cloak(on: u32) -> () = "bobs_cloak"
+    fn hotkey_free(mods: u32, vk: u32) -> i32 = "bobs_hotkey_free"
     fn venc_open(encoder: i32, w: u32, h: u32, fps_num: u32, fps_den: u32, kbps: u32, gop: u32) -> i32 = "bobs_venc_open"
     fn venc_submit(pts: i64) -> i32 = "bobs_venc_submit"
     fn venc_key() -> () = "bobs_venc_key"

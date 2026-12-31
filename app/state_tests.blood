@@ -130,15 +130,32 @@ test "Twitch gets what it accepts and a recording alone keeps its quality" {
     assert a.air_format().video_kbps == 6000
 }
 
-test "going live on Twitch while recording above its limit warns" {
+test "a stream that has to join a recording says so before it starts" {
     let a = fresh()
     go(mut a, .Service(.Twitch))
-    assert a.sharing().is_empty()
+    a.has_key = true
+    // Alone it gets its own format and simply starts.
+    go(mut a, .Stream)
+    assert a.popup == .None && a.wishes.len() == 2
+    a.wishes.clear()
     a.io.file = true
-    assert a.sharing().contains("6000 + 160")
-    go(mut a, .SetKbps(6000))
-    go(mut a, .SetAudioKbps(160))
-    assert a.sharing().is_empty()
+    a.fixed_f = a.format()
+    go(mut a, .Stream)
+    assert a.popup == Popup.Sharing(true) && a.wishes.is_empty()
+    assert a.shared(true) == .Some(a.format())
+    go(mut a, .ShareOk)
+    assert a.wishes.len() == 1 && a.wishes[0] is .StartStream
+    // The other way round, and with nothing to choose between.
+    a.io.file = false
+    a.stream.on = true
+    a.fixed_f = a.air_format()
+    a.wishes.clear()
+    go(mut a, .Record)
+    assert a.popup == Popup.Sharing(false) && a.wishes.is_empty()
+    a.popup = .None
+    a.fixed_f = a.format()
+    go(mut a, .Record)
+    assert a.popup == .None && a.wishes.len() == 1
 }
 
 test "the status bar names the encoder at work, not the chosen one" {

@@ -1,0 +1,90 @@
+namespace studio
+
+fn chord(s: str) -> Chord { Chord.parse(s) ?? Chord.none() }
+
+test "shortcuts read back what they show" {
+    for t in ["Ctrl + R", "Ctrl + Alt + 9", "Alt + Shift + F12", "F9", "Ctrl + Alt + Shift + Z", "None"] {
+        let .Some(c) = Chord.parse(t) else { assert false; return }
+        assert c.text() == t
+    }
+    assert Chord.parse("ctrl+alt+r") == .Some(Chord { vk: 0x52, ctrl: true, alt: true })
+    for t in ["R", "Shift + R", "Ctrl + F25", "Ctrl + F0", "Win + R", "Ctrl +", "Ctrl + ñ", "", "Alt + F4", "Ctrl + F1x"] { assert Chord.parse(t) is .None }
+}
+
+test "a shortcut in use is refused and the one before stays" {
+    let s = Shortcuts.default()
+    let was = s
+    // Another action, the same action in the other column, and one that cannot be changed.
+    assert s.assign(0, false, chord("Ctrl + P")) is .Some(_)
+    assert s.assign(0, true, chord("Ctrl + R")) is .Some(_)
+    assert s.assign(1, true, chord("Ctrl + Z")) is .Some(_)
+    assert s.assign(1, true, Chord { vk: 0x51 }) is .Some(_)
+    assert s == was
+    assert s.assign(0, true, chord("F9")) is .None
+    assert s.at[0].global.text() == "F9" && s.at[0].local == was.at[0].local
+    // Its own chord again is no conflict, and none is always free.
+    assert s.assign(0, true, chord("F9")) is .None
+    assert s.assign(1, false, Chord.none()) is .None && s.assign(2, false, Chord.none()) is .None
+}
+
+test "restoring gives way to whoever has the standard keys now" {
+    let s = Shortcuts.default()
+    assert s.assign(0, false, chord("F8")) is .None
+    assert s.assign(1, false, chord("Ctrl + R")) is .None
+    assert s.restore(0) is .Some(_)
+    assert s.at[0].local.text() == "F8"
+    assert s.restore(1) is .None && s.restore(0) is .None
+    assert s == Shortcuts.default()
+}
+
+test "a changed global shortcut works and the old one does not" {
+    let s = Shortcuts.default()
+    assert s.assign(3, true, chord("Ctrl + Shift + F5")) is .None
+    let h = Hotkeys {}
+    let _ = h.poll(s, vks_down([]))
+    assert h.poll(s, vks_down([0xA2u32, 0xA4u32, 0x4Du32])) is .None
+    let _ = h.poll(s, vks_down([]))
+    assert h.poll(s, vks_down([0xA2u32, 0xA0u32, 0x74u32])) == .Some(Hotkey.Mute)
+    // One more modifier is another shortcut.
+    let _ = h.poll(s, vks_down([]))
+    assert h.poll(s, vks_down([0xA2u32, 0xA4u32, 0xA0u32, 0x52u32])) is .None
+    let _ = h.record(vks_down([]))
+    assert h.record(vks_down([0xA2u32, 0x51u32])) == .Some(Chord { vk: 0x51, ctrl: true })
+}
+
+test "shortcuts and profiles survive saving, and broken ones cost only themselves" {
+    let s = Settings.default()
+    assert s.shortcuts.assign(0, false, chord("F9")) is .None && s.shortcuts.assign(2, true, Chord.none()) is .None
+    assert s.copy_profile() && s.rename_profile("Talks")
+    s.fps = 25
+    s.air_h = 720
+    s.air_kbps = 4500
+    s.keep(true)
+    assert Settings.from_json(s.to_json()) == .Ok(s)
+    let .Ok(t) = Settings.from_json(r#"{"schema": 1, "profile": 7, "profiles": [{"name": "A", "fps": 1}, {"name": "A"}],
+        "shortcuts": {"record": {"window": "Ctrl + P"}, "pause": {"everywhere": 5}, "replay": {"window": "Q"}}}"#) else { assert false; return }
+    assert t.profile == 0 && t.profiles[0].fps == 24 && t.profiles[1].name == "A 2"
+    assert t.shortcuts.at[0].local.text() == "Ctrl + P" && t.shortcuts.at[1].local.text() == "None"
+    assert t.shortcuts.at[2].local.text() == "None" && t.shortcuts.at[2].global.text() == "Ctrl + Alt + B"
+}
+
+test "settings from before profiles become the first profile" {
+    let .Ok(s) = Settings.from_json(r#"{"schema": 1, "fps": 30, "out_w": 1280, "out_h": 720, "video_kbps": 6000}"#) else { assert false; return }
+    assert s.profiles.len() == 3 && s.profile == 0
+    assert s.profiles[0].fps == 30 && s.profiles[0].out_h == 720 && s.profiles[0].video_kbps == 6000
+    assert s.welcomed && !Settings.default().welcomed
+}
+
+test "changing profile keeps what the other one had" {
+    let s = Settings.default()
+    s.fps = 24
+    s.keep(false)
+    s.pick(1)
+    assert s.fps == 60 && s.video_kbps == 6000
+    s.pick(0)
+    assert s.fps == 24
+    assert s.drop_profile() && s.profiles.len() == 2 && s.profiles[s.profile].name == "Streaming"
+    assert s.drop_profile() && !s.drop_profile()
+    while s.copy_profile() {}
+    assert s.profiles.len() == MAX_PROFILES
+}

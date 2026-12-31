@@ -48,6 +48,13 @@ int32_t bobs_only_one(void) {
     if (w) { if (IsIconic(w)) ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); }
     return 0;
 }
+// Bloodstream only watches the keyboard, so a taken shortcut would do two things at once. Registering tells who was first.
+int32_t bobs_hotkey_free(uint32_t mods, uint32_t vk) {
+    const int id = 0xB57; UINT m = 0x4000 /* MOD_NOREPEAT */ | (mods & 1 ? MOD_CONTROL : 0) | (mods & 2 ? MOD_ALT : 0) | (mods & 4 ? MOD_SHIFT : 0);
+    if (!RegisterHotKey(NULL, id, m, vk)) return GetLastError() != ERROR_HOTKEY_ALREADY_REGISTERED;
+    UnregisterHotKey(NULL, id);
+    return 1;
+}
 static BOOL CALLBACK cloak_window(HWND w, LPARAM on) {
     DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
     if (pid == GetCurrentProcessId() && IsWindowVisible(w)) SetWindowDisplayAffinity(w, on ? 0x11 /* WDA_EXCLUDEFROMCAPTURE */ : WDA_NONE);

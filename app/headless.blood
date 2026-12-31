@@ -271,7 +271,7 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
                 .Note { text } => print("note\t$text")
                 .Warning { text } => print("warning\t$text")
                 .Encoder { name } => if !name.is_empty() { ready = true; print("encoder\t$name") }
-                .Checked { .. } | .Doctor { .. } => {}
+                .Checked { .. } | .Doctor { .. } | .Tried { .. } | .Knocked { .. } => {}
                 .FileLost { text } => { print("problem\t$text"); bad = true }
                 .Problem { text } => {
                     print("problem\t$text")
