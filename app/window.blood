@@ -19,22 +19,50 @@ fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
     try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
 }
 
-/// Loads the last session. A damaged file is kept aside and replaced by a fresh project.
+/// Moves a file that cannot be read out of the way, under a name that no earlier one has. Returns that name.
+fn set_aside(dir: str, stem: str) -> str needs { std.sys.Fs } {
+    let name = "$stem.damaged"
+    let n: u64 = 2
+    while n < 1000u64 && exists("$dir/$name.json") { name = "$stem.damaged $n"; n += 1 }
+    try { std.sys.Fs.rename("$dir/$stem.json", "$dir/$name.json")? } catch { std.sys.IoError { .. } => {} }
+    "$name.json"
+}
+
+/// Reads a project file; `why` says what is wrong with one that is there and cannot be used.
+fn read_project(path: str, mut why: str) -> Option<studio.Project> needs { std.sys.Fs } {
+    if !exists(path) { return .None }
+    let .Some(t) = read_text(path) else { why = "it cannot be opened"; return .None }
+    match studio.from_json(t) { .Ok(p) => .Some(p.clone()), .Err(e) => { why = e.message(); .None } }
+}
+
+/// Loads the last session. A damaged file is kept aside; the copy from the start of the session before takes its
+/// place, or a new project. Nothing that is still good gets overwritten.
 fn load(ps: Paths) -> App needs { std.sys.Fs } {
     let note = ""
+    let why = ""
     let p = studio.Project.starter()
-    if read_text("${ps.config}/project.json") is .Some(t) {
-        match studio.from_json(t) {
-            .Ok(q) => { p = q.clone() }
+    let set = studio.Settings.default()
+    if read_project("${ps.config}/project.json", mut why) is .Some(q) {
+        p = q.clone()
+        try { std.sys.Fs.write_atomic("${ps.config}/project.backup.json", studio.to_json(p))? } catch { std.sys.IoError { .. } => {} }
+    } else if !why.is_empty() {
+        let kept = set_aside(ps.config, "project")
+        let ignored = ""
+        if read_project("${ps.config}/project.backup.json", mut ignored) is .Some(q) {
+            p = q.clone()
+            note = "The saved project could not be read ($why). An earlier copy was opened. The file was kept as $kept"
+        } else { note = "The saved project could not be read ($why). It was kept as $kept" }
+        // The collection under this name may well be good, and newer than what was opened here.
+        p.rename(free_name("${ps.config}/collections", p.name))
+    }
+    if read_text("${ps.config}/settings.json") is .Some(t) {
+        match studio.Settings.from_json(t) {
+            .Ok(s) => { set = s.clone() }
             .Err(e) => {
-                note = "The saved project could not be read (${e.message()}). It was kept as project.damaged.json"
-                try { std.sys.Fs.rename("${ps.config}/project.json", "${ps.config}/project.damaged.json")? } catch { std.sys.IoError { .. } => {} }
+                let kept = set_aside(ps.config, "settings")
+                if note.is_empty() { note = "The settings could not be read (${e.message()}) and are back to normal. They were kept as $kept" }
             }
         }
-    }
-    let set = studio.Settings.default()
-    if read_text("${ps.config}/settings.json") is .Some(t) {
-        if studio.Settings.from_json(t) is .Ok(s) { set = s.clone() }
     }
     if set.out_dir.is_empty() { set.out_dir = ps.videos.clone() }
     let a = App.new(p, move set)

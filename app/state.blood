@@ -296,7 +296,7 @@ pub fn App.is_missing(a: App, item: u64) -> bool {
 pub fn missing_why(k: studio.SourceKind) -> (str, str) {
     match k {
         .Display { .. } => ("This display is not connected.", "")
-        .Window { .. } => ("That window is not open.", "It returns when the app does.")
+        .Window { .. } => ("That window is not open.", "Open it again or choose another.")
         .Webcam { .. } => ("The camera is not connected,", "or another app is using it.")
         .Image { .. } => ("The picture cannot be opened.", "Was it moved or renamed?")
         .Media { .. } => ("The video cannot be opened.", "Was it moved or renamed?")

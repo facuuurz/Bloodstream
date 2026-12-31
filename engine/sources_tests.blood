@@ -1,0 +1,14 @@
+namespace engine
+
+fn window(id: str, name: str, exe: str) -> media.Device { media.Device { id: id.clone(), name: name.clone(), extra: exe.clone() } }
+
+test "a closed window is not replaced by another one" {
+    let all = [window("11", "Bank - Browser", "browser.exe"), window("12", "Game", "game.exe"), window("13", "Slides", "viewer.exe")]
+    assert same_window(all, "Game", "game.exe") == .Some(12u64)
+    assert same_window(all, "Game", "GAME.EXE") == .Some(12u64)
+    // The same program with another page, and the same title in another program.
+    assert same_window(all, "News - Browser", "browser.exe") == .None
+    assert same_window(all, "Slides", "office.exe") == .None
+    // Projects of the first version kept the title alone.
+    assert same_window(all, "Slides", "") == .Some(13u64)
+}

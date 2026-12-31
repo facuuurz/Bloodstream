@@ -26,20 +26,15 @@ fn key_of(kind: studio.SourceKind, own: bool) -> Option<str> {
     }
 }
 
-/// Finds the window again: same program and title, then the same program, then the same title.
-fn find_window(title: str, exe: str) -> Option<u64> needs { media.Host } {
-    let all = media.list(.Windows)
-    let best: Option<u64> = .None
-    let score: u64 = 0
-    for w in all {
-        let s: u64 = (if w.extra == exe { 2u64 } else { 0u64 }) + (if w.name == title { if w.extra == exe { 2u64 } else { 1u64 } } else { 0u64 })
-        if s > score {
-            score = s
-            best = .Some(media.window_id(w.id))
-        }
-    }
-    best
+/// Finds the window again, by program and title. Another window of the same program is never taken for it: that
+/// could put a private browser window or chat on air. Whoever closed it chooses the next one.
+/// Files from before programs were stored have the title alone.
+fn same_window(all: [media.Device], title: str, exe: str) -> Option<u64> {
+    for w in all { if w.name == title && (w.extra.eq_ignore_ascii_case(exe) || exe.is_empty()) { return .Some(media.window_id(w.id)) } }
+    .None
 }
+
+fn find_window(title: str, exe: str) -> Option<u64> needs { media.Host } { same_window(media.list(.Windows), title, exe) }
 
 fn open_source(kind: studio.SourceKind, own: bool) -> u32 needs { media.Host } {
     match kind {

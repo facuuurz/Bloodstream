@@ -20,7 +20,7 @@ static const GUID IID_Access = { 0xa9b3d012, 0x3df2, 0x4ee3, { 0xb8, 0xd1, 0x86,
 
 typedef struct Cap {
     IUnknown *item, *pool, *session, *device;
-    HWND hwnd;
+    HWND hwnd; HMONITOR mon; // what is captured; one of them is NULL
     Size32 size;
     // Desktop duplication
     bool bordered; // Windows insists on its yellow frame
@@ -85,7 +85,11 @@ static void wgc_pump(Src *s) {
     Cap *c = s->priv; IUnknown *frame = NULL, *next = NULL;
     if (c->hwnd && !IsWindow(c->hwnd)) { s->state = 2; return; }
     while (SUCCEEDED(SLOT(c->pool, POOL_NEXT, IUnknown **)(c->pool, &next)) && next) { close_rt(&frame); frame = next; next = NULL; }
-    if (!frame) return;
+    if (!frame) { // a display that was unplugged sends nothing more, and says nothing
+        MONITORINFO mi = { sizeof mi };
+        if (c->mon && !GetMonitorInfoW(c->mon, &mi)) s->state = 2;
+        return;
+    }
     Size32 size = c->size; IUnknown *surf = NULL, *acc = NULL; ID3D11Texture2D *tex = NULL;
     SLOT(frame, FRAME_SIZE, Size32 *)(frame, &size);
     if (SUCCEEDED(SLOT(frame, FRAME_SURFACE, IUnknown **)(frame, &surf)) && surf && SUCCEEDED(IUnknown_QueryInterface(surf, &IID_Access, (void **)&acc))
@@ -107,7 +111,7 @@ static void wgc_pump(Src *s) {
 static bool wgc_start(Src *s, HMONITOR mon, HWND hwnd, bool cursor) {
     Cap *c = calloc(1, sizeof *c); IUnknown *interop = NULL, *statics = NULL; HRESULT hr = E_NOINTERFACE;
     if (!c) return false;
-    c->hwnd = hwnd; s->priv = c;
+    c->hwnd = hwnd; c->mon = mon; s->priv = c;
     interop = factory(L"Windows.Graphics.Capture.GraphicsCaptureItem", &IID_ItemInterop);
     statics = factory(L"Windows.Graphics.Capture.Direct3D11CaptureFramePool", &IID_PoolStatics2);
     if (interop && statics) {
@@ -213,6 +217,8 @@ uint32_t bobs_src_monitor(const uint8_t *id, size_t n, uint32_t cursor) {
     Find f = { wide(id, n), NULL }; char pick[16] = "";
     if (f.name && f.name[0]) EnumDisplayMonitors(NULL, NULL, find_monitor, (LPARAM)&f);
     free(f.name);
+    // Only an empty name means the main display. One that is unplugged must not turn into another screen on air.
+    if (!f.found && n) { fail(-1, "that display is not connected"); return 0; }
     if (!f.found) f.found = MonitorFromPoint((POINT){ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
     uint32_t h = src_alloc();
     if (!h) return 0;
