@@ -10,11 +10,16 @@ Bloodstream builds with **Blood 0.0.26** and a C compiler. Nothing else is neede
 3. In a developer PowerShell:
 
 ```powershell
-git clone https://github.com/facuuurz/Blood-OBS.git
-cd Blood-OBS
+git clone https://github.com/facuuurz/Bloodstream.git
+cd Bloodstream
+$env:BLOOD_CPU = "x86-64"
 blood check
 blood build app.main -o "Bloodstream.exe"
+python tools/ci/isa.py Bloodstream.exe
 ```
+
+`BLOOD_CPU` matters: Blood builds for x86-64-v3 unless told otherwise, and such a program stops with 0xC000001D on
+processors without AVX2 and BMI ([issue #2](https://github.com/facuuurz/Bloodstream/issues/2)). `isa.py` checks the result.
 
 `.github/actions/setup-blood` does the same on a CI machine, with the compiler pinned by SHA-256.
 

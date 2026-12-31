@@ -1,0 +1,14 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
+for m in netfs 9pnet 9pnet_virtio 9p overlay; do insmod /mod/$m.ko; done
+mount -t 9p -o trans=virtio,version=9p2000.L,ro,msize=512000,cache=loose root /ro || poweroff -f
+mount -t tmpfs t /rw -o size=2g; mkdir /rw/u /rw/w
+mount -t overlay o -o lowerdir=/ro,upperdir=/rw/u,workdir=/rw/w /new
+mount -t proc p /new/proc; mount -t sysfs s /new/sys; mount -t devtmpfs d /new/dev
+mkdir -p /new/dev/pts /new/dev/shm /new/mnt; mount -t devpts x /new/dev/pts; mount -t tmpfs s /new/dev/shm; mount -t tmpfs t /new/tmp
+mkdir -p /new/mnt/out; mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000 out /new/mnt/out
+ip link set lo up
+export HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+chroot /new /bin/bash /mnt/out/job.sh > /new/mnt/out/log.txt 2>&1
+sync; poweroff -f

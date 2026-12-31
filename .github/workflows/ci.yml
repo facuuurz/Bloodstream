@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions: { contents: read }
+    env: { BLOOD_CPU: x86-64 } # as the releases are built
     steps:
       - uses: actions/checkout@v5
       - name: Install Blood 0.0.26
@@ -33,6 +34,12 @@ jobs:
         run: for p in engine media app; do echo "== $p"; blood test $p; done
       - name: Judge the muxers with ffmpeg
         run: blood build muxcheck.main -o muxcheck && python3 tools/muxcheck/verify.py ./muxcheck
+      - name: What the program concludes about processors
+        run: clang -Wall -Wextra -Werror -Imedia/native tools/cpu/detect_test.c -o detect && ./detect
+      - name: The same sound as a build for newer processors
+        run: |
+          blood build cpubench.main -o bench-base && BLOOD_CPU=x86-64-v3 blood build cpubench.main -o bench-v3
+          python3 tools/cpubench/compare.py ./bench-base ./bench-v3
   windows:
     name: Windows x64
     runs-on: windows-2025
@@ -55,6 +62,10 @@ jobs:
           $t = Measure-Command { blood build app.main -o Bloodstream.exe | Out-Host }
           if (-not (Test-Path Bloodstream.exe)) { throw "build failed" }
           "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item Bloodstream.exe).Length)"
+      - name: Needs no newer processor
+        run: python tools/ci/isa.py Bloodstream.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: program, path: Bloodstream.exe, retention-days: 3 }
       - name: Record the real desktop
         run: pwsh -NoProfile -File tools/ci/record.ps1
       - name: Every kind of source
@@ -77,3 +88,25 @@ jobs:
       - if: always()
         uses: ./.github/actions/publish-results
         with: { path: out, name: windows }
+  processors:
+    name: Older processors
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { name: program, path: program }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 busybox-static cpio zstd wine wine64 xvfb
+      - name: Start on Ivy Bridge, AMD FX, Nehalem and Haswell
+        run: sudo tools/ci/oldcpu/run.sh program/Bloodstream.exe out IvyBridge Opteron_G4 Nehalem Haswell
+      - name: The test notices a build that is too new
+        run: |
+          curl -fsSL --retry 3 -o old.zip https://github.com/facuuurz/Bloodstream/releases/download/v0.1.2/Bloodstream-0.1.2-windows-x64.zip
+          echo "0f34c8f4f5b90fa06615b49e895c7764c4ec176f018226fa3bf3df0d64398e9d  old.zip" | sha256sum -c
+          unzip -q old.zip -d old
+          sudo tools/ci/oldcpu/run.sh --expect-crash old/*/Bloodstream.exe out-old IvyBridge
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: older-processors, path: "out*/**/*.txt", retention-days: 7 }
