@@ -31,11 +31,12 @@ A GitHub `windows-2025` machine: Windows Server 2025, 2 virtual CPUs, **no graph
 | Emulated | AVX | AVX2, BMI | 0.1.1, 0.1.2 | 0.1.3 |
 |---|---|---|---|---|
 | Intel Ivy Bridge, like the Core i5-3330 of issue #2 | yes | no | 0xC000001D | runs |
-| AMD with AVX, like an FX | yes | no | not run | see BENCHMARKS.md |
-| Intel Nehalem | no | no | 0xC000001D | see BENCHMARKS.md |
-| Intel Haswell | yes | yes | runs | see BENCHMARKS.md |
+| A processor that calls itself AMD, with AVX and without AVX2, like an FX | yes | no | not run | runs |
+| Intel Nehalem | no | no | 0xC000001D | runs |
+| Intel Haswell | yes | yes | runs | runs |
+| AMD Opteron G3 with AVX that the system does not turn on | off | no | not run | runs, and says so |
 
-"Runs" means: starts, lists devices, composes a color and a Unicode text, and runs noise suppression, gate and compressor. It does **not** cover the studio window, recording, streaming or real devices on such a processor: Wine has no H.264 encoder. `tools/cpu/detect_test.c` checks what the program concludes from CPUID and XCR0 for seven processors.
+"Runs" means: starts, lists devices, composes a color and a Unicode text, and runs noise suppression, gate and compressor. It does **not** cover the studio window, recording, streaming or real devices on such a processor: Wine has no H.264 encoder. The Linux build recorded sound and picture on the emulated Ivy Bridge. These runs used a program made with MinGW-w64; the one made with Microsoft's tools is tested by the CI job "Older processors", which has not run yet. `tools/cpu/detect_test.c` checks what the program concludes from CPUID and XCR0 for seven processors.
 
 ### Encoders that fail on purpose
 

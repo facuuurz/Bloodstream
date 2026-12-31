@@ -14,8 +14,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 want=ok; [ "$1" = --expect-crash ] && { want=crash; shift; }
 exe=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2"); shift 2
-# TCG cannot boot QEMU's own FX model (it lacks XOP and FMA4), so this is an older Opteron with what matters of an FX: AVX, no AVX2.
-fx=Opteron_G3,+avx,+xsave,+ssse3,+sse4.1,+sse4.2,+aes
+# TCG cannot boot QEMU's own FX model (it lacks XOP and FMA4). What matters of an FX is a processor that calls itself
+# AMD and has AVX but no AVX2, so that is what this one is.
+fx=IvyBridge,vendor=AuthenticAMD
 cpus=("$@"); [ ${#cpus[@]} -gt 0 ] || cpus=(IvyBridge "$fx" Nehalem Haswell)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 k=${KERNEL:-}
@@ -31,7 +32,7 @@ for m in fs/netfs/netfs net/9p/9pnet net/9p/9pnet_virtio fs/9p/9p fs/overlayfs/o
 (cd "$work/ird" && find . | cpio -o -H newc 2>/dev/null | gzip) > "$work/ird.gz"
 bad=0
 for cpu in "${cpus[@]}"; do
-  d=$out/${cpu%%,*}; rm -rf "$d"; mkdir -p "$d"; cp "$exe" "$d/Bloodstream.exe"; cp "$here/guest.sh" "$d/job.sh"; cp "$here/scene.json" "$d/"
+  d=$out/${cpu//[,=]/-}; rm -rf "$d"; mkdir -p "$d"; cp "$exe" "$d/Bloodstream.exe"; cp "$here/guest.sh" "$d/job.sh"; cp "$here/scene.json" "$d/"
   timeout 600 qemu-system-x86_64 -accel tcg,thread=multi -cpu "$cpu" -smp 2 -m 3000 -nographic -no-reboot \
     -kernel "$k"/boot/vmlinuz-* -initrd "$work/ird.gz" -append "console=ttyS0 quiet panic=-1" \
     -virtfs local,path=/,mount_tag=root,security_model=none,readonly=on,multidevs=remap \
