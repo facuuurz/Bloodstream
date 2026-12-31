@@ -33,7 +33,7 @@ void     bobs_wait_until(int64_t ns);                         // sleeps with sub
 size_t   bobs_error(uint8_t *out, size_t cap);
 size_t   bobs_list(uint32_t what, uint8_t *out, size_t cap);  // lines of "id\tname\tx\ty\tw\th"; returns bytes needed
 void     bobs_stats_read(const uint8_t *dir, size_t n, bobs_stats *out);
-void     bobs_input_read(bobs_input *out);                    // desktop pixels
+void     bobs_input_read(bobs_input *out);                    // desktop pixels; letters only while Ctrl, Alt or Windows is held down
 int32_t  bobs_secret_set(const uint8_t *name, size_t nn, const uint8_t *val, size_t vn); // vn 0 deletes
 size_t   bobs_secret_get(const uint8_t *name, size_t nn, uint8_t *out, size_t cap);
 size_t   bobs_pick(uint32_t kind, const uint8_t *title, size_t n, uint8_t *out, size_t cap); // file dialog on the calling thread; kind 0 image, 1 video, 2 folder; 0 when cancelled

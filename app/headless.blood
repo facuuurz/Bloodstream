@@ -45,7 +45,7 @@ struct Opts {
 }
 
 /// The version this program was built as.
-const VERSION: str = "0.1.2"
+const VERSION: str = "0.1.3"
 
 fn number_of(s: str) -> u32 {
     let digits: [u8] = s

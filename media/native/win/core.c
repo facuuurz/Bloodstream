@@ -180,7 +180,15 @@ void bobs_input_read(bobs_input *out) {
     POINT p = { 0, 0 }; GetCursorPos(&p);
     memset(out, 0, sizeof *out);
     out->x = (float)p.x; out->y = (float)p.y;
-    for (int k = 1; k < 255; k++) if (GetAsyncKeyState(k) & 0x8000) out->keys[k >> 5] |= 1u << (k & 31);
+    // Ordinary typing is none of our business: without Ctrl, Alt or Windows held down, only the mouse, Shift and the
+    // function keys are asked about. Nothing of this is stored or leaves the program.
+    static const uint8_t mods[] = { VK_CONTROL, VK_MENU, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN };
+    bool held = false;
+    for (size_t i = 0; i < sizeof mods; i++) held = held || (GetAsyncKeyState(mods[i]) & 0x8000);
+    for (int k = 1; k < 255; k++) {
+        bool always = k <= VK_RBUTTON || k == VK_SHIFT || k == VK_LSHIFT || k == VK_RSHIFT || (k >= VK_F1 && k <= VK_F24);
+        if ((held || always) && (GetAsyncKeyState(k) & 0x8000)) out->keys[k >> 5] |= 1u << (k & 31);
+    }
     out->buttons = (out->keys[0] >> 1) & 3u; // VK_LBUTTON, VK_RBUTTON
 }
 

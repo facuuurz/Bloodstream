@@ -87,7 +87,7 @@ jobs:
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/studio.ps1
       - name: Package
-        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.2
+        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.3
       - uses: actions/upload-artifact@v4
         with: { name: Bloodstream-windows-x64, path: "out/*.zip", retention-days: 30 }
       - if: always()
