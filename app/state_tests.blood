@@ -110,3 +110,78 @@ test "clicking Start recording in the window dispatches Record" {
     w.input_with(mut a, .Activate { id: ui.key("root").child("page").child("dock").child("controls").child("record") }, draw, update)
     assert a.wishes.len() == 1
 }
+
+test "Twitch gets what it accepts and a recording alone keeps its quality" {
+    let a = fresh()
+    assert a.set.video_kbps == 12000 && a.set.audio_kbps == 192
+    go(mut a, .Service(.Twitch))
+    assert a.air_format().video_kbps == 6000 && a.air_format().audio_kbps == 160
+    assert a.format().video_kbps == 12000 && a.format().audio_kbps == 192
+    go(mut a, .SetKbps(2500))
+    assert a.air_format().video_kbps == 2500
+    go(mut a, .SetKbps(12000))
+    // The address counts, not the button.
+    a.set.service = .Custom
+    a.set.stream_url = "rtmps://a.rtmps.youtube.com:443/live2"
+    assert a.air_format() == a.format()
+    a.set.stream_url = "rtmp://eze01.contribute.live-video.net/app"
+    assert a.air_format().video_kbps == 6000
+    a.set.stream_url = "rtmps://LIVE.Twitch.TV/app"
+    assert a.air_format().video_kbps == 6000
+}
+
+test "going live on Twitch while recording above its limit warns" {
+    let a = fresh()
+    go(mut a, .Service(.Twitch))
+    assert a.sharing().is_empty()
+    a.io.file = true
+    assert a.sharing().contains("6000 + 160")
+    go(mut a, .SetKbps(6000))
+    go(mut a, .SetAudioKbps(160))
+    assert a.sharing().is_empty()
+}
+
+test "the status bar names the encoder at work, not the chosen one" {
+    let a = fresh()
+    a.encoders = [media.Device { id: "hardware", name: "AMD H.264" }, media.Device { id: "software", name: "H264 Encoder MFT" }]
+    assert encoder_label(a) == "Automatic encoder (idle)"
+    go(mut a, .SetEncoder(1))
+    assert a.set.encoder == "AMD H.264" && a.format().encoder == 0
+    assert encoder_label(a) == "AMD H.264 (idle)"
+    hear(mut a, .Encoder { name: "H264 Encoder MFT" })
+    assert encoder_label(a) == "H264 Encoder MFT"
+    a.io.stalled = true
+    assert encoder_label(a) == "No video from H264 Encoder MFT"
+    a.io.stalled = false
+    hear(mut a, .Encoder { name: "" })
+    go(mut a, .SetEncoder(0))
+    assert a.format().encoder == -1
+    assert encoder_label(a) == "Automatic encoder (idle)"
+}
+
+test "a saved recording can be opened from its message, and a bad one is reported" {
+    let a = fresh()
+    hear(mut a, .FileDone { path: "C:/Videos/clip.mp4", ms: 5000, bytes: 1000000, frames: 300, more: false })
+    assert a.toast.file == "C:/Videos/clip.mp4" && !a.toast.bad
+    go(mut a, .OpenSaved)
+    go(mut a, .ShowSaved)
+    assert a.wishes.len() == 2
+    assert a.wishes[0] is .OpenFile(_) && a.wishes[1] is .ShowFile(_)
+    hear(mut a, .Checked { path: "C:/Videos/clip.mp4", why: "" })
+    assert !a.toast.bad
+    hear(mut a, .Checked { path: "C:/Videos/clip.mp4", why: "it shows only 4 of 300 pictures" })
+    assert a.toast.bad && a.toast.text.contains("4 of 300")
+}
+
+test "testing the PC waits until nothing is encoded" {
+    let a = fresh()
+    a.st.encoding = true
+    go(mut a, .TestPc)
+    assert a.wishes.is_empty() && a.popup == .None
+    a.st.encoding = false
+    go(mut a, .TestPc)
+    assert a.popup == .Report && a.wishes[0] is .Doctor
+    hear(mut a, .Doctor { text: "PASSED  AMD" })
+    go(mut a, .CopyReport)
+    assert a.wishes[1] is .Copy(_)
+}

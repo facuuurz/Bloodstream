@@ -9,6 +9,8 @@ Ordered by what stands between this preview and a program to rely on.
 3. **HDR and wide color**: desktop duplication of 10-bit and 16-bit desktops.
 4. **Signed installer** and automatic updates.
 
+5. **Try a stream before going live**: a button that checks server and key. Twitch takes `?bandwidthtest=true` after the key, which shows nothing to viewers; YouTube has nothing like it, so there it can only check the connection.
+
 ## Later
 
 - Game capture for exclusive full-screen games

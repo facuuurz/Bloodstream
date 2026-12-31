@@ -22,10 +22,13 @@ GOOD TO KNOW
 
 SOMETHING WRONG?
   In PowerShell, from this folder:
+    & "./Bloodstream.exe" doctor | Out-Host
     & "./Bloodstream.exe" devices | Out-Host
     & "./Bloodstream.exe" levels 20 | Out-Host
-  The first lists graphics card, screens, cameras, microphones and encoders.
-  The second shows what the microphone and the speakers hear for 20 seconds.
+  The first tries every video encoder and saves bloodstream-doctor.txt, which
+  holds no keys, addresses or window names.
+  The second lists graphics card, screens, cameras, microphones and encoders.
+  The third shows what the microphone and the speakers hear for 20 seconds.
 
 Free and open source under the MIT License: see LICENSE.txt. Not affiliated with
 the OBS Project.

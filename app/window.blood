@@ -135,15 +135,18 @@ fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.
     match w {
         .StartRecording => {
             if a.disk_gb > 0.0 && a.disk_gb < 0.2 { a.say("The recording disk is full", true); return }
+            if a.stream.on && a.air_format() != a.format() { a.say("This recording shares the encoder with the stream, at ${a.air_format().video_kbps} kb/s", false) }
             a.out.push(.Format { f: a.format() })
             a.out.push(.StartFile { path: new_file(a, "Bloodstream", if a.set.container == .Mkv { "mkv" } else { "mp4" }), container: a.set.container })
         }
         .SaveReplay => a.out.push(.SaveReplay { path: new_file(a, "Replay", "mp4") })
         .StartStream => {
             let key = if a.key.is_empty() { saved_key(a) } else { a.key.clone() }
+            let warning = a.sharing()
+            if !warning.is_empty() { a.say(warning, true) }
             a.stream.on = true
             a.stream.link = .Connecting
-            a.out.push(.Format { f: a.format() })
+            a.out.push(.Format { f: a.air_format() })
             a.out.push(.StartStream { url: a.set.stream_url.clone(), key })
         }
         .PickImage => if media.pick(.Image, "Choose an image") is .Some(path) {
@@ -162,6 +165,11 @@ fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.
             try { std.sys.Fs.make_dir_all(a.set.out_dir)? } catch { std.sys.IoError { .. } => {} }
             media.Host.reveal(a.set.out_dir)
         }
+        .OpenFile(path) => media.Host.launch(path)
+        .ShowFile(path) => media.Host.reveal(path)
+        .Doctor => a.out.push(.Doctor { version: VERSION, scratch: "${ps.config}/doctor.mp4" })
+        // The window loop has the clipboard.
+        .Copy(_) => {}
         .Devices(kind) => { a.devices = media.list(kind) }
         .SaveKey => {
             if media.Host.secret_set(key_name(a), a.key) == 0 { a.has_key = true; a.say("Stream key saved", false) } else { a.say(media.last_error(), true) }
@@ -207,6 +215,9 @@ fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.
     }
 }
 
+/// Says that a file is there, with buttons to open it.
+fn App.saved(mut a: App, text: str, path: str) { a.toast = Toast { text: text.clone(), until: a.now + 8000000000i64, file: path.clone() } }
+
 fn hear(mut a: App, ev: engine.Event) {
     match ev {
         .Native { item, w, h } => {
@@ -217,8 +228,14 @@ fn hear(mut a: App, ev: engine.Event) {
             a.sync()
         }
         // A warning that explains why the recording ended stays up.
-        .FileDone { path, ms, bytes } => if !a.toast.bad || a.toast.until < a.now { a.say("Saved ${file_title(path)}  (${clock(ms)}, ${one(bytes.to_f32() / 1048576.0)} MB)", false) }
-        .ReplaySaved { path, ms } => a.say("Saved the last ${ms / 1000i64} s as ${file_title(path)}", false)
+        .FileDone { path, ms, bytes, .. } => if !a.toast.bad || a.toast.until < a.now { a.saved("Saved ${file_title(path)}  (${clock(ms)}, ${one(bytes.to_f32() / 1048576.0)} MB)", path) }
+        .ReplaySaved { path, ms } => a.saved("Saved the last ${ms / 1000i64} s as ${file_title(path)}", path)
+        .Checked { path, why } => if !why.is_empty() {
+            a.say("${file_title(path)} was saved, but Windows cannot play its video: $why. Try another encoder in Settings > Video", true)
+        }
+        .Doctor { text } => { a.report = text.clone() }
+        .Encoder { name } => { a.using = name.clone() }
+        .Warning { text } => a.say(text, true)
         .Problem { text } => a.say(text, true)
         .FileLost { text } => { a.out.push(.StopFile); a.say(text, true) }
         .Note { text } => a.say(text, false)
@@ -278,7 +295,7 @@ fn studio_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns
     let first = a.p.clone()
     let trace = std.sys.Env.var_non_empty("BLOOD_OBS_TRACE") is .Some(_)
     let kept = file_name(a.p.name)
-    let code = engine.launch(first, false) { port => window_loop(mut a, ps, port, trace, mut kept) }
+    let code = engine.launch(first, false, true) { port => window_loop(mut a, ps, port, trace, mut kept) }
     let _ = save(mut a, ps, mut kept)
     if code == 2u8 { media.Host.alert("Bloodstream could not open a window. It needs Windows 10 or later with Direct3D 12. Updating the graphics driver often helps.") }
     code
@@ -333,7 +350,10 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
         }
         while !a.wishes.is_empty() {
             let all = std.mem.take(mut a.wishes)
-            for q in all { grant(mut a, q, ps, mut kept) }
+            for q in all {
+                if q is .Copy(text) { let done = sh.clipboard_write(text); a.say(if done { "Report copied" } else { "The clipboard did not take it" }, !done) }
+                grant(mut a, q, ps, mut kept)
+            }
         }
         let cmds = std.mem.take(mut a.out)
         for c in move cmds { port.send(move c) }

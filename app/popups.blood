@@ -120,6 +120,18 @@ fn popups(a: App, mut v: ui.View<Msg>, _w: f32, _h: f32) {
         .Filters(id) => if a.p.channel_view(id) is .Some(c) { filters(mut v, c) }
         .Settings => settings(a, mut v)
         .Props => props(a, mut v)
+        .Report => sheet(mut v, "pop", "Test my PC", 720.0) { mut v =>
+            if a.report.is_empty() { say(mut v, "w", "Trying every encoder. This takes a few seconds.", 13.0, ui.FACE_REGULAR, MUTED()) } else {
+                v.scroll("list", ui.Box { h: fixed(420.0), gap: 2.0 }) { mut v =>
+                    let n: u64 = 0
+                    for line in a.report.split_views("\n") {
+                        n += 1
+                        v.row_ix(n, ui.Box {}) { mut v => v.label_styled(if line.is_empty() { " " } else { line.to_owned() }, v.style(ui.Style { font: font(12.0, ui.FACE_REGULAR), color: .Some(if line.starts_with("FAILED") { BLOOD_HOT() } else if line.starts_with(" ") { MUTED() } else { TEXT() }) })) }
+                    }
+                }
+                v.row("cp", ui.Box {}) { mut v => button(mut v, "copy", "Copy report", .Primary, .Hug, .CopyReport) }
+            }
+        }
         .Collections => sheet(mut v, "pop", "Scene collections", 440.0) { mut v =>
             say(mut v, "n", "Each collection keeps its own scenes, sources and audio.", 12.5, ui.FACE_REGULAR, MUTED())
             v.scroll("list", ui.Box { h: fixed(clampf(a.collections.len().to_f32() * 46.0, 46.0, 320.0)), gap: 2.0 }) { mut v =>
@@ -253,7 +265,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
         v.row("tabs", ui.Box { gap: 4.0 }) { mut v =>
             for t in tabs { button(mut v, t.1, t.1, if a.tab == t.0 { .On } else { .Plain }, .Hug, .Settings(t.0)) }
         }
-        v.col("body", ui.Box { h: fixed(340.0), gap: if a.tab == .Keys { 7.0 } else if a.tab == .Effects { 9.0 } else { 14.0 }, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+        v.col("body", ui.Box { h: fixed(340.0), gap: if a.tab == .Keys { 7.0 } else if a.tab == .Effects || a.tab == .Video { 9.0 } else { 14.0 }, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
             if a.busy() && a.tab is .Output | .Video {
                 say(mut v, "busy", "Format changes apply once recording, streaming and the replay buffer stop.", 12.5, ui.FACE_REGULAR, AMBER())
             }
@@ -279,13 +291,17 @@ fn settings(a: App, mut v: ui.View<Msg>) {
                     options(mut v, "h", "Resolution", ["720p", "1080p", "1440p", "4K"], at_of(HEIGHTS, std.num.min(a.set.out_w, a.set.out_h))) { i => .SetHeight(HEIGHTS[i]) }
                     options(mut v, "f", "Frames per second", ["24", "25", "30", "50", "60"], at_of(FPS, a.set.fps)) { i => .SetFps(FPS[i]) }
                     options(mut v, "b", "Bitrate", ["2.5 Mb/s", "6", "12", "20", "40 Mb/s"], at_of(RATES, a.set.video_kbps)) { i => .SetKbps(RATES[i]) }
-                    let names: Vec<str> = []
+                    let names: Vec<str> = ["Automatic"]
                     let on: u64 = 0
-                    for i in 0..std.num.min(a.encoders.len(), 4u64) {
+                    for i in 0..std.num.min(a.encoders.len(), 3u64) {
                         names.push(a.encoders[i].name.clone())
-                        if a.encoders[i].name == a.set.encoder { on = i }
+                        if a.encoders[i].name == a.set.encoder { on = i + 1u64 }
                     }
-                    if !names.is_empty() { options(mut v, "e", "H.264 encoder", names, on) { i => .SetEncoder(i) } }
+                    options(mut v, "e", "H.264 encoder (automatic is recommended: the first one that passes a test)", names, on) { i => .SetEncoder(i) }
+                    v.row("dr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                        button(mut v, "test", "Test my PC", .Solid, .Hug, .TestPc)
+                        say(mut v, "tn", "Checks that every encoder makes video that plays.", 12.0, ui.FACE_REGULAR, FAINT())
+                    }
                 }
                 .Effects => {
                     let on: u64 = if !a.set.cursor_fx && !a.set.zoom && !a.set.keys { 0u64 } else if a.set.cursor_fx && a.set.zoom { if a.set.keys { 2u64 } else { 1u64 } } else { 9u64 }

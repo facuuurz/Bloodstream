@@ -126,3 +126,19 @@ test "effect presets switch the effects as a set" {
     go(mut a, .Preset(0u64))
     assert !a.set.zoom && !a.set.cursor_fx
 }
+
+test "the buttons of a saved recording take clicks and the report draws" {
+    let a = App.new(studio.Project.starter(), studio.Settings.default())
+    hear(mut a, .FileDone { path: "/tmp/clip.mp4", ms: 5000, bytes: 1000000, frames: 300, more: false })
+    let w = ui.Scene.open<Msg>(1024u64, 1440.0, 900.0)
+    frame_of(a, mut w)
+    // The message sits above the dock; its buttons are on the right half.
+    for x in 700..1000u32 {
+        if x % 12u32 == 0u32 && a.wishes.len() < 2u64 { click(mut a, mut w, x.to_f32(), 900.0 - 236.0 - 26.0 - 18.0 - 24.0) }
+    }
+    assert !a.wishes.is_empty()
+    a.popup = .Report
+    frame_of(a, mut w)
+    hear(mut a, .Doctor { text: "PASSED  AMD\n  pictures: 14 in\n\nFAILED  other" })
+    frame_of(a, mut w)
+}

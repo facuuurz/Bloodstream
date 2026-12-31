@@ -5,7 +5,7 @@ namespace app
 @derive(Copy, Eq) pub enum Tab { Output, Video, Effects, Stream, Keys }
 
 @derive(Copy, Eq)
-pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition, Props, Collections }
+pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition, Props, Collections, Report }
 
 /// What the rename box edits.
 @derive(Copy, Eq) pub enum Named { Project, Scene(u64), Item(u64) }
@@ -98,7 +98,13 @@ pub enum Msg {
     SetKbps(u32)
     SetContainer(studio.Container)
     SetReplay(u32)
+    /// 0 lets the program choose; the rest are the rows of the encoder list, from 1.
     SetEncoder(u64)
+    /// Tries every encoder and shows the report.
+    TestPc
+    CopyReport
+    OpenSaved
+    ShowSaved
     Cursor(bool)
     Zoom(bool)
     Keys(bool)
@@ -136,6 +142,11 @@ pub enum Wish {
     ListCollections
     LoadCollection(str)
     NewCollection
+    Doctor
+    Copy(str)
+    /// Plays a recording, or shows it in its folder.
+    OpenFile(str)
+    ShowFile(str)
 }
 
 /// A rectangle being drawn to crop the selected source.
@@ -145,7 +156,8 @@ pub enum Wish {
 @derive(Copy)
 struct Drag { on: bool = false, item: u64 = 0, handle: studio.Handle = .Body, x: f32 = 0.0, y: f32 = 0.0, xf: studio.Transform = studio.Transform {}, crop: studio.Crop = studio.Crop {}, moved: bool = false }
 
-pub struct Toast { text: str = "", bad: bool = false, until: i64 = 0 }
+/// `file` is the recording the message is about, if any.
+pub struct Toast { text: str = "", bad: bool = false, until: i64 = 0, file: str = "" }
 
 pub struct App {
     p: studio.Project
@@ -162,6 +174,10 @@ pub struct App {
     devices: Vec<media.Device> = []
     encoders: Vec<media.Device> = []
     gpu: str = ""
+    /// The encoder at work; empty while nothing is encoded.
+    using: str = ""
+    /// The last report of `TestPc`; empty while it is being made.
+    report: str = ""
     drag: Drag = Drag {}
     area: Region = Region {}
     /// Enlargement of the picture in the window and the point it grows from, as fractions of the picture.
@@ -232,6 +248,31 @@ pub fn App.format(a: App) -> engine.Format {
     let enc: i32 = -1
     for i in 0..a.encoders.len() { if a.encoders[i].name == a.set.encoder { enc = i.to_i32() } }
     engine.Format { out_w: (w & 0xFFFFFFFEu64).to_u32(), out_h: (h & 0xFFFFFFFEu64).to_u32(), fps: a.set.fps, video_kbps: a.set.video_kbps, audio_kbps: a.set.audio_kbps, encoder: enc }
+}
+
+/// The most that Twitch takes, by its Broadcasting Guidelines: 6000 kb/s of video and 160 of AAC.
+pub const TWITCH_VIDEO: u32 = 6000
+pub const TWITCH_AUDIO: u32 = 160
+
+pub fn for_twitch(f: engine.Format) -> engine.Format {
+    engine.Format { video_kbps: std.num.min(f.video_kbps, TWITCH_VIDEO), audio_kbps: std.num.min(f.audio_kbps, TWITCH_AUDIO), ..f }
+}
+
+/// Twitch hands out servers under both names.
+pub fn is_twitch(url: str) -> bool {
+    let u = url.lower()
+    u.contains("twitch.tv") || u.contains("contribute.live-video.net")
+}
+
+/// The format for a stream to the chosen service. Recordings alone keep the full quality.
+pub fn App.air_format(a: App) -> engine.Format { if is_twitch(a.set.stream_url) { for_twitch(a.format()) } else { a.format() } }
+
+/// Says when a recording and a stream have to share one encoder at a bitrate that suits only one of them.
+fn App.sharing(a: App) -> str {
+    if a.air_format() == a.format() { return "" }
+    let mine = "${a.set.video_kbps} + ${a.set.audio_kbps} kb/s"
+    if a.io.file { return "Recording and stream share one encoder, now at $mine. Twitch takes up to $TWITCH_VIDEO + $TWITCH_AUDIO, so the stream may fail. Stop recording first to stream within its limit" }
+    ""
 }
 
 fn App.tuned(mut a: App) {
@@ -465,7 +506,15 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .SetAudioKbps(n) => { a.set.audio_kbps = n; a.tuned() }
         .SetContainer(c) => { a.set.container = c; a.dirty = true }
         .SetReplay(n) => { a.set.replay_s = n; a.dirty = true; a.out.push(.Replay { seconds: n }) }
-        .SetEncoder(i) => { a.set.encoder = if i < a.encoders.len() { a.encoders[i].name.clone() } else { "" }; a.tuned() }
+        .SetEncoder(i) => { a.set.encoder = if i > 0 && i <= a.encoders.len() { a.encoders[i - 1u64].name.clone() } else { "" }; a.tuned() }
+        .TestPc => if a.busy() { a.say("Stop recording, streaming and the replay buffer first", true) } else {
+            a.report = ""
+            a.popup = .Report
+            a.wishes.push(.Doctor)
+        }
+        .CopyReport => if !a.report.is_empty() { a.wishes.push(.Copy(a.report.clone())) }
+        .OpenSaved => if !a.toast.file.is_empty() { a.wishes.push(.OpenFile(a.toast.file.clone())) }
+        .ShowSaved => if !a.toast.file.is_empty() { a.wishes.push(.ShowFile(a.toast.file.clone())) }
         .Cursor(on) => { a.set.cursor_fx = on; a.effects() }
         .Zoom(on) => { a.set.zoom = on; a.effects() }
         .Keys(on) => { a.set.keys = on; a.effects() }

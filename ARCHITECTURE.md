@@ -26,7 +26,7 @@ calls Blood cannot make itself (COM-based capture, GPU, codec, audio and TLS API
 | `rtmp` | Blood | nothing | RTMP client as a state machine: bytes in, bytes out |
 | `dsp` | Blood | nothing | Gain, gate, compressor, limiter, noise suppression, mixing, meters |
 | `media` | Blood and C | the host | Typed wrapper over `media/native/bobs.h` |
-| `engine` | Blood | files, network, clock | The three workers |
+| `engine` | Blood | files, network, clock | The four workers |
 | `app` | Blood | the above and the window | Interface, saving, command line |
 
 The pure packages declare no capabilities, so the compiler refuses any file, network or clock access in them.
@@ -38,7 +38,8 @@ Every rule in the editor, containers and audio chain is tested without a GPU or 
 - Audio is interleaved stereo `f32` at 48 kHz in blocks of 1,024 frames.
 - Video is BGRA on the canvas and NV12 (BT.709, limited range) for the encoder.
 - Geometry is `f32` canvas pixels, y down, clockwise degrees. An item stores its centre and size.
-- Encoded H.264 leaves the host as Annex B; `mux` converts it.
+- Encoded H.264 leaves the host as Annex B; `mux.Assembler` converts it. It takes SPS, PPS and key frames from the video. What the driver says about them is used only when the video has no SPS and PPS.
+- An encoder is used after `engine/trial.blood` has decoded what it made and seen the right picture, once per run and format.
 - `app/state.blood` is pure. Edits leave commands for the engine in `out` and requests to the outside in `wishes`; the window loop carries both out.
 
 ## Threads
@@ -52,6 +53,10 @@ network only the uplink. When the encoder falls behind, the engine drops the fra
 - When the engine finds itself more than a second late, it takes that time out of the clock that pictures and sound share, so files, streams and replays go on without a hole.
 - A recording interrupted by a crash stays playable in every format, up to its last whole group of pictures (two seconds). MP4 grows as fragments; finishing it writes the classic index and one header that hides the fragments.
 - A lost source (unplugged camera, closed window, locked desktop) is retried every two seconds.
+- An encoder that fails its trial is passed over for the next one in the list, and one that goes silent at work is not used again until the program restarts. The user is told both times.
+- A file holds one description of its video. If the encoder changes it, the recording goes on in `NAME (part 2)`.
+- A stream counts as live from its first key frame on.
+- Finished recordings are opened through Media Foundation on a worker of their own.
 - A lost connection is retried up to 20 times while recording continues.
 - A damaged project file is kept aside and replaced by a new project.
 

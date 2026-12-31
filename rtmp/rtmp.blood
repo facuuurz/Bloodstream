@@ -145,6 +145,9 @@ pub fn Client.send_audio(mut c: rtmp.Client, ts_ms: u32, body: [u8]) {
     if c.state == .Publishing { c.send(AUDIO_CSID, AUDIO, c.stream_id, ts_ms, body) }
 }
 
+/// Time of the last video message, in milliseconds.
+pub fn Client.last_video(c: rtmp.Client) -> u32 { c.sent[VIDEO_CSID.to_u64()].ts }
+
 /// Ends the session. Send the remaining output, then close the socket. A `Failed` session stays `Failed`.
 pub fn Client.close(mut c: rtmp.Client) {
     if c.is_over() { return }

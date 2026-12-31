@@ -123,7 +123,12 @@ size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
     case BOBS_LIST_MONITORS: EnumDisplayMonitors(NULL, NULL, on_monitor, (LPARAM)&t); break;
     case BOBS_LIST_WINDOWS: EnumWindows(on_window, (LPARAM)&t); break;
     case BOBS_LIST_ENCODERS: list_encoders(&t); break;
-    case BOBS_LIST_GPU: text_add(&t, "%s\t%s\n", G.software ? "software" : "hardware", G.name); break;
+    case BOBS_LIST_GPU: {
+        RTL_OSVERSIONINFOW v = { sizeof v }; LONG (WINAPI *ask)(RTL_OSVERSIONINFOW *) = (LONG (WINAPI *)(RTL_OSVERSIONINFOW *))(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+        if (ask) ask(&v); // GetVersion answers with what the manifest asks for
+        text_add(&t, "%s\t%s\t0\t0\t0\t0\tdriver %s, Windows %lu.%lu.%lu\n", G.software ? "software" : "hardware", G.name, G.driver[0] ? G.driver : "unknown", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
+        break;
+    }
     default: list_media_devices(what, &t); break;
     }
     size_t n = copy_out(t.p ? t.p : "", t.n, out, cap);

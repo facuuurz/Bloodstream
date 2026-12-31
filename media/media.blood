@@ -14,6 +14,8 @@ shareable extern service Host {
     fn secret_get(name: [u8], mut out: [u8]) -> u64 = "bobs_secret_get"
     fn pick(kind: u32, title: [u8], mut out: [u8]) -> u64 = "bobs_pick"
     fn reveal(path: [u8]) -> () = "bobs_reveal"
+    fn launch(path: [u8]) -> () = "bobs_launch"
+    fn file_check(path: [u8], all: u32, mut out: Check) -> i32 = "bobs_file_check"
     fn preview_take(target: u32, seen: u64, mut out: [u8], mut w: u32, mut h: u32) -> u64 = "bobs_preview_take"
 
     fn open(force_software: u32) -> i32 = "bobs_open"
@@ -48,6 +50,12 @@ shareable extern service Host {
     fn venc_open(encoder: i32, w: u32, h: u32, fps_num: u32, fps_den: u32, kbps: u32, gop: u32) -> i32 = "bobs_venc_open"
     fn venc_submit(pts: i64) -> i32 = "bobs_venc_submit"
     fn venc_key() -> () = "bobs_venc_key"
+    fn venc_stats_read(mut out: EncoderStats) -> () = "bobs_venc_stats_read"
+    fn venc_log(mut out: [u8]) -> u64 = "bobs_venc_log"
+    fn vdec_open(w: u32, h: u32) -> i32 = "bobs_vdec_open"
+    fn vdec_push(annexb: [u8], pts: i64) -> i32 = "bobs_vdec_push"
+    fn vdec_take(mut nv12: [u8], mut pts: i64) -> i32 = "bobs_vdec_take"
+    fn vdec_close() -> () = "bobs_vdec_close"
     fn venc_eos() -> () = "bobs_venc_eos"
     fn aenc_open(kbps: u32) -> i32 = "bobs_aenc_open"
     fn aenc_push(pcm: [f32], pts: i64) -> i32 = "bobs_aenc_push"
@@ -80,7 +88,20 @@ pub const LOST: u32 = 2
 pub struct Source { w: u32 = 0, h: u32 = 0, state: u32 = 0, frames: u32 = 0 }
 
 @repr(C) @derive(Copy, Eq)
-pub struct PacketInfo { pts: i64 = 0, dts: i64 = 0, size: u32 = 0, key: u32 = 0 }
+pub struct PacketInfo { pts: i64 = 0, dts: i64 = 0, size: u32 = 0, flags: u32 = 0 }
+
+/// Bits of `PacketInfo.flags`: what the driver calls a key frame, and a change of the output format just before.
+pub const MARKED_KEY: u32 = 1
+pub const NEW_FORMAT: u32 = 2
+
+/// Counters of the open encoder: frames submitted, accepted, refused and lost on the way; packets that came out,
+/// how many were marked as key frames or came out of order; format changes.
+@repr(C) @derive(Copy, Eq)
+pub struct EncoderStats { taken: u64 = 0, fed: u64 = 0, rejected: u64 = 0, lost: u64 = 0, out: u64 = 0, marked: u64 = 0, reordered: u64 = 0, changes: u64 = 0 }
+
+/// What Windows found in a recording. `error` is an HRESULT, `length` nanoseconds.
+@repr(C) @derive(Copy, Eq)
+pub struct Check { w: u32 = 0, h: u32 = 0, frames: u32 = 0, black: u32 = 0, sound: u32 = 0, error: i32 = 0, length: i64 = 0 }
 
 @derive(Copy, Eq) pub enum List { Monitors, Windows, Webcams, Mics, Speakers, Encoders, Gpu }
 
@@ -150,6 +171,20 @@ pub fn encoder_name() -> str needs { Host } {
     let buf: Vec<u8> = Vec.filled<u8>(256u64, 0u8)
     let n = std.num.min(Host.venc_name(mut buf), 256u64)
     text_of(buf.view_of()[0u64..n])
+}
+
+/// What failed inside the open encoder, with its error codes. Empty when nothing did.
+pub fn encoder_log() -> str needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(1024u64, 0u8)
+    let n = std.num.min(Host.venc_log(mut buf), 1024u64)
+    text_of(buf.view_of()[0u64..n])
+}
+
+/// The header the encoder gives for its stream, in Annex B. Empty when it gives none.
+pub fn encoder_header() -> Vec<u8> needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(1024u64, 0u8)
+    let n = std.num.min(Host.venc_header(mut buf), 1024u64)
+    buf.view_of()[0u64..n].to_vec()
 }
 
 /// Window handle from a `List.Windows` row id.

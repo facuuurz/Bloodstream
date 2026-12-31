@@ -1,0 +1,222 @@
+/// Proves an encoder before anything is trusted to it. Drivers accept a format and then deliver nothing, black
+/// pictures, or a header that belongs to another stream. So every encoder first encodes a known picture, its packets
+/// go through the same assembly as a recording, and a decoder has to see that picture again.
+namespace engine
+
+/// Frames of a trial, and the distance of its key frames.
+const TRIAL_FRAMES: u64 = 14
+const TRIAL_GOP: u32 = 5
+/// How long an encoder may go without delivering anything.
+const TRIAL_PATIENCE: i64 = 3000000000
+
+/// What came out of one trial.
+pub struct Verdict {
+    name: str = ""
+    /// Empty when the encoder can be trusted, else the reason in words for the user.
+    why: str = ""
+    /// Pictures submitted, packets that came out, pictures decoded and pictures that show what they should.
+    sent: u64 = 0
+    packets: u64 = 0
+    decoded: u64 = 0
+    right: u64 = 0
+    black: u64 = 0
+    /// Key frames by the driver's word, and IDR pictures in the video.
+    marked: u64 = 0
+    keys: u64 = 0
+    /// False when Windows has no decoder for this size, so that the pictures could not be looked at.
+    judged: bool = false
+    /// Parameter sets in the header of the encoder and inside its video, in hex.
+    header: str = ""
+    inside: str = ""
+    stats: media.EncoderStats = media.EncoderStats {}
+    log: str = ""
+    ms: i64 = 0
+}
+
+pub fn Verdict.ok(v: Verdict) -> bool { v.why.is_empty() }
+
+/// SPS and PPS of an Annex B stream in hex, in the order they come.
+fn sets_of(data: [u8]) -> str {
+    let out = ""
+    let at = 0u64
+    while mux.next_nal(data, mut at) is .Some((from, to)) {
+        let kind = data[from] & 31u8
+        if kind == 7u8 || kind == 8u8 {
+            if !out.is_empty() { out.push(" ") }
+            out.push(if kind == 7u8 { "SPS " } else { "PPS " })
+            out.push(std.text.to_hex(data[from..to].to_vec()))
+        }
+    }
+    out
+}
+
+/// The reason to refuse an encoder, or empty. Reads only the counters.
+fn Verdict.judge(v: Verdict, described: bool) -> str {
+    if v.packets == 0u64 { return "it delivered no video" }
+    if !described { return "its video has no SPS and PPS" }
+    if v.keys < 2u64 { return "it makes no key frames" }
+    if v.stats.reordered > 0u64 { return "it delivers pictures out of order" }
+    if v.packets + 2u64 < v.sent { return "it lost ${v.sent - v.packets} of ${v.sent} pictures" }
+    if !v.judged { return "" }
+    if v.decoded == 0u64 { return "its video cannot be decoded" }
+    if v.right + 2u64 >= v.sent { return "" }
+    if v.black * 2u64 > v.decoded { return "its pictures come out black" }
+    if v.decoded + 2u64 < v.sent { return "only ${v.decoded} of its ${v.sent} pictures can be decoded" }
+    "${v.sent - v.right} of its ${v.sent} pictures come out wrong"
+}
+
+struct Judge { asm: mux.Assembler, v: Verdict, step: i64, w: u32, h: u32, raw: Vec<u8>, data: Vec<u8>, back: Vec<u8>, px: Vec<u8> }
+
+/// Looks at the pictures the decoder has ready.
+fn Judge.look(mut j: Judge) needs { media.Host } {
+    while true {
+        let pts: i64 = 0
+        let got = media.Host.vdec_take(mut j.px, mut pts)
+        if got == 0 { return }
+        j.v.decoded += 1
+        if got != 1 { continue }
+        match pattern_check(((pts + j.step / 2i64) / j.step).to_u64(), j.px, j.w, j.h) {
+            .Right => { j.v.right += 1 }
+            .Black => { j.v.black += 1 }
+            .Wrong => {}
+        }
+    }
+}
+
+/// Takes one packet from the encoder through to the decoder. Returns what `venc_take` said.
+fn Judge.take(mut j: Judge, wait_ms: u32, mut keep: Vec<mux.Packet>) -> i32 needs { media.Host } {
+    let i = media.PacketInfo {}
+    let got = media.Host.venc_take(mut j.raw, mut i, wait_ms)
+    if got == -7 { j.raw = Vec.filled<u8>(i.size.to_u64() * 2u64, 0u8); return 1 }
+    if got != 1 { return got }
+    let unit: [u8] = j.raw.view_of()[0u64..i.size.to_u64()]
+    if j.v.packets == 0u64 || i.flags & media.NEW_FORMAT != 0u32 {
+        let h = media.encoder_header()
+        j.asm.describe(h)
+        j.v.header = sets_of(h)
+    }
+    if j.v.inside.is_empty() { j.v.inside = sets_of(unit) }
+    let a = j.asm.feed(unit, mut j.data)
+    if !a.picture { return 1 }
+    j.v.packets += 1
+    if a.key { j.v.keys += 1 }
+    if j.asm.info() is .Some(v) {
+        mux.avcc_to_annexb(v, a.key, j.data, mut j.back)
+        if j.v.judged {
+            let _ = media.Host.vdec_push(j.back, i.pts)
+            j.look()
+        }
+        keep.push(mux.Packet { track: .Video, pts: i.pts, dts: i.dts, dur: j.step, key: a.key, data: j.data.clone() })
+    }
+    1
+}
+
+/// Tries the encoder in row `row` with the format of `f`. Draws on the program canvas, which must exist, and leaves the
+/// encoder closed. `keep` gets the packets as a recording would, and `info` their description.
+fn try_encoder(row: i32, f: Format, cw: u32, ch: u32, mut keep: Vec<mux.Packet>, mut info: Option<mux.VideoInfo>) -> Verdict needs { media.Host } {
+    let begun = media.Host.now()
+    let w = f.out_w & 0xFFFFFFFEu32
+    let h = f.out_h & 0xFFFFFFFEu32
+    if media.Host.venc_open(row, f.out_w, f.out_h, f.fps, 1u32, f.video_kbps, TRIAL_GOP) != 0 {
+        return Verdict { name: media.encoder_name(), why: "it does not open (${media.last_error()})", log: media.encoder_log() }
+    }
+    let judged = media.Host.vdec_open(w, h) == 0
+    let j = Judge {
+        asm: mux.Assembler.new(w, h, f.fps, 1u32), v: Verdict { name: media.encoder_name(), judged }, step: 1000000000i64 / f.fps.to_i64(), w, h
+        raw: Vec.filled<u8>(1048576u64, 0u8), data: [], back: [], px: Vec.filled<u8>(w.to_u64() * h.to_u64() * 3u64 / 2u64, 0u8)
+    }
+    let layers: Vec<studio.Layer> = []
+    let moved = begun
+    let stuck = false
+    for n in 0..TRIAL_FRAMES {
+        // Key frames come by distance or on request; an encoder that knows one of the two will do.
+        if n == TRIAL_FRAMES / 2u64 { media.Host.venc_key() }
+        pattern_layers(n, cw, ch, mut layers)
+        let _ = media.Host.compose(0u32, layers)
+        while media.Host.venc_submit(n.to_i64() * j.step) != 0 {
+            if j.take(4u32, mut keep) == 1 { moved = media.Host.now() } else if media.Host.now() - moved > TRIAL_PATIENCE { stuck = true; break }
+        }
+        if stuck { break }
+        j.v.sent += 1
+        while j.take(0u32, mut keep) == 1 { moved = media.Host.now() }
+    }
+    media.Host.venc_eos()
+    moved = media.Host.now()
+    while media.Host.now() - moved < TRIAL_PATIENCE + 1000000000i64 {
+        let got = j.take(20u32, mut keep)
+        if got == 2 { break }
+        if got == 1 { moved = media.Host.now() }
+    }
+    if judged {
+        let _ = media.Host.vdec_push([], 0i64)
+        j.look()
+    }
+    media.Host.vdec_close()
+    media.Host.venc_stats_read(mut j.v.stats)
+    j.v.marked = j.v.stats.marked
+    j.v.log = media.encoder_log()
+    media.Host.enc_close()
+    info = j.asm.info()
+    let why = if stuck { "it stopped taking pictures" } else { j.v.judge(info.is_some()) }
+    j.v.why = move why
+    j.v.ms = (media.Host.now() - begun) / 1000000i64
+    let Judge { v, .. } = move j
+    v
+}
+
+/// One encoder with one format, and why it is not to be used; empty when it passed.
+struct Known { key: str, why: str }
+
+/// Remembers what trials said, so that each encoder and format proves itself once per run.
+struct Picker { known: Vec<Known> = [] }
+
+/// `on` is the encoder that is now open and `passed` why better ones were passed over. Without one, `why` tells what happened.
+struct Choice { on: str = "", passed: str = "", why: str = "" }
+
+fn Picker.verdict(p: Picker, key: str) -> Option<str> {
+    for k in p.known { if k.key == key { return .Some(k.why.clone()) } }
+    .None
+}
+
+/// From now on an encoder that passed counts as broken in every format, because it failed at work.
+fn Picker.condemn(mut p: Picker, name: str, why: str) {
+    for k in mut p.known { if k.key.starts_with("$name\t") { k.why = why.clone() } }
+}
+
+/// The rows of the encoder list in the order to try them: the chosen one, then the rest from the top.
+fn order_of(chosen: i32, n: u64) -> Vec<i32> {
+    let out: Vec<i32> = []
+    if chosen >= 0i32 && chosen.to_u64() < n { out.push(chosen) }
+    for i in 0..n { if i.to_i32() != chosen { out.push(i.to_i32()) } }
+    out
+}
+
+/// Opens the best encoder that passes its trial.
+fn Picker.open(mut p: Picker, f: Format, cw: u32, ch: u32) -> Choice needs { media.Host } {
+    let rows = media.list(.Encoders)
+    if rows.is_empty() { return Choice { why: "This PC has no H.264 encoder. The N editions of Windows need the Media Feature Pack" } }
+    let c = Choice {}
+    for row in order_of(f.encoder, rows.len()) {
+        let name = rows[row.to_u64()].name.clone()
+        let key = "$name\t${f.out_w}x${f.out_h}@${f.fps}"
+        let why = ""
+        if p.verdict(key) is .Some(w) { why = move w } else {
+            let keep: Vec<mux.Packet> = []
+            let info: Option<mux.VideoInfo> = .None
+            let v = try_encoder(row, f, cw, ch, mut keep, mut info)
+            why = v.why.clone()
+            p.known.push(Known { key: move key, why: why.clone() })
+        }
+        if why.is_empty() {
+            if media.Host.venc_open(row, f.out_w, f.out_h, f.fps, 1u32, f.video_kbps, f.fps * 2u32) == 0 {
+                c.on = move name
+                return c
+            }
+            why = "it does not open (${media.last_error()})"
+        }
+        if !c.passed.is_empty() { c.passed.push("; ") }
+        c.passed.push("$name: $why")
+    }
+    c.why = "No encoder on this PC makes video that plays, so nothing was started. ${c.passed}"
+    c
+}

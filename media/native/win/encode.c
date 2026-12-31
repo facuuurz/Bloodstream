@@ -1,6 +1,7 @@
 // H.264 and AAC through Media Foundation transforms. NVENC, AMF and Quick Sync all register as hardware
-// transforms, so one path drives them; the Microsoft software encoder is the fallback.
+// transforms, so one path drives them. Which one to use, and whether it can be trusted, is decided in engine/trial.blood.
 #include "host.h"
+#include "../diag.h"
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -27,9 +28,10 @@ enum { RATE_CBR = 0, PROFILE_BASE = 66, PROFILE_MAIN = 77, PROFILE_HIGH = 100 };
 
 static struct {
     IMFTransform *mft; IMFMediaEventGenerator *events; ICodecAPI *api;
-    bool async, eos, draining, done, first; int need;
-    UINT w, h; char name[160]; int64_t frame_hns;
+    IMFActivate *act; bool async, eos, draining, done, changed; int need;
+    UINT w, h; char name[160]; int64_t frame_hns, moved, last_pts;
     uint8_t head[1024]; size_t head_n;
+    Fault fault; Dump dump; Log log; bobs_venc_stats st;
     Queue out; Times times;
     // GPU side, engine thread only
     ID3D11Texture2D *y, *uv, *sy[STAGES], *suv[STAGES]; ID3D11RenderTargetView *yr, *uvr; int64_t spts[STAGES]; uint64_t put, got;
@@ -50,7 +52,20 @@ static int64_t recall(const Times *t, int64_t hns) { // encoders may round by on
     return hns * 100;
 }
 
-typedef struct Enc { IMFActivate *act; bool hw; } Enc;
+// How long an encoder that was told to finish may stay silent.
+#define PATIENCE 3000000000LL
+static void note_hr(const char *what, HRESULT hr) {
+    char b[48]; snprintf(b, sizeof b, "%s 0x%08lX", what, (unsigned long)hr);
+    EnterCriticalSection(&V.lock); bool fresh = log_add(&V.log, b); LeaveCriticalSection(&V.lock);
+    if (fresh) trace("encoder %s: %s", V.name, b);
+}
+static void note(const char *what) {
+    EnterCriticalSection(&V.lock); bool fresh = log_add(&V.log, what); LeaveCriticalSection(&V.lock);
+    if (fresh) trace("encoder %s: %s", V.name, what);
+}
+static bool faulty(int kind) { return V.fault.kind == kind && (!V.fault.late || V.st.fed >= FAULT_LATE); }
+
+typedef struct Enc { IMFActivate *act; bool hw, bad; } Enc;
 static UINT32 find(Enc *e, UINT32 cap) {
     MFT_REGISTER_TYPE_INFO out = { MFMediaType_Video, MFVideoFormat_H264 }; UINT32 n = 0;
     const UINT32 flags[2] = { MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER };
@@ -61,6 +76,7 @@ static UINT32 find(Enc *e, UINT32 cap) {
         for (UINT32 i = 0; i < c; i++) if (n < cap) e[n++] = (Enc){ a[i], k == 0 }; else RELEASE(a[i]);
         CoTaskMemFree(a);
     }
+    if (fault_extra() && n && n < cap) { memmove(e + 1, e, n * sizeof *e); e[0] = (Enc){ e[n].act, true, true }; IUnknown_AddRef((IUnknown *)e[0].act); n++; }
     return n;
 }
 static void enc_name(IMFActivate *a, char *out, size_t cap) {
@@ -69,7 +85,7 @@ static void enc_name(IMFActivate *a, char *out, size_t cap) {
 }
 void list_encoders(Text *t) {
     Enc e[16]; UINT32 n = find(e, 16); char name[160];
-    for (UINT32 i = 0; i < n; i++) { enc_name(e[i].act, name, sizeof name); text_add(t, "%s\t%s\n", e[i].hw ? "hardware" : "software", name); RELEASE(e[i].act); }
+    for (UINT32 i = 0; i < n; i++) { enc_name(e[i].act, name, sizeof name); if (e[i].bad) snprintf(name, sizeof name, FAULT_NAME); text_add(t, "%s\t%s\n", e[i].hw ? "hardware" : "software", name); RELEASE(e[i].act); }
 }
 
 static void set_u32(const GUID *key, UINT32 v) { if (V.api) { VARIANT x; VariantInit(&x); x.vt = VT_UI4; x.ulVal = v; ICodecAPI_SetValue(V.api, key, &x); } }
@@ -113,7 +129,11 @@ static HRESULT configure(IMFActivate *act, UINT32 fn, UINT32 fd, UINT32 kbps, UI
     RELEASE(in); RELEASE(out);
     return hr;
 }
-static void drop_mft(void) { RELEASE(V.events); RELEASE(V.api); if (V.mft) IMFTransform_ProcessMessage(V.mft, MFT_MESSAGE_NOTIFY_END_STREAMING, 0); RELEASE(V.mft); }
+static void drop_mft(void) {
+    RELEASE(V.events); RELEASE(V.api); if (V.mft) IMFTransform_ProcessMessage(V.mft, MFT_MESSAGE_NOTIFY_END_STREAMING, 0); RELEASE(V.mft);
+    if (V.act) IMFActivate_ShutdownObject(V.act); // hardware encoders have few sessions to give
+    RELEASE(V.act);
+}
 
 void encode_release_gpu(void) {
     RELEASE(V.yr); RELEASE(V.uvr); RELEASE(V.y); RELEASE(V.uv);
@@ -128,73 +148,49 @@ static bool plane(UINT w, UINT h, DXGI_FORMAT f, ID3D11Texture2D **t, ID3D11Rend
 }
 
 static HRESULT fetch(IMFTransform *m, Queue *q, const Times *times, bool video);
-static IMFSample *sample(const void *data, DWORD n, int64_t hns, int64_t dur);
-static void fresh(void) { for (Pkt *p; (p = pop(&V.out));) free(p); V.first = true; V.need = 0; V.head_n = 0; V.times.n = 0; }
-// Graphics drivers sometimes accept a format and then deliver nothing. Encodes grey frames until a packet comes out.
-static bool delivers(void) {
-    DWORD n = V.w * V.h * 3 / 2; uint8_t *px = malloc(n); int64_t end = bobs_now() + 2000000000LL;
-    if (!px) return false;
-    memset(px, 128, n);
-    for (int fed = 0; !V.out.head && bobs_now() < end;) {
-        bool moved = false; IMFMediaEvent *ev = NULL;
-        while (V.async && SUCCEEDED(IMFMediaEventGenerator_GetEvent(V.events, MF_EVENT_FLAG_NO_WAIT, &ev))) {
-            MediaEventType t = MEUnknown; IMFMediaEvent_GetType(ev, &t); RELEASE(ev); moved = true;
-            if (t == METransformNeedInput) V.need++; else if (t == METransformHaveOutput) fetch(V.mft, &V.out, &V.times, true);
-        }
-        if ((V.need > 0 || !V.async) && fed < 60) {
-            IMFSample *s = sample(px, n, fed * V.frame_hns, V.frame_hns); HRESULT hr = s ? IMFTransform_ProcessInput(V.mft, 0, s, 0) : E_OUTOFMEMORY;
-            RELEASE(s); fed++; V.need--; moved = true;
-            if (FAILED(hr)) break;
-            if (!V.async) while (SUCCEEDED(fetch(V.mft, &V.out, &V.times, true))) {}
-        }
-        if (!moved) Sleep(1);
-    }
-    free(px);
-    return V.out.head != NULL;
-}
+static IMFSample *sample(const void *data, DWORD n, int64_t hns, int64_t dur, DWORD align);
 
 int32_t bobs_venc_open(int32_t encoder, uint32_t w, uint32_t h, uint32_t fn, uint32_t fd, uint32_t kbps, uint32_t gop) {
     locks();
     if (V.mft) return fail(-1, "the video encoder is already running");
     if (!G.dev) return fail(-1, "the graphics device is closed");
     w &= ~1u; h &= ~1u; encode_release_gpu();
-    Enc e[16]; UINT32 n = find(e, 16); HRESULT hr = MF_E_NOT_FOUND;
-    V.w = w; V.h = h; V.frame_hns = fn ? 10000000LL * fd / fn : 333333; V.eos = V.draining = V.done = false; V.first = true; V.need = 0; V.head_n = 0; V.put = V.got = 0; V.in = V.take = 0; V.times.n = 0;
-    for (UINT32 i = 0; i < n && !V.mft; i++) { // the chosen encoder first, then the rest in order
-        UINT32 k = encoder >= 0 && (UINT32)encoder < n ? (i + (UINT32)encoder) % n : i;
-        hr = configure(e[k].act, fn, fd, kbps, gop);
-        if (FAILED(hr)) { drop_mft(); continue; }
+    Enc e[16]; UINT32 n = find(e, 16), k = encoder > 0 ? (UINT32)encoder : 0;
+    V.w = w; V.h = h; V.frame_hns = fn ? 10000000LL * fd / fn : 333333; V.eos = V.draining = V.done = V.changed = false; V.need = 0; V.head_n = 0; V.put = V.got = 0; V.in = V.take = 0; V.times.n = 0;
+    V.last_pts = INT64_MIN; V.name[0] = 0; memset(&V.log, 0, sizeof V.log); memset(&V.st, 0, sizeof V.st); memset(&V.fault, 0, sizeof V.fault);
+    HRESULT hr = MF_E_NOT_FOUND;
+    if (k < n) {
         enc_name(e[k].act, V.name, sizeof V.name);
-        static char proven[200]; char now[200], force[4]; // each encoder and size proves itself once per run
-        snprintf(now, sizeof now, "%s %ux%u@%u", V.name, w, h, fn);
-        if ((e[k].hw || GetEnvironmentVariableA("BLOOD_OBS_PROBE", force, sizeof force)) && strcmp(now, proven)) {
-            bool good = delivers();
-            trace("encoder %s: %s", now, good ? "delivers" : "opened but delivered nothing");
-            drop_mft(); fresh(); IMFActivate_ShutdownObject(e[k].act);
-            if (!good) { hr = MF_E_NOT_FOUND; continue; }
-            memcpy(proven, now, sizeof proven);
-            hr = configure(e[k].act, fn, fd, kbps, gop);
-            if (FAILED(hr)) { drop_mft(); continue; }
-        }
+        if (e[k].bad) snprintf(V.name, sizeof V.name, FAULT_NAME);
+        if (e[k].bad || fault_read().all) V.fault = fault_read();
+        V.act = e[k].act; IUnknown_AddRef((IUnknown *)V.act);
+        hr = configure(V.act, fn, fd, kbps, gop);
+        if (FAILED(hr)) drop_mft();
     }
     for (UINT32 i = 0; i < n; i++) RELEASE(e[i].act);
-    if (!V.mft) return fail_hr("No H.264 encoder accepted this format;", hr);
+    if (!n) return fail(-1, "Windows has no H.264 encoder. The N editions need the Media Feature Pack");
+    if (!V.mft) return fail_hr("Opening it", hr);
     bool ok = plane(w, h, DXGI_FORMAT_R8_UNORM, &V.y, &V.yr, V.sy) && plane(w / 2, h / 2, DXGI_FORMAT_R8G8_UNORM, &V.uv, &V.uvr, V.suv);
     for (int i = 0; i < FRAMES; i++) { free(V.frame[i].nv12); V.frame[i].nv12 = malloc((size_t)w * h * 3 / 2); ok = ok && V.frame[i].nv12; }
     if (!ok) { drop_mft(); encode_release_gpu(); return fail(-1, "not enough memory for the encoder"); }
+    dump_open(&V.dump, V.name, w, h);
+    V.moved = bobs_now();
     return 0;
 }
 
-static void copy_plane(uint8_t *dst, ID3D11Texture2D *src, UINT bytes, UINT rows) {
+static bool copy_plane(uint8_t *dst, ID3D11Texture2D *src, UINT bytes, UINT rows) {
     D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(ID3D11DeviceContext_Map(G.ctx, (ID3D11Resource *)src, 0, D3D11_MAP_READ, 0, &m))) return;
+    HRESULT hr = ID3D11DeviceContext_Map(G.ctx, (ID3D11Resource *)src, 0, D3D11_MAP_READ, 0, &m);
+    if (FAILED(hr)) { note_hr("Reading the picture from the GPU", hr); return false; }
     for (UINT y = 0; y < rows; y++) memcpy(dst + (size_t)y * bytes, (uint8_t *)m.pData + (size_t)y * m.RowPitch, bytes);
     ID3D11DeviceContext_Unmap(G.ctx, (ID3D11Resource *)src, 0);
+    return true;
 }
 static void hand_over(void) { // oldest staged frame to the writer; submit() already made room
     uint32_t i = (uint32_t)(V.got % STAGES); Frame *f = &V.frame[V.in % FRAMES];
-    copy_plane(f->nv12, V.sy[i], V.w, V.h); copy_plane(f->nv12 + (size_t)V.w * V.h, V.suv[i], V.w, V.h / 2);
+    bool ok = copy_plane(f->nv12, V.sy[i], V.w, V.h) && copy_plane(f->nv12 + (size_t)V.w * V.h, V.suv[i], V.w, V.h / 2);
     f->pts = V.spts[i]; V.got++;
+    if (!ok) { V.st.lost++; return; } // better no picture than an old one
     EnterCriticalSection(&V.lock); V.in++; LeaveCriticalSection(&V.lock);
     SetEvent(V.wake);
 }
@@ -202,6 +198,7 @@ int32_t bobs_venc_submit(int64_t pts) {
     ID3D11ShaderResourceView *c = canvas_srv(0); UINT cw, ch; canvas_size(&cw, &ch);
     if (!V.mft || !c) return fail(-1, "the encoder is not running");
     EnterCriticalSection(&V.lock); uint32_t queued = V.in - V.take; LeaveCriticalSection(&V.lock);
+    V.st.in++;
     if (queued + (uint32_t)(V.put - V.got) >= FRAMES) return 1;
     if (V.put - V.got >= STAGES) hand_over();
     uint32_t i = (uint32_t)(V.put % STAGES); float sx = (float)cw / V.w, sy = (float)ch / V.h;
@@ -218,7 +215,8 @@ static volatile LONG g_force_key;
 void bobs_venc_key(void) { InterlockedExchange(&g_force_key, 1); }
 void bobs_venc_eos(void) {
     if (!V.mft) return;
-    while (V.got < V.put) {
+    for (int64_t end = bobs_now() + PATIENCE; V.got < V.put;) {
+        if (bobs_now() > end) { V.st.lost += V.put - V.got; V.got = V.put; break; } // the encoder hangs
         EnterCriticalSection(&V.lock); bool full = V.in - V.take >= FRAMES; LeaveCriticalSection(&V.lock);
         if (full) Sleep(1); else hand_over();
     }
@@ -226,54 +224,91 @@ void bobs_venc_eos(void) {
     SetEvent(V.wake);
 }
 
-static void keep_header(IMFTransform *m) {
-    IMFMediaType *t = NULL; UINT32 n = 0;
-    if (!V.head_n && SUCCEEDED(IMFTransform_GetOutputCurrentType(m, 0, &t)) && SUCCEEDED(IMFMediaType_GetBlob(t, &MF_MT_MPEG_SEQUENCE_HEADER, V.head, sizeof V.head, &n))) V.head_n = n;
+static void keep_header(IMFTransform *m) { // what the encoder says about its stream; mux.Assembler trusts the stream itself first
+    IMFMediaType *t = NULL; UINT32 n = 0; uint8_t b[sizeof V.head];
+    if (V.head_n) return;
+    if (SUCCEEDED(IMFTransform_GetOutputCurrentType(m, 0, &t)) && SUCCEEDED(IMFMediaType_GetBlob(t, &MF_MT_MPEG_SEQUENCE_HEADER, b, sizeof b, &n)) && n) { memcpy(V.head, b, n); V.head_n = n; dump_header(&V.dump, b, n); }
     RELEASE(t);
 }
-// One ProcessOutput call. Returns its HRESULT and queues the packet on success.
+// Hardware encoders announce their final output type with a format change; so do drivers that change their mind.
+static HRESULT accept_change(IMFTransform *m) {
+    HRESULT hr = MF_E_INVALIDMEDIATYPE; IMFMediaType *t = NULL;
+    for (DWORD i = 0; FAILED(hr) && SUCCEEDED(IMFTransform_GetOutputAvailableType(m, 0, i, &t)); i++) {
+        GUID g = { 0 }; UINT64 size = 0;
+        if (SUCCEEDED(IMFMediaType_GetGUID(t, &MF_MT_SUBTYPE, &g)) && IsEqualGUID(&g, &MFVideoFormat_H264)) {
+            hr = IMFTransform_SetOutputType(m, 0, t, 0);
+            if (FAILED(hr)) note_hr("Accepting the new output format", hr);
+            else if (SUCCEEDED(IMFMediaType_GetUINT64(t, &MF_MT_FRAME_SIZE, &size)) && size != ((UINT64)V.w << 32 | V.h)) { char b[48]; snprintf(b, sizeof b, "Size changed to %ux%u", (unsigned)(size >> 32), (unsigned)size); note(b); }
+        }
+        RELEASE(t);
+    }
+    V.st.changes++; V.changed = true; V.head_n = 0;
+    trace("encoder %s: output format changed, 0x%08lX", V.name, (unsigned long)hr);
+    return V.st.changes > 100 ? MF_E_INVALIDMEDIATYPE : hr;
+}
+static void keep_packet(uint8_t *p, DWORD n, int64_t ns, bool marked) {
+    dump_packet(&V.dump, p, n, ns, marked);
+    if (faulty(FAULT_SILENT)) return;
+    if (faulty(FAULT_NOKEY)) marked = false;
+    if (faulty(FAULT_BARE)) n = (DWORD)nal_strip(p, n);
+    Pkt *k = n ? malloc(sizeof *k + n) : NULL;
+    if (!k) return;
+    k->info = (bobs_pkt){ ns, ns, n, (marked ? 1u : 0u) | (V.changed ? 2u : 0u) }; memcpy(k->data, p, n);
+    V.changed = false; V.st.out++; V.st.marked += marked;
+    if (ns < V.last_pts) V.st.reordered++;
+    V.last_pts = ns;
+    push(&V.out, k);
+}
+// One ProcessOutput call. Queues a packet, or takes over a new output format, and says whether to go on.
 static HRESULT fetch(IMFTransform *m, Queue *q, const Times *times, bool video) {
     MFT_OUTPUT_STREAM_INFO si; MFT_OUTPUT_DATA_BUFFER o; IMFSample *own = NULL; IMFMediaBuffer *b = NULL; DWORD st = 0;
-    memset(&o, 0, sizeof o); IMFTransform_GetOutputStreamInfo(m, 0, &si);
+    memset(&o, 0, sizeof o); memset(&si, 0, sizeof si); IMFTransform_GetOutputStreamInfo(m, 0, &si);
     if (!(si.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES))) {
         MFCreateSample(&own); MFCreateMemoryBuffer(max(si.cbSize, 8192u), &b); IMFSample_AddBuffer(own, b); RELEASE(b); o.pSample = own;
     }
     HRESULT hr = IMFTransform_ProcessOutput(m, 0, 1, &o, &st);
-    if (hr == MF_E_TRANSFORM_STREAM_CHANGE) { // hardware encoders announce their final output type this way
-        IMFMediaType *t = NULL;
-        if (SUCCEEDED(IMFTransform_GetOutputAvailableType(m, 0, 0, &t))) IMFTransform_SetOutputType(m, 0, t, 0);
-        RELEASE(t);
-    } else if (SUCCEEDED(hr) && o.pSample) {
+    if (hr == MF_E_TRANSFORM_STREAM_CHANGE && video) hr = accept_change(m);
+    else if (SUCCEEDED(hr) && o.pSample) {
         BYTE *p = NULL; DWORD n = 0; LONGLONG ts = 0; UINT32 key = 0;
         if (video) keep_header(m);
         IMFSample_GetSampleTime(o.pSample, &ts); IMFSample_GetUINT32(o.pSample, &MFSampleExtension_CleanPoint, &key);
-        if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(o.pSample, &b)) && SUCCEEDED(IMFMediaBuffer_Lock(b, &p, NULL, &n))) {
-            Pkt *k = n ? malloc(sizeof *k + n) : NULL;
-            if (k) { int64_t ns = recall(times, ts); k->info = (bobs_pkt){ ns, ns, n, !video || key || V.first }; memcpy(k->data, p, n); if (video) { V.first = false; if (!V.head_n) { V.head_n = min(n, sizeof V.head); memcpy(V.head, p, V.head_n); } } push(q, k); }
+        HRESULT got = IMFSample_ConvertToContiguousBuffer(o.pSample, &b);
+        if (SUCCEEDED(got)) got = IMFMediaBuffer_Lock(b, &p, NULL, &n);
+        if (SUCCEEDED(got)) {
+            int64_t ns = recall(times, ts);
+            if (video) { if (n) keep_packet(p, n, ns, key != 0); }
+            else { Pkt *k = n ? malloc(sizeof *k + n) : NULL; if (k) { k->info = (bobs_pkt){ ns, ns, n, 1 }; memcpy(k->data, p, n); push(q, k); } }
             IMFMediaBuffer_Unlock(b);
-        }
-    }
+        } else if (video) note_hr("Reading a packet", got);
+    } else if (FAILED(hr) && video && hr != MF_E_TRANSFORM_NEED_MORE_INPUT) note_hr("ProcessOutput", hr);
     if (o.pSample && o.pSample != own) RELEASE(o.pSample);
     if (o.pEvents) RELEASE(o.pEvents);
     RELEASE(b); RELEASE(own);
     return hr;
 }
-static IMFSample *sample(const void *data, DWORD n, int64_t hns, int64_t dur) {
+static IMFSample *sample(const void *data, DWORD n, int64_t hns, int64_t dur, DWORD align) {
     IMFSample *s = NULL; IMFMediaBuffer *b = NULL; BYTE *p = NULL;
-    if (SUCCEEDED(MFCreateSample(&s)) && SUCCEEDED(MFCreateMemoryBuffer(n, &b)) && SUCCEEDED(IMFMediaBuffer_Lock(b, &p, NULL, NULL))) {
+    if (SUCCEEDED(MFCreateSample(&s)) && SUCCEEDED(MFCreateAlignedMemoryBuffer(n, align > 64 ? align - 1 : MF_64_BYTE_ALIGNMENT, &b)) && SUCCEEDED(IMFMediaBuffer_Lock(b, &p, NULL, NULL))) {
         memcpy(p, data, n); IMFMediaBuffer_Unlock(b); IMFMediaBuffer_SetCurrentLength(b, n); IMFSample_AddBuffer(s, b);
         IMFSample_SetSampleTime(s, hns); IMFSample_SetSampleDuration(s, dur);
     }
+    else RELEASE(s);
     RELEASE(b);
     return s;
 }
 static bool feed(void) { // next queued frame into the encoder
     EnterCriticalSection(&V.lock); bool have = V.take != V.in; LeaveCriticalSection(&V.lock);
     if (!have) return false;
-    Frame *f = &V.frame[V.take % FRAMES]; IMFSample *s = sample(f->nv12, V.w * V.h * 3 / 2, f->pts / 100, V.frame_hns);
+    Frame *f = &V.frame[V.take % FRAMES]; MFT_INPUT_STREAM_INFO si = { 0 }; IMFTransform_GetInputStreamInfo(V.mft, 0, &si);
+    if (faulty(FAULT_BLACK)) { memset(f->nv12, 16, (size_t)V.w * V.h); memset(f->nv12 + (size_t)V.w * V.h, 128, (size_t)V.w * V.h / 2); }
+    IMFSample *s = sample(f->nv12, V.w * V.h * 3 / 2, f->pts / 100, V.frame_hns, si.cbAlignment);
     remember(&V.times, f->pts);
-    if (InterlockedExchange(&g_force_key, 0)) set_u32(&API_FORCE_KEY, 1);
-    if (s) IMFTransform_ProcessInput(V.mft, 0, s, 0);
+    bool want_key = InterlockedExchange(&g_force_key, 0) != 0;
+    if (want_key && !faulty(FAULT_NOKEY)) set_u32(&API_FORCE_KEY, 1);
+    HRESULT hr = s ? IMFTransform_ProcessInput(V.mft, 0, s, 0) : E_OUTOFMEMORY;
+    if (hr == MF_E_NOTACCEPTING) { while (SUCCEEDED(fetch(V.mft, &V.out, &V.times, true))) {} hr = IMFTransform_ProcessInput(V.mft, 0, s, 0); } // it had pictures to give first
+    if (SUCCEEDED(hr)) V.st.fed++;
+    else { V.st.rejected++; note_hr("ProcessInput", hr); if (want_key) InterlockedExchange(&g_force_key, 1); }
     RELEASE(s);
     EnterCriticalSection(&V.lock); V.take++; LeaveCriticalSection(&V.lock);
     return true;
@@ -294,7 +329,7 @@ static bool step(void) { // returns whether anything moved
     } else {
         if (feed()) { moved = true; while (SUCCEEDED(fetch(V.mft, &V.out, &V.times, true))) {} }
     }
-    if (!V.draining && ended()) {
+    if (!V.draining && ended()) { V.moved = bobs_now();
         V.draining = moved = true;
         IMFTransform_ProcessMessage(V.mft, MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0); IMFTransform_ProcessMessage(V.mft, MFT_MESSAGE_COMMAND_DRAIN, 0);
         if (!V.async) { while (SUCCEEDED(fetch(V.mft, &V.out, &V.times, true))) {} V.done = true; }
@@ -312,13 +347,22 @@ int32_t bobs_venc_take(uint8_t *out, size_t cap, bobs_pkt *pkt, uint32_t wait_ms
     for (int64_t end = bobs_now() + (int64_t)wait_ms * 1000000;;) {
         if (V.out.head) return give(&V.out, out, cap, pkt);
         if (V.done) return 2;
-        if (step()) continue;
+        if (step()) { V.moved = bobs_now(); continue; }
+        if (V.eos && bobs_now() - V.moved > PATIENCE) { note("It never finished"); V.done = true; return 2; }
         int64_t left = end - bobs_now();
         if (left <= 0) return 0;
         WaitForSingleObject(V.wake, V.async ? 1 : (DWORD)(left / 1000000 + 1));
     }
 }
-size_t bobs_venc_header(uint8_t *out, size_t cap) { return copy_out((const char *)V.head, V.head_n, out, cap); }
+size_t bobs_venc_header(uint8_t *out, size_t cap) {
+    if (faulty(FAULT_HEADER)) return copy_out((const char *)OTHER_HEADER, sizeof OTHER_HEADER, out, cap);
+    return copy_out((const char *)V.head, V.head_n, out, cap);
+}
+void bobs_venc_stats_read(bobs_venc_stats *out) { *out = V.st; }
+size_t bobs_venc_log(uint8_t *out, size_t cap) {
+    locks(); EnterCriticalSection(&V.lock); size_t n = copy_out(V.log.text, strlen(V.log.text), out, cap); LeaveCriticalSection(&V.lock);
+    return n;
+}
 size_t bobs_venc_name(uint8_t *out, size_t cap) { return copy_out(V.name, strlen(V.name), out, cap); }
 
 int32_t bobs_aenc_open(uint32_t kbps) {
@@ -354,7 +398,7 @@ int32_t bobs_aenc_push(const float *pcm, size_t floats, int64_t pts) {
     int16_t s16[4096]; size_t n = min(floats, (size_t)4096);
     if (!A.mft) return -1;
     for (size_t i = 0; i < n; i++) { float x = pcm[i] * 32767.0f; s16[i] = (int16_t)(x > 32767.0f ? 32767.0f : x < -32768.0f ? -32768.0f : x + (x < 0 ? -0.5f : 0.5f)); }
-    IMFSample *s = sample(s16, (DWORD)(n * 2), pts / 100, (int64_t)(n / 2) * 10000000 / 48000);
+    IMFSample *s = sample(s16, (DWORD)(n * 2), pts / 100, (int64_t)(n / 2) * 10000000 / 48000, 0);
     EnterCriticalSection(&A.lock);
     remember(&A.times, pts);
     HRESULT hr = s ? IMFTransform_ProcessInput(A.mft, 0, s, 0) : E_OUTOFMEMORY;
@@ -380,7 +424,7 @@ int32_t bobs_aenc_take(uint8_t *out, size_t cap, bobs_pkt *pkt) {
 }
 size_t bobs_aenc_header(uint8_t *out, size_t cap) { return copy_out((const char *)A.asc, A.asc_n, out, cap); }
 void bobs_enc_close(void) {
-    drop_mft();
+    drop_mft(); dump_close(&V.dump);
     for (Pkt *p; (p = pop(&V.out));) free(p);
     for (int i = 0; i < FRAMES; i++) { free(V.frame[i].nv12); V.frame[i].nv12 = NULL; }
     if (A.mft) IMFTransform_ProcessMessage(A.mft, MFT_MESSAGE_NOTIFY_END_STREAMING, 0);

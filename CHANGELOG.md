@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (2026-12-31)
+
+Recordings that had sound and no picture, and streams that had neither. **Not confirmed on AMD, NVIDIA or Intel cards yet**: it was tested on Windows without a graphics card, with encoders made to fail on purpose.
+
+- SPS and PPS now come from the video itself. Before, the header that the driver gives had priority and the ones in the video were thrown away; when the two disagree, the file plays its sound over a black or broken picture
+- A key frame is one that holds an IDR picture, whatever the driver says. Before, a driver that marks none left a stream "Live" at 0 kb/s, without picture or sound, whenever the encoder was already at work
+- Every encoder proves itself before it is used: it encodes a known picture, which goes through the same steps as a recording and is decoded and compared. Black, grey, unreadable or missing pictures mean that the next encoder is used, with a message that says why. If none works, nothing starts
+- A message when the encoder takes pictures and gives no video for three seconds; the next recording uses another encoder
+- When an encoder changes its format while recording, the recording goes on in a second file, and streams get the new description
+- `Live` appears once the first key frame is sent. Reconnections ask for one. After 5 seconds without one there is a warning, after 20 the stream ends with the reason
+- The reason a server gives for refusing a stream is shown without the key. A server that hangs up right away is explained too
+- Streams to Twitch stay within its limits, 6000 kb/s of video and 160 of audio. Recordings alone keep their quality. A message says when a recording and a stream have to share one encoder
+- Frames that the encoder or the graphics card refuse are counted and named in the trace instead of vanishing
+- The status bar names the encoder at work
+- `Bloodstream.exe doctor` tries every encoder and writes a report without keys, addresses or window names. Settings > Video > Test my PC does the same
+- `Bloodstream.exe check FILE` opens a recording as Windows players do. The studio does that after every recording and says when one does not play
+- "Open" and "Show in folder" next to the message of a saved recording
+- Automatic choice of the encoder, on by default
+- `BLOOD_OBS_DUMP=FOLDER` keeps the raw H.264, the header and a list of packets
+
+## 0.1.1 (2026-12-30)
 
 Changes since the original Blood OBS 0.1.0 download.
 

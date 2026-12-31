@@ -32,6 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "bobs.h"
+#include "diag.h"
 
 #define MAX_SRC 64
 static char g_err[512];
@@ -64,7 +65,7 @@ size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
     } else if (what == BOBS_LIST_MICS) n = (size_t)snprintf(b, sizeof b, "tone\tTest tone (development)\n");
     else if (what == BOBS_LIST_SPEAKERS) n = (size_t)snprintf(b, sizeof b, "pulse\tTest pulses (development)\n");
     else if (what == BOBS_LIST_WEBCAMS) n = (size_t)snprintf(b, sizeof b, "pattern\tTest pattern (development)\n");
-    else if (what == BOBS_LIST_ENCODERS) n = (size_t)snprintf(b, sizeof b, "software\tx264 (development)\n");
+    else if (what == BOBS_LIST_ENCODERS) n = (size_t)snprintf(b, sizeof b, "%ssoftware\tx264 (development)\n", fault_extra() ? "hardware\t" FAULT_NAME "\n" : "");
     else if (what == BOBS_LIST_GPU) n = (size_t)snprintf(b, sizeof b, "software\tCPU compositor (development)\n");
     return copy_out(b, n, out, cap);
 }
@@ -106,6 +107,8 @@ void bobs_alert(const uint8_t *t, size_t n) { fprintf(stderr, "%.*s\n", (int)n, 
 int32_t bobs_only_one(void) { return 1; }
 void bobs_cloak(uint32_t on) { (void)on; }
 void bobs_reveal(const uint8_t *p, size_t n) { (void)p; (void)n; }
+void bobs_launch(const uint8_t *p, size_t n) { (void)p; (void)n; }
+int32_t bobs_file_check(const uint8_t *p, size_t n, uint32_t all, bobs_check *o) { (void)p; (void)n; (void)all; memset(o, 0, sizeof *o); fail("only Windows can check a recording"); return -2; }
 
 // --- sources ---
 enum { S_STILL, S_SCREEN, S_WINDOW, S_PATTERN };
@@ -272,22 +275,32 @@ int64_t bobs_tls_recv(uint8_t *out, size_t cap, uint32_t ms) {
 // --- encoders ---
 #define FRAMES 8
 typedef struct Pkt { struct Pkt *next; bobs_pkt i; uint8_t d[]; } Pkt; typedef struct Q { Pkt *h, *t; } Q;
-static void push(Q *q, const uint8_t *d, int n, int64_t pts, int64_t dts, bool key) { Pkt *p = malloc(sizeof *p + (size_t)n); p->next = NULL; p->i = (bobs_pkt){ pts, dts, (uint32_t)n, key }; memcpy(p->d, d, (size_t)n); if (q->t) q->t->next = p; else q->h = p; q->t = p; }
+static void push(Q *q, const uint8_t *d, int n, int64_t pts, int64_t dts, bool key) { Pkt *p = malloc(sizeof *p + (size_t)n); p->next = NULL; p->i = (bobs_pkt){ pts, dts, (uint32_t)n, key ? 1u : 0u }; memcpy(p->d, d, (size_t)n); if (q->t) q->t->next = p; else q->h = p; q->t = p; }
 static int32_t give(Q *q, uint8_t *out, size_t cap, bobs_pkt *k) { *k = q->h->i; if (k->size > cap) return -7; Pkt *p = q->h; memcpy(out, p->d, p->i.size); q->h = p->next; if (!q->h) q->t = NULL; free(p); return 1; }
 static pthread_mutex_t L = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t C = PTHREAD_COND_INITIALIZER;
 static AVCodecContext *VC, *AC; static AVFrame *VF[FRAMES], *AF; static int64_t VT[FRAMES]; static uint32_t vin, vout; static bool veos, vdone, adone; static Q VQ, AQ; static AVPacket *VP, *AP;
+static Fault vfault; static Dump vdump; static Log vlog; static bobs_venc_stats vst; static char vname[64]; static uint8_t vhead[1024]; static size_t vhead_n; static struct { uint32_t w, h, fn, fd, kbps, gop; } VO; static bool vchanged;
+static bool faulty(int kind) { return vfault.kind == kind && (!vfault.late || vst.fed >= FAULT_LATE); }
+static bool venc_new(const char *profile) {
+    const AVCodec *c = avcodec_find_encoder_by_name("libx264"); if (!c) { fail("libx264 is missing"); return false; }
+    VC = avcodec_alloc_context3(c); VC->width = (int)(VO.w & ~1u); VC->height = (int)(VO.h & ~1u); VC->time_base = (AVRational){ 1, 1000000000 }; VC->framerate = (AVRational){ (int)VO.fn, (int)VO.fd }; VC->pix_fmt = AV_PIX_FMT_NV12; VC->bit_rate = VO.kbps * 1000LL; VC->gop_size = (int)VO.gop; VC->max_b_frames = 0; VC->thread_count = 1;
+    VC->color_range = AVCOL_RANGE_MPEG; VC->colorspace = AVCOL_SPC_BT709; VC->color_primaries = AVCOL_PRI_BT709; VC->color_trc = AVCOL_TRC_BT709; // SPS and PPS go inside the video, as hardware encoders do
+    av_opt_set(VC->priv_data, "preset", "ultrafast", 0); av_opt_set(VC->priv_data, "tune", "zerolatency", 0); av_opt_set(VC->priv_data, "forced-idr", "1", 0); if (profile) av_opt_set(VC->priv_data, "x264-params", profile, 0);
+    if (avcodec_open2(VC, c, NULL) < 0) { avcodec_free_context(&VC); fail("x264 refused this format"); return false; }
+    return true;
+}
 int32_t bobs_venc_open(int32_t e, uint32_t w, uint32_t h, uint32_t fn, uint32_t fd, uint32_t kbps, uint32_t gop) {
-    (void)e; const AVCodec *c = avcodec_find_encoder_by_name("libx264"); if (!c) return fail("libx264 is missing"); if (VC) return fail("the video encoder is already running");
-    VC = avcodec_alloc_context3(c); VC->width = (int)(w & ~1u); VC->height = (int)(h & ~1u); VC->time_base = (AVRational){ 1, 1000000000 }; VC->framerate = (AVRational){ (int)fn, (int)fd }; VC->pix_fmt = AV_PIX_FMT_NV12; VC->bit_rate = kbps * 1000LL; VC->gop_size = (int)gop; VC->max_b_frames = 0; VC->thread_count = 1;
-    VC->color_range = AVCOL_RANGE_MPEG; VC->colorspace = AVCOL_SPC_BT709; VC->color_primaries = AVCOL_PRI_BT709; VC->color_trc = AVCOL_TRC_BT709; VC->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-    av_opt_set(VC->priv_data, "preset", "ultrafast", 0); av_opt_set(VC->priv_data, "tune", "zerolatency", 0); av_opt_set(VC->priv_data, "forced-idr", "1", 0);
-    if (avcodec_open2(VC, c, NULL) < 0) { avcodec_free_context(&VC); return fail("x264 refused this format"); }
+    if (VC) return fail("the video encoder is already running");
+    bool bad = fault_extra() && e <= 0; Fault none = { 0 }; vfault = bad || fault_read().all ? fault_read() : none; if (e > (fault_extra() ? 1 : 0)) return fail("no such encoder");
+    memset(&vst, 0, sizeof vst); memset(&vlog, 0, sizeof vlog); vhead_n = 0; vchanged = false; snprintf(vname, sizeof vname, "%s", bad ? FAULT_NAME : "x264 (development)");
+    VO.w = w; VO.h = h; VO.fn = fn; VO.fd = fd; VO.kbps = kbps; VO.gop = gop;
+    if (!venc_new(NULL)) return -1;
     for (int i = 0; i < FRAMES; i++) { VF[i] = av_frame_alloc(); VF[i]->format = AV_PIX_FMT_NV12; VF[i]->width = VC->width; VF[i]->height = VC->height; av_frame_get_buffer(VF[i], 0); }
-    VP = av_packet_alloc(); vin = vout = 0; veos = vdone = false; return 0;
+    VP = av_packet_alloc(); vin = vout = 0; veos = vdone = false; dump_open(&vdump, vname, w, h); return 0;
 }
 int32_t bobs_venc_submit(int64_t pts) {
     if (!VC || !g_canvas[0]) return fail("the encoder is not running");
-    pthread_mutex_lock(&L); bool full = vin - vout >= FRAMES; pthread_mutex_unlock(&L); if (full) return 1;
+    pthread_mutex_lock(&L); bool full = vin - vout >= FRAMES; vst.in++; pthread_mutex_unlock(&L); if (full) return 1;
     AVFrame *f = VF[vin % FRAMES]; av_frame_make_writable(f); int w = f->width, h = f->height; const uint8_t *c = g_canvas[0];
     for (int y = 0; y < h; y++) { uint8_t *d = f->data[0] + y * f->linesize[0]; const uint8_t *r = c + (size_t)((uint64_t)y * g_ch / (unsigned)h) * g_cw * 4; for (int x = 0; x < w; x++) { const uint8_t *p = r + (size_t)((uint64_t)x * g_cw / (unsigned)w) * 4; d[x] = (uint8_t)((47 * p[2] + 157 * p[1] + 16 * p[0] + 4224) >> 8); } }
     for (int y = 0; y < h / 2; y++) { uint8_t *d = f->data[1] + y * f->linesize[1]; const uint8_t *r = c + (size_t)((uint64_t)y * 2 * g_ch / (unsigned)h) * g_cw * 4; for (int x = 0; x < w / 2; x++) { const uint8_t *p = r + (size_t)((uint64_t)x * 2 * g_cw / (unsigned)w) * 4; d[x * 2] = (uint8_t)((-26 * p[2] - 87 * p[1] + 112 * p[0] + 32896) >> 8); d[x * 2 + 1] = (uint8_t)((112 * p[2] - 102 * p[1] - 10 * p[0] + 32896) >> 8); } }
@@ -296,7 +309,18 @@ int32_t bobs_venc_submit(int64_t pts) {
 static volatile bool g_force_key;
 void bobs_venc_key(void) { g_force_key = true; }
 void bobs_venc_eos(void) { pthread_mutex_lock(&L); veos = true; pthread_cond_signal(&C); pthread_mutex_unlock(&L); }
-static void drain(AVCodecContext *c, AVPacket *p, Q *q) { while (avcodec_receive_packet(c, p) >= 0) { push(q, p->data, p->size, p->pts, p->dts, p->flags & AV_PKT_FLAG_KEY); av_packet_unref(p); } }
+static void vdrain(void) {
+    while (avcodec_receive_packet(VC, VP) >= 0) {
+        bool key = VP->flags & AV_PKT_FLAG_KEY; int n = VP->size; av_packet_make_writable(VP);
+        if (!vhead_n) { size_t end, from; for (size_t at = 0; (from = nal_next(VP->data, (size_t)n, at, &end)) < (size_t)n; at = end) { int t = VP->data[from] & 31; if ((t == 7 || t == 8) && vhead_n + 4 + end - from < sizeof vhead) { memcpy(vhead + vhead_n, (uint8_t[]){ 0, 0, 0, 1 }, 4); memcpy(vhead + vhead_n + 4, VP->data + from, end - from); vhead_n += 4 + end - from; } } dump_header(&vdump, vhead, vhead_n); }
+        dump_packet(&vdump, VP->data, (size_t)n, VP->pts, key);
+        if (faulty(FAULT_SILENT)) { av_packet_unref(VP); continue; }
+        if (faulty(FAULT_NOKEY)) key = false;
+        if (faulty(FAULT_BARE)) n = (int)nal_strip(VP->data, (size_t)n);
+        if (n) { push(&VQ, VP->data, n, VP->pts, VP->dts, key); VQ.t->i.flags |= vchanged ? 2u : 0u; vchanged = false; vst.out++; vst.marked += key; }
+        av_packet_unref(VP);
+    }
+}
 int32_t bobs_venc_take(uint8_t *out, size_t cap, bobs_pkt *k, uint32_t wait_ms) {
     if (!VC) return 2;
     for (;;) {
@@ -305,13 +329,34 @@ int32_t bobs_venc_take(uint8_t *out, size_t cap, bobs_pkt *k, uint32_t wait_ms) 
         pthread_mutex_lock(&L);
         if (vin == vout && !veos) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); t.tv_nsec += wait_ms * 1000000L; t.tv_sec += t.tv_nsec / 1000000000L; t.tv_nsec %= 1000000000L; pthread_cond_timedwait(&C, &L, &t); }
         bool have = vin != vout, end = veos; pthread_mutex_unlock(&L);
-        if (have) { AVFrame *f = VF[vout % FRAMES]; f->pts = VT[vout % FRAMES]; f->pict_type = g_force_key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE; g_force_key = false; avcodec_send_frame(VC, f); pthread_mutex_lock(&L); vout++; pthread_mutex_unlock(&L); drain(VC, VP, &VQ); }
-        else if (end) { avcodec_send_frame(VC, NULL); drain(VC, VP, &VQ); vdone = true; }
+        if (have) { AVFrame *f = VF[vout % FRAMES]; if (faulty(FAULT_BLACK)) { memset(f->data[0], 16, (size_t)f->linesize[0] * (size_t)f->height); memset(f->data[1], 128, (size_t)f->linesize[1] * (size_t)f->height / 2); }
+            if (vfault.kind == FAULT_CHANGE && vst.fed == FAULT_LATE + 15) { avcodec_send_frame(VC, NULL); vdrain(); avcodec_free_context(&VC); venc_new("cabac=0:ref=2"); vhead_n = 0; vst.changes++; vchanged = true; }
+            f->pts = VT[vout % FRAMES]; f->pict_type = g_force_key && !faulty(FAULT_NOKEY) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE; g_force_key = false; if (avcodec_send_frame(VC, f) < 0) { vst.rejected++; log_add(&vlog, "x264 refused a picture"); } else vst.fed++; pthread_mutex_lock(&L); vout++; pthread_mutex_unlock(&L); vdrain(); }
+        else if (end) { avcodec_send_frame(VC, NULL); vdrain(); vdone = true; }
         else return 0;
     }
 }
-size_t bobs_venc_header(uint8_t *out, size_t cap) { return VC ? copy_out((char *)VC->extradata, (size_t)VC->extradata_size, out, cap) : 0; }
-size_t bobs_venc_name(uint8_t *out, size_t cap) { return copy_out("x264 (development)", 18, out, cap); }
+size_t bobs_venc_header(uint8_t *out, size_t cap) { return faulty(FAULT_HEADER) ? copy_out((const char *)OTHER_HEADER, sizeof OTHER_HEADER, out, cap) : copy_out((char *)vhead, vhead_n, out, cap); }
+size_t bobs_venc_name(uint8_t *out, size_t cap) { return copy_out(vname, strlen(vname), out, cap); }
+void bobs_venc_stats_read(bobs_venc_stats *o) { *o = vst; }
+size_t bobs_venc_log(uint8_t *out, size_t cap) { return copy_out(vlog.text, strlen(vlog.text), out, cap); }
+static AVCodecContext *DC; static AVFrame *DF; static int dw, dh;
+void bobs_vdec_close(void) { avcodec_free_context(&DC); av_frame_free(&DF); }
+int32_t bobs_vdec_open(uint32_t w, uint32_t h) {
+    bobs_vdec_close(); const AVCodec *c = avcodec_find_decoder(AV_CODEC_ID_H264); if (!c) return fail("no H.264 decoder"); av_log_set_level(AV_LOG_QUIET);
+    DC = avcodec_alloc_context3(c); DC->thread_count = 1; DC->flags |= AV_CODEC_FLAG_LOW_DELAY; DC->pkt_timebase = (AVRational){ 1, 1000000000 }; dw = (int)(w & ~1u); dh = (int)(h & ~1u); DF = av_frame_alloc(); return avcodec_open2(DC, c, NULL) < 0 ? fail("H.264 decoder") : 0;
+}
+int32_t bobs_vdec_push(const uint8_t *d, size_t n, int64_t pts) {
+    if (!DC) return -1;
+    if (!n) return avcodec_send_packet(DC, NULL) < 0 ? fail("Decoding") : 0;
+    AVPacket *p = av_packet_alloc(); av_new_packet(p, (int)n); memcpy(p->data, d, n); p->pts = pts; int e = avcodec_send_packet(DC, p); av_packet_free(&p); return e < 0 ? fail("Decoding failed (%d)", e) : 0;
+}
+int32_t bobs_vdec_take(uint8_t *o, size_t cap, int64_t *pts) {
+    if (!DC || avcodec_receive_frame(DC, DF) < 0) return 0;
+    *pts = DF->pts; int w = DF->width, h = DF->height; bool ok = w == dw && h == dh && (size_t)w * (size_t)h * 3 / 2 <= cap && !DF->decode_error_flags && !(DF->flags & AV_FRAME_FLAG_CORRUPT);
+    if (ok) { for (int y = 0; y < h; y++) memcpy(o + y * w, DF->data[0] + y * DF->linesize[0], (size_t)w); for (int y = 0; y < h / 2; y++) for (int x = 0; x < w / 2; x++) { o[w * h + y * w + x * 2] = DF->data[1][y * DF->linesize[1] + x]; o[w * h + y * w + x * 2 + 1] = DF->data[2][y * DF->linesize[2] + x]; } }
+    av_frame_unref(DF); return ok ? 1 : 2;
+}
 int32_t bobs_aenc_open(uint32_t kbps) {
     const AVCodec *c = avcodec_find_encoder(AV_CODEC_ID_AAC); AC = avcodec_alloc_context3(c); AC->sample_rate = 48000; AC->sample_fmt = AV_SAMPLE_FMT_FLTP; av_channel_layout_default(&AC->ch_layout, 2); AC->bit_rate = kbps * 1000LL; AC->time_base = (AVRational){ 1, 48000 }; AC->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     if (avcodec_open2(AC, c, NULL) < 0) return fail("AAC encoder");
@@ -326,5 +371,5 @@ int32_t bobs_aenc_push(const float *pcm, size_t n, int64_t pts) {
 void bobs_aenc_eos(void) { if (!AC) return; pthread_mutex_lock(&L); avcodec_send_frame(AC, NULL); adrain(); adone = true; pthread_mutex_unlock(&L); }
 int32_t bobs_aenc_take(uint8_t *out, size_t cap, bobs_pkt *k) { if (!AC) return 2; pthread_mutex_lock(&L); int32_t r = AQ.h ? give(&AQ, out, cap, k) : adone ? 2 : 0; pthread_mutex_unlock(&L); return r; }
 size_t bobs_aenc_header(uint8_t *out, size_t cap) { return AC ? copy_out((char *)AC->extradata, (size_t)AC->extradata_size, out, cap) : 0; }
-void bobs_enc_close(void) { bobs_pkt k; uint8_t b[1]; (void)b; (void)k; avcodec_free_context(&VC); avcodec_free_context(&AC); for (int i = 0; i < FRAMES; i++) av_frame_free(&VF[i]); av_frame_free(&AF); av_packet_free(&VP); av_packet_free(&AP); while (VQ.h) { Pkt *p = VQ.h; VQ.h = p->next; free(p); } VQ.t = NULL; while (AQ.h) { Pkt *p = AQ.h; AQ.h = p->next; free(p); } AQ.t = NULL; }
+void bobs_enc_close(void) { dump_close(&vdump); bobs_pkt k; uint8_t b[1]; (void)b; (void)k; avcodec_free_context(&VC); avcodec_free_context(&AC); for (int i = 0; i < FRAMES; i++) av_frame_free(&VF[i]); av_frame_free(&AF); av_packet_free(&VP); av_packet_free(&AP); while (VQ.h) { Pkt *p = VQ.h; VQ.h = p->next; free(p); } VQ.t = NULL; while (AQ.h) { Pkt *p = AQ.h; AQ.h = p->next; free(p); } AQ.t = NULL; }
 void bobs_close(void) { for (uint32_t i = 1; i <= MAX_SRC; i++) bobs_src_close(i); }

@@ -4,6 +4,8 @@ on:
     branches: [main]
     # Windows minutes count double on private repositories: pictures and text do not need a run.
     paths-ignore: ["**.md", "assets/**", "launch/**", "release/**", "tools/demo/**", "tools/release/**"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 concurrency:
   group: ci-${{ github.ref }}
@@ -23,10 +25,12 @@ jobs:
           curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
           echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz" | sha256sum -c
           mkdir -p "$HOME/blood" && tar xzf blood.tar.gz -C "$HOME/blood" && rm blood.tar.gz && echo "$HOME/blood" >> "$GITHUB_PATH"
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg clang libx11-dev libxext-dev libxfixes-dev libxrandr-dev libfreetype-dev libfontconfig-dev libavcodec-dev libavutil-dev libssl-dev
       - run: blood check
       - name: Tests
         run: for p in studio dsp mux rtmp; do echo "== $p"; blood test $p --engine native; done
+      - name: Tests that link the development host
+        run: for p in engine media app; do echo "== $p"; blood test $p; done
       - name: Judge the muxers with ffmpeg
         run: blood build muxcheck.main -o muxcheck && python3 tools/muxcheck/verify.py ./muxcheck
   windows:
@@ -67,7 +71,7 @@ jobs:
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/studio.ps1
       - name: Package
-        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.0
+        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.2
       - uses: actions/upload-artifact@v4
         with: { name: Bloodstream-windows-x64, path: "out/*.zip", retention-days: 30 }
       - if: always()

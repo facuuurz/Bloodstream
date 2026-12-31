@@ -1,0 +1,76 @@
+/// A test picture that is easy to recognise after encoding: eight colors above, and a white square that walks along
+/// a black strip below, so that every frame differs from the ones around it.
+namespace engine
+
+const PATTERN_RGB: [[u32; 3]; 8] = [
+    [208u32, 32, 32], [32, 176, 48], [40, 64, 208], [216, 208, 48],
+    [200, 56, 200], [40, 192, 200], [224, 224, 224], [96, 96, 96],
+]
+const PATTERN_STEPS: u64 = 8
+
+/// Fills `out` with frame `i`, to be composed on a canvas of `w` by `h`.
+pub fn pattern_layers(i: u64, w: u32, h: u32, mut out: Vec<studio.Layer>) {
+    out.clear()
+    let tw = w.to_f32() / 4.0
+    let th = h.to_f32() / 3.0
+    for k in 0..8u64 {
+        let c = PATTERN_RGB[k]
+        out.push(studio.Layer {
+            flags: studio.LAYER_SOLID, cx: ((k % 4u64).to_f32() + 0.5) * tw, cy: ((k / 4u64).to_f32() + 0.5) * th, w: tw, h: th
+            r: c[0].to_f32() / 255.0, g: c[1].to_f32() / 255.0, b: c[2].to_f32() / 255.0, a: 1.0
+        })
+    }
+    out.push(studio.Layer {
+        flags: studio.LAYER_SOLID, cx: ((i % PATTERN_STEPS).to_f32() + 0.5) * w.to_f32() / 8.0, cy: th * 2.5, w: w.to_f32() / 8.0, h: th, r: 1.0, g: 1.0, b: 1.0, a: 1.0
+    })
+}
+
+/// BT.709 in limited range, as the encoder gets it.
+priv fn yuv(c: [u32; 3]) -> [i32; 3] {
+    let r = c[0].to_f32() / 255.0
+    let g = c[1].to_f32() / 255.0
+    let b = c[2].to_f32() / 255.0
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    [(y * 219.0 + 16.5).to_i32(), ((b - y) / 1.8556 * 224.0 + 128.5).to_i32(), ((r - y) / 1.5748 * 224.0 + 128.5).to_i32()]
+}
+
+/// Mean of the middle of a cell in an NV12 picture: luma and both chroma values.
+priv fn cell(nv12: [u8], w: u64, h: u64, x0: u64, y0: u64, cw: u64, ch: u64) -> [i32; 3] {
+    let sum: [u64; 3] = [0u64; 3]
+    let n: u64 = 0
+    for r in 0..8u64 {
+        let y = y0 + ch / 4u64 + ch * r / 16u64
+        for c in 0..16u64 {
+            let x = x0 + cw / 4u64 + cw * c / 32u64
+            sum[0] += nv12[y * w + x].to_u64()
+            let at = w * h + y / 2u64 * w + (x & 0xFFFFFFFFFFFFFFFEu64)
+            sum[1] += nv12[at].to_u64()
+            sum[2] += nv12[at + 1u64].to_u64()
+            n += 1
+        }
+    }
+    [(sum[0] / n).to_i32(), (sum[1] / n).to_i32(), (sum[2] / n).to_i32()]
+}
+
+@derive(Copy, Eq, Show) pub enum Seen { Right, Black, Wrong }
+
+/// Compares a decoded NV12 picture of `w` by `h` with frame `i` of the pattern.
+pub fn pattern_check(i: u64, nv12: [u8], w: u32, h: u32) -> Seen {
+    let pw = w.to_u64()
+    let ph = h.to_u64()
+    if nv12.len() < pw * ph * 3u64 / 2u64 { return .Wrong }
+    let good = true
+    let brightest: i32 = 0
+    for k in 0..8u64 {
+        let got = cell(nv12, pw, ph, pw * (k % 4u64) / 4u64, ph * (k / 4u64) / 3u64, pw / 4u64, ph / 3u64)
+        let want = yuv(PATTERN_RGB[k])
+        brightest = std.num.max(brightest, got[0])
+        for c in 0..3u64 { if std.num.max(got[c] - want[c], want[c] - got[c]) > 20i32 { good = false } }
+    }
+    for k in 0..PATTERN_STEPS {
+        let luma = cell(nv12, pw, ph, pw * k / 8u64, ph * 2u64 / 3u64, pw / 8u64, ph / 3u64)[0]
+        brightest = std.num.max(brightest, luma)
+        if (luma > 120i32) != (k == i % PATTERN_STEPS) { good = false }
+    }
+    if good { .Right } else if brightest < 32i32 { .Black } else { .Wrong }
+}

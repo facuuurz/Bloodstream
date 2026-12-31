@@ -15,4 +15,5 @@ Expand-Archive "out/$n.zip" check -Force; $run = "check/$n/Bloodstream.exe"
 if ($LASTEXITCODE) { throw "the packaged program could not record" }
 ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames,duration -of compact check/smoke.mp4
 $e = ffmpeg -v error -i check/smoke.mp4 -f null - 2>&1 | Out-String; if ($e.Trim()) { throw $e }
+& $run check check/smoke.mp4 | Out-Host; if ($LASTEXITCODE) { throw "the recording does not play in Windows" }
 "package verified"

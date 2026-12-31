@@ -6,6 +6,8 @@ bloodstream record OUT [options]  record without a window
 bloodstream stream URL [options]   publish to an RTMP server without a window
 bloodstream levels [SECONDS]      listen to the default microphone and desktop audio (default 5 s)
 bloodstream devices               list monitors, windows, cameras, audio devices and encoders
+bloodstream doctor [FILE]         try every encoder, print a report and save it (default bloodstream-doctor.txt)
+bloodstream check FILE            open a recording as Windows players do and count its pictures
 
   --seconds N      length (default 5)
   --size WxH       canvas and output size (default 1280x720)
@@ -18,6 +20,7 @@ bloodstream devices               list monitors, windows, cameras, audio devices
   --project FILE   scenes and audio from a saved collection; its canvas size wins over --size
   --fx             cursor effects, auto-zoom and shortcut labels
   --software       use the software renderer
+  --encoder N      row of the encoder in `devices`, from 0 (default: the first that works)
 "
 
 struct Opts {
@@ -38,7 +41,11 @@ struct Opts {
     at_x: u32 = 0
     at_y: u32 = 0
     software: bool = false
+    encoder: i32 = -1
 }
+
+/// The version this program was built as.
+const VERSION: str = "0.1.2"
 
 fn number_of(s: str) -> u32 {
     let digits: [u8] = s
@@ -62,6 +69,7 @@ fn parse(args: [str]) -> Opts {
         let used: u64 = 2
         if args[i] == "--seconds" { o.seconds = number_of(next) }
         else if args[i] == "--fps" { o.fps = number_of(next) }
+        else if args[i] == "--encoder" { o.encoder = number_of(next).to_i32() }
         else if args[i] == "--kbps" { o.kbps = number_of(next) }
         else if args[i] == "--replay" { o.replay = number_of(next) }
         else if args[i] == "--at" {
@@ -131,10 +139,31 @@ fn levels(secs: u32) -> u8 needs { std.sys.Stdio, media.Host } {
     0u8
 }
 
+/// Tries every encoder and keeps the report. Exit code 0 when at least one works.
+fn doctor(file: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, media.Host } {
+    if media.Host.open(0u32) != 0 { print("problem\t${media.last_error()}"); return 1u8 }
+    let r = engine.doctor(VERSION, "$file.mp4")
+    media.Host.close()
+    print(r.text)
+    let saved = try { std.sys.Fs.write_atomic(file, r.text)?; true } catch { std.sys.IoError { .. } => false }
+    print(if saved { "Report saved in $file" } else { "The report could not be saved in $file" })
+    if r.passed > 0u64 { 0u8 } else { 1u8 }
+}
+
+/// Opens a recording through Windows. Exit code 2 when this Windows cannot open its kind.
+fn check(file: str) -> u8 needs { std.sys.Stdio, media.Host } {
+    let c = media.Check {}
+    let r = media.Host.file_check(file, 1u32, mut c)
+    print("windows\t${c.w}x${c.h}\tpictures ${c.frames}\tblack ${c.black}\tsound ${c.sound}\t${c.length / 1000000i64} ms${if r == 0 { "" } else { "\t${media.last_error()}" }}")
+    if r == 0 { 0u8 } else if r == -2 { 2u8 } else { 1u8 }
+}
+
 fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, media.Host, std.tasks.Tasks } {
     media.Host.console()
     if args[0] == "devices" { return devices() }
     if args[0] == "levels" { return levels(if args.len() > 1u64 { std.num.clamp(number_of(args[1]), 1u32, 3600u32) } else { 5u32 }) }
+    if args[0] == "doctor" { return doctor(if args.len() > 1u64 { args[1].clone() } else { "bloodstream-doctor.txt" }) }
+    if args[0] == "check" && args.len() > 1u64 { return check(args[1]) }
     if args[0] == "probe" && args.len() > 1u64 {
         let o = parse(args)
         let p = studio.Project.starter()
@@ -143,7 +172,7 @@ fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, s
         if !ok { print("problem\tthe project ${o.out} could not be read"); return 1u8 }
         let w = p.canvas_w
         let h = p.canvas_h
-        return engine.launch(p, o.software) { port => probe(port, o, w, h) }
+        return engine.launch(p, o.software, false) { port => probe(port, o, w, h) }
     }
     if (args[0] != "record" && args[0] != "stream") || args.len() < 2u64 {
         print(HELP)
@@ -160,7 +189,7 @@ fn headless(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, s
         o.h = p.canvas_h
     }
     let edit = p.clone()
-    engine.launch(p, o.software) { port => script(port, mut edit, o) }
+    engine.launch(p, o.software, false) { port => script(port, mut edit, o) }
 }
 
 /// Diagnostics without an encoder: follows the color of one canvas pixel and whether anything is heard,
@@ -202,7 +231,8 @@ fn probe(l: engine.Port, o: Opts, w: u32, h: u32) -> u8 needs { std.sys.Stdio, m
 
 /// Drives one recording from start to finish and reports it. Exit code 0 means a file was completed.
 fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.Stdio, media.Host } {
-    l.send(.Format { f: engine.Format { out_w: o.w, out_h: o.h, fps: o.fps, video_kbps: o.kbps } })
+    let f = engine.Format { out_w: o.w, out_h: o.h, fps: o.fps, video_kbps: o.kbps, encoder: o.encoder }
+    l.send(.Format { f })
     l.send(.Effects { fx: engine.Effects { cursor: o.fx, zoom: o.fx, keys: o.fx, smooth: o.fx } })
     let t0 = media.Host.now()
     let started = false
@@ -214,7 +244,11 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
     let bad = false
     let end = o.seconds.to_i64() * 1000000000i64
     let begun: i64 = 0
-    if o.replay > 0u32 { l.send(.Replay { seconds: o.replay }) }
+    // The length counts from when the encoder is open; its trial comes before.
+    let ready = false
+    let timed = false
+    // The replay buffer goes first, so that the file or stream joins an encoder that is already at work.
+    let warm: i64 = 0
     while !done && !bad {
         media.Host.wait_until(media.Host.now() + 10000000i64)
         while l.next_event() is .Some(ev) {
@@ -225,9 +259,9 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
                     l.send(.Project { p: p.clone() })
                     live = true
                 }
-                .FileDone { path, ms, bytes } => {
+                .FileDone { path, ms, bytes, more, .. } => {
                     print("file\t$path\t${ms} ms\t$bytes bytes")
-                    done = true
+                    done = !more
                 }
                 .ReplaySaved { path, ms } => print("replay\t$path\t${ms} ms")
                 .StreamEnded { why } => {
@@ -235,6 +269,9 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
                     bad = true
                 }
                 .Note { text } => print("note\t$text")
+                .Warning { text } => print("warning\t$text")
+                .Encoder { name } => if !name.is_empty() { ready = true; print("encoder\t$name") }
+                .Checked { .. } | .Doctor { .. } => {}
                 .FileLost { text } => { print("problem\t$text"); bad = true }
                 .Problem { text } => {
                     print("problem\t$text")
@@ -243,12 +280,24 @@ fn script(l: engine.Port, mut p: studio.Project, o: Opts) -> u8 needs { std.sys.
             }
         }
         let now = media.Host.now()
-        if !started && (live || now - t0 > 3000000000i64) {
+        if o.replay > 0u32 && warm == 0i64 && (live || now - t0 > 3000000000i64) {
+            warm = now
+            l.send(.Replay { seconds: o.replay })
+        }
+        if !started && (if o.replay > 0u32 { warm > 0i64 && ready && now - warm > 1000000000i64 } else { live || now - t0 > 3000000000i64 }) {
             started = true
             begun = now
-            if o.air { l.send(.StartStream { url: o.out.clone(), key: o.key.clone() }) } else { l.send(.StartFile { path: o.out.clone(), container: o.container }) }
+            if o.air { if is_twitch(o.out) { l.send(.Format { f: for_twitch(f) }) }; l.send(.StartStream { url: o.out.clone(), key: o.key.clone() }) } else { l.send(.StartFile { path: o.out.clone(), container: o.container }) }
         }
         if !started { continue }
+        if !timed {
+            if !ready {
+                if now - begun > 90000000000i64 { print("problem\ttimed out"); bad = true }
+                continue
+            }
+            timed = true
+            begun = now
+        }
         let at = now - begun
         if o.pause is .Some(pr) {
             if !paused && at >= pr.0.to_i64() * 1000000000i64 { paused = true; l.send(.PauseFile { on: true }) }

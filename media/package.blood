@@ -1,7 +1,7 @@
 /// Typed access to the native host in `native/`. Dependents need `allow_ffi: true` and provide `media.Host`.
 Package {
     name: "media"
-    version: "0.1.0"
+    version: "0.1.2"
     caps: []
     deps: [Dep { name: "studio" }]
     ffi: .Some { value: Ffi {
@@ -15,7 +15,7 @@ Package {
         }
         // libvcruntime puts the few C runtime helpers inside the program: a clean Windows has no VCRUNTIME140.dll.
         windows: Link {
-            c_sources: ["native/win/core.c", "native/win/gpu.c", "native/win/capture.c", "native/win/still.c", "native/win/audio.c", "native/win/reader.c", "native/win/encode.c", "native/win/dialog.c", "native/win/tls.c"]
+            c_sources: ["native/win/core.c", "native/win/gpu.c", "native/win/capture.c", "native/win/still.c", "native/win/audio.c", "native/win/reader.c", "native/win/encode.c", "native/win/decode.c", "native/win/dialog.c", "native/win/tls.c"]
             include_dirs: ["native/win"]
             c_flags: ["-std=c23", "-DUNICODE", "-D_UNICODE", "-DINITGUID"]
             libs: ["d3d11", "dxgi", "d3dcompiler", "dwmapi", "ole32", "oleaut32", "user32", "gdi32", "shell32", "secur32", "crypt32", "ws2_32", "advapi32", "winmm", "runtimeobject", "windowscodecs", "mfplat", "mfreadwrite", "mf", "mfuuid", "propsys", "strmiids", "libvcruntime"]

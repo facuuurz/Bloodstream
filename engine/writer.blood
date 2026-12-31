@@ -9,6 +9,8 @@ enum Job {
     /// Ends the file after packets up to encoder time `at`.
     StopFile { at: i64 }
     PauseFile { on: bool }
+    /// Forgets a file or stream that could not begin; whoever sends it has said why.
+    Cancel
     Replay { seconds: u32 }
     SaveReplay { path: str }
     StartStream { url: str, key: str }
@@ -35,6 +37,11 @@ fn Muxer.finish(mut m: Muxer, mut out: Vec<u8>, mut patches: Vec<mux.Patch>) { i
 linear struct File {
     fd: Option<std.os.Fd> = .None
     path: str = ""
+    container: studio.Container = .Mp4
+    /// Which part of the recording this is; a new one starts when the encoder changes its format.
+    part: u32 = 1
+    /// Video packets written.
+    frames: u64 = 0
     mx: Muxer
     out: Vec<u8> = []
     end: u64 = 0
@@ -57,6 +64,9 @@ fn File.open(mut f: File, path: str, container: studio.Container, s: Session) ne
     let old: Option<std.os.Fd> = std.mem.replace(mut f.fd, .Some(move fd))
     if move old is .Some(h) { std.sys.Fs.close_quiet(move h) }
     f.path = path.clone()
+    f.container = container
+    f.part = 1
+    f.frames = 0
     f.mx = Muxer.new(container, s.v, s.a)
     f.out.clear()
     f.end = 0
@@ -141,12 +151,43 @@ fn save_replay(r: Replay, path: str, s: Session) -> i64 needs { std.sys.Fs } fai
     f.cut.length() / 1000000i64
 }
 
-struct Session { on: bool = false, f: Format = Format {}, v: Option<mux.VideoInfo> = .None, a: Option<mux.AudioInfo> = .None, v_done: bool = false, a_done: bool = false }
+struct Session {
+    on: bool = false
+    f: Format = Format {}
+    asm: mux.Assembler
+    v: Option<mux.VideoInfo> = .None
+    a: Option<mux.AudioInfo> = .None
+    v_done: bool = false
+    a_done: bool = false
+    watch: Watch = Watch {}
+}
 
-fn read_video_info(f: Format) -> Option<mux.VideoInfo> needs { media.Host } {
-    let b: Vec<u8> = Vec.filled<u8>(1024u64, 0u8)
-    let n = std.num.min(media.Host.venc_header(mut b), 1024u64)
-    mux.VideoInfo.from_annexb(b.view_of()[0u64..n], f.out_w, f.out_h, f.fps, 1u32)
+fn Session.new(on: bool, f: Format) -> Session { Session { on, f, asm: mux.Assembler.new(f.out_w, f.out_h, f.fps, 1u32) } }
+
+/// Notices an encoder that takes pictures and gives nothing back.
+@derive(Copy)
+pub struct Watch { priv since: i64 = 0, priv taken: u64 = 0, priv told: bool = false }
+
+/// How long pictures may go in without video coming out.
+pub const SILENCE: i64 = 3000000000
+
+/// Video came out at `now`, when the encoder had been given `taken` pictures.
+pub fn Watch.fed(mut w: Watch, now: i64, taken: u64) { w = Watch { since: now, taken } }
+
+/// True once for every silence that is long enough, if at least `least` pictures went in meanwhile.
+pub fn Watch.silent(mut w: Watch, now: i64, taken: u64, least: u64) -> bool {
+    if w.since == 0i64 { w.since = now; w.taken = taken }
+    if w.told || now - w.since < SILENCE || taken < w.taken + least { return false }
+    w.told = true
+    true
+}
+
+pub fn Watch.is_silent(w: Watch) -> bool { w.told }
+
+/// `clip.mp4` as `clip (part 2).mp4`.
+pub fn part_name(path: str, part: u32) -> str {
+    let dot = std.bytes.rfind_byte(path, '.') ?? path.len()
+    "${path[..dot]} (part $part)${path[dot..]}"
 }
 
 fn read_audio_info() -> mux.AudioInfo needs { media.Host } {
@@ -157,16 +198,39 @@ fn read_audio_info() -> mux.AudioInfo needs { media.Host } {
 
 fn why(path: str, e: std.sys.IoError) -> str { "Could not write $path: ${e.kind}" }
 
-/// `busy` is 1 from the engine opening the encoders until this worker has closed them.
-fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, ups: std.sync.Channel<Up>, output: std.sync.Mutex<Output>, busy: std.sync.Atomic<u64>)
+/// `busy` is 1 from the engine opening the encoders until this worker has closed them. `sick` becomes 1 when the encoder
+/// stops delivering, so that the engine picks another one next time.
+/// A finished recording to look at, with its number of pictures.
+struct Finished { path: str, frames: u64 }
+
+/// Recordings up to this many pictures are decoded whole, longer ones at the start and the end.
+const CHECK_WHOLE: u64 = 1800
+
+/// Opens finished recordings the way Windows players do and tells when one does not play. Runs on its own worker.
+fn checker_run(done: std.sync.Channel<Option<Finished>>, events: std.sync.Channel<Event>) needs { media.Host } {
+    while true {
+        let next = done.recv() catch { std.sync.ChannelClosed {} => { return } }
+        let .Some(f) = move next else { return }
+        let whole = f.frames <= CHECK_WHOLE
+        let c = media.Check {}
+        let r = media.Host.file_check(f.path, if whole { 1u32 } else { 0u32 }, mut c)
+        if r == -2 { continue } // this Windows cannot tell
+        let why = if r != 0 { media.last_error() } else if whole && c.frames.to_u64() * 10u64 < f.frames * 9u64 { "it shows only ${c.frames} of ${f.frames} pictures" } else { "" }
+        let _ = events.try_send(.Checked { path: f.path.clone(), why })
+    }
+}
+
+fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, ups: std.sync.Channel<Up>, output: std.sync.Mutex<Output>, busy: std.sync.Atomic<u64>, sick: std.sync.Atomic<u64>)
     needs { media.Host, std.sys.Fs }
 {
-    let s = Session {}
+    let s = Session.new(false, Format {})
     let file = File.empty()
     let pending: Option<(str, studio.Container)> = .None
     let air = Air {}
     let replay = Replay { q: std.VecDeque.new<mux.Packet>() }
     let raw: Vec<u8> = Vec.filled<u8>(1048576u64, 0u8)
+    let data: Vec<u8> = []
+    let counts = media.EncoderStats {}
     let st = Output {}
     let quit = false
     while true {
@@ -174,11 +238,24 @@ fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, ups:
         let job: Option<Job> = if s.on { jobs.try_recv().ok() } else { jobs.recv_timeout(50000000u64).ok() }
         if move job is .Some(j) {
             match move j {
-                .Begin { f } => { s = Session { on: true, f } }
-                .StartFile { path, container } => { pending = .Some((move path, container)) }
+                .Begin { f } => { s = Session.new(true, f) }
+                .StartFile { path, container } => {
+                    pending = .Some((move path, container))
+                    st.file = true
+                    output.with { mut o => o = st }
+                }
                 .StopFile { at } => {
+                    if pending is .Some(_) || (file.is_open() && file.frames == 0u64) {
+                        let _ = events.try_send(.FileLost { text: "Nothing was recorded: no video came out of the encoder" })
+                    }
                     pending = .None
                     file.stop = .Some(at)
+                }
+                .Cancel => {
+                    pending = .None
+                    air = Air {}
+                    st.file = false
+                    output.with { mut o => o = st }
                 }
                 .PauseFile { on } => if on { file.cut.pause() } else { file.cut.resume(); media.Host.venc_key() }
                 .Replay { seconds } => {
@@ -210,15 +287,28 @@ fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, ups:
         if got == -7 { raw = Vec.filled<u8>(info.size.to_u64() * 2u64, 0u8); continue }
         if got == 2 { s.v_done = true }
         if got == 1 {
-            if s.v is .None {
-                s.v = read_video_info(s.f)
-                s.a = .Some(read_audio_info())
+            media.Host.venc_stats_read(mut counts)
+            s.watch.fed(media.Host.now(), counts.taken)
+            if s.v is .None || info.flags & media.NEW_FORMAT != 0u32 { s.asm.describe(media.encoder_header()) }
+            let unit = s.asm.feed(raw.view_of()[0u64..info.size.to_u64()], mut data)
+            if unit.changed {
+                let first = s.v is .None
+                s.v = s.asm.info()
+                if first { s.a = .Some(read_audio_info()) } else { renew(s, mut file, mut replay, air, events, ups) }
             }
-            let data: Vec<u8> = []
-            mux.annexb_to_avcc(raw.view_of()[0u64..info.size.to_u64()], mut data)
-            let p = mux.Packet { track: .Video, pts: info.pts, dts: info.dts, dur: 1000000000i64 / s.f.fps.to_i64(), key: info.key != 0u32, data: move data }
-            deliver(move p, s, mut file, mut pending, mut replay, mut air, events, ups)
+            if unit.picture {
+                let p = mux.Packet { track: .Video, pts: info.pts, dts: info.dts, dur: 1000000000i64 / s.f.fps.to_i64(), key: unit.key, data: data.clone() }
+                deliver(move p, s, mut file, mut pending, mut replay, mut air, events, ups)
+            }
+        } else if !s.v_done {
+            media.Host.venc_stats_read(mut counts)
+            if s.watch.silent(media.Host.now(), counts.taken, s.f.fps.to_u64()) {
+                sick.store(1u64, .Release)
+                let what = if file.is_open() || pending is .Some(_) { "What is being recorded now has no picture. " } else if air.want { "Viewers see a still picture. " } else { "" }
+                let _ = events.try_send(.Problem { text: "${media.encoder_name()} has delivered no video for 3 seconds. ${what}Stop and start again to use another encoder" })
+            }
         }
+        st.stalled = s.watch.is_silent()
         while !s.a_done {
             let ai = media.PacketInfo {}
             let r = media.Host.aenc_take(mut raw, mut ai)
@@ -241,9 +331,11 @@ fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, ups:
         }
         st.replay_ms = replay.span() / 1000000i64
         if over {
-            end_file(mut file, events)
+            if pending is .Some(_) { let _ = events.try_send(.FileLost { text: "Nothing was recorded: no video came out of the encoder" }) }
+            end_file(mut file, events, false)
             media.Host.enc_close()
-            s = Session {}
+            s = Session.new(false, Format {})
+            let _ = events.try_send(.Encoder { name: "" })
             replay.q.clear()
             if air.on { let _ = ups.send(.Stop) }
             air = Air {}
@@ -254,12 +346,19 @@ fn writer_run(jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, ups:
         output.with { mut o => o = st }
     }
     let _ = ups.send(.Quit)
-    end_file(mut file, events)
+    end_file(mut file, events, false)
     file.drop_now()
 }
 
 /// Hands encoded packets to the uplink; skips to the next key frame when it falls behind.
-struct Air { want: bool = false, on: bool = false, synced: bool = false, url: str = "", key: str = "" }
+struct Air { want: bool = false, on: bool = false, synced: bool = false, begun: bool = false, url: str = "", key: str = "" }
+
+/// Whether a video packet may go on air; the stream continues only at key frames after a gap. `full` when the uplink
+/// has too much waiting.
+fn Air.passes(mut a: Air, key: bool, full: bool) -> bool {
+    if full { a.synced = false } else if key { a.synced = true; a.begun = true }
+    a.synced
+}
 
 /// Packets the uplink may have queued before frames are dropped, about three seconds.
 const AIR_QUEUE: u64 = 360
@@ -275,22 +374,57 @@ fn Air.send(mut a: Air, p: mux.Packet, s: Session, ups: std.sync.Channel<Up>) ne
     }
     if !a.on { return }
     if p.track == .Video {
-        if ups.len() > AIR_QUEUE {
-            if a.synced { media.Host.venc_key() }
-            a.synced = false
-        } else if p.key { a.synced = true }
-        if !a.synced { let _ = ups.send(.Dropped); return }
+        let was = a.synced
+        if !a.passes(p.key, ups.len() > AIR_QUEUE) {
+            if was { media.Host.venc_key() }
+            if a.begun { let _ = ups.send(.Dropped) }
+            return
+        }
     }
     let _ = ups.send(.Packet { p: mux.Packet { track: p.track, pts: p.pts, dts: p.dts, dur: p.dur, key: p.key, data: p.data.clone() } })
 }
 
-fn end_file(mut f: File, events: std.sync.Channel<Event>) needs { std.sys.Fs } {
+fn end_file(mut f: File, events: std.sync.Channel<Event>, more: bool) needs { std.sys.Fs } {
     if !f.is_open() { return }
     let ms = f.cut.length() / 1000000i64
     try {
         let bytes = f.close()?
-        let _ = events.try_send(.FileDone { path: f.path.clone(), ms, bytes })
+        // Without a picture there is nothing to keep, and `FileLost` has said so.
+        if f.frames == 0u64 { std.sys.Fs.remove(f.path)? } else { let _ = events.try_send(.FileDone { path: f.path.clone(), ms, bytes, frames: f.frames, more }) }
     } catch { e => { let _ = events.try_send(.Problem { text: why(f.path, e) }) } }
+}
+
+/// The encoder describes its video differently from now on. A file holds one description, up front, so the recording
+/// goes on in a new file; a stream gets the new description in passing; the replay buffer starts again.
+fn renew(s: Session, mut f: File, mut replay: Replay, air: Air, events: std.sync.Channel<Event>, ups: std.sync.Channel<Up>) needs { std.sys.Fs } {
+    if s.v is .Some(v) { if air.on { let _ = ups.send(.Header { v: v.clone() }) } }
+    let kept = replay.q.len() > 0u64
+    replay.q.clear()
+    if !f.is_open() {
+        if kept { let _ = events.try_send(.Warning { text: "The encoder changed its video format. The replay buffer starts again from here" }) }
+        return
+    }
+    let first = part_of(f.path, f.part)
+    let was = f.path.clone()
+    let part = f.part
+    let container = f.container
+    let paused = f.cut.is_paused()
+    let stop = f.stop
+    let fresh = f.frames == 0u64
+    if !fresh { end_file(mut f, events, true) }
+    let path = if fresh { move was } else { part_name(first, part + 1u32) }
+    try {
+        f.open(path, container, s)?
+        f.part = if fresh { part } else { part + 1u32 }
+        f.stop = stop
+        if paused { f.cut.pause() }
+        if !fresh { let _ = events.try_send(.Warning { text: "The encoder changed its video format. The recording goes on in $path" }) }
+    } catch { e => { let _ = events.try_send(.FileLost { text: why(path, e) }) } }
+}
+
+/// The name the recording was started with.
+fn part_of(path: str, part: u32) -> str {
+    if part == 1u32 { path.clone() } else { path.replace(" (part $part)", "") }
 }
 
 fn deliver(move p: mux.Packet, s: Session, mut f: File, mut pending: Option<(str, studio.Container)>, mut replay: Replay, mut air: Air, events: std.sync.Channel<Event>, ups: std.sync.Channel<Up>)
@@ -307,9 +441,11 @@ fn deliver(move p: mux.Packet, s: Session, mut f: File, mut pending: Option<(str
         }
     }
     if f.is_open() {
-        if f.stop is .Some(at) && p.pts >= at && p.track == .Video { end_file(mut f, events) }
+        // Video ends the file, or sound a little later when no video comes any more.
+        if f.stop is .Some(at) && p.pts >= at + (if p.track == .Video { 0i64 } else { 1000000000i64 }) { end_file(mut f, events, false) }
         else {
             if f.cut.admit(p.track, p.pts, p.dur, p.key) is .Some(at) {
+                if p.track == .Video { f.frames += 1 }
                 f.mx.packet(mux.Packet { track: p.track, pts: at, dts: at, dur: p.dur, key: p.key, data: p.data.clone() }, mut f.out)
                 try { f.flush()? } catch { e => {
                     // The disk is full or gone. What was written so far stays as it is, which every format can play.

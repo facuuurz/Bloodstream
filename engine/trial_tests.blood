@@ -1,0 +1,91 @@
+namespace engine
+
+/// Frame `i` of the pattern as an NV12 picture, drawn without the compositor.
+fn picture(i: u64, w: u64, h: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(w * h * 3 / 2, 0u8)
+    let layers: Vec<studio.Layer> = []
+    pattern_layers(i, w.to_u32(), h.to_u32(), mut layers)
+    for y in 0..h {
+        for x in 0..w {
+            let c: [f32; 3] = [0.0, 0.0, 0.0]
+            for l in layers {
+                if std.f32.abs(x.to_f32() + 0.5 - l.cx) <= l.w / 2.0 && std.f32.abs(y.to_f32() + 0.5 - l.cy) <= l.h / 2.0 { c = [l.r, l.g, l.b] }
+            }
+            let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+            out[y * w + x] = (luma * 219.0 + 16.5).to_u8()
+            if x % 2 == 0 && y % 2 == 0 {
+                out[w * h + y / 2 * w + x] = ((c[2] - luma) / 1.8556 * 224.0 + 128.5).to_u8()
+                out[w * h + y / 2 * w + x + 1] = ((c[0] - luma) / 1.5748 * 224.0 + 128.5).to_u8()
+            }
+        }
+    }
+    out
+}
+
+test "the pattern is recognised, and only as the frame it is" {
+    for i in 0..10u64 {
+        let p = picture(i, 160, 96)
+        assert pattern_check(i, p, 160, 96) == .Right
+        assert pattern_check(i + 8, p, 160, 96) == .Right
+        // A picture that is stuck shows another frame.
+        assert pattern_check(i + 1, p, 160, 96) == .Wrong
+    }
+}
+
+test "black, grey and torn pictures do not pass for the pattern" {
+    let n = 160u64 * 96
+    let black = Vec.filled<u8>(n * 3 / 2, 128u8)
+    for i in 0..n { black[i] = 16u8 }
+    assert pattern_check(0, black, 160, 96) == .Black
+    assert pattern_check(0, Vec.filled<u8>(n * 3 / 2, 128u8), 160, 96) == .Wrong
+    // Rows that slide sideways, as with a wrong stride.
+    let p = picture(2, 160, 96)
+    let torn = p.clone()
+    for y in 0..96u64 { for x in 0..160u64 { torn[y * 160 + x] = p[(y * 160 + x + y * 16) % n] } }
+    assert pattern_check(2, torn, 160, 96) == .Wrong
+    assert pattern_check(0, [], 160, 96) == .Wrong
+}
+
+fn healthy() -> Verdict { Verdict { sent: 14, packets: 14, decoded: 14, right: 14, keys: 3, judged: true } }
+
+test "a trial says in words why an encoder is refused" {
+    assert healthy().judge(true).is_empty()
+    assert Verdict { sent: 14, judged: true }.judge(false) == "it delivered no video"
+    assert healthy().judge(false) == "its video has no SPS and PPS"
+    assert Verdict { keys: 1, ..healthy() }.judge(true) == "it makes no key frames"
+    assert Verdict { right: 0, decoded: 0, ..healthy() }.judge(true) == "its video cannot be decoded"
+    assert Verdict { right: 0, black: 14, ..healthy() }.judge(true) == "its pictures come out black"
+    assert Verdict { right: 4, decoded: 4, ..healthy() }.judge(true) == "only 4 of its 14 pictures can be decoded"
+    assert Verdict { right: 3, ..healthy() }.judge(true) == "11 of its 14 pictures come out wrong"
+    assert Verdict { packets: 9, ..healthy() }.judge(true) == "it lost 5 of 14 pictures"
+    assert Verdict { stats: media.EncoderStats { reordered: 2 }, ..healthy() }.judge(true) == "it delivers pictures out of order"
+    // Without a decoder only the structure of the video can be judged.
+    assert Verdict { right: 0, decoded: 0, judged: false, ..healthy() }.judge(true).is_empty()
+}
+
+test "the driver's word on key frames does not decide a trial" {
+    assert Verdict { marked: 0, ..healthy() }.judge(true).is_empty()
+    assert Verdict { marked: 14, keys: 0, ..healthy() }.judge(true) == "it makes no key frames"
+}
+
+test "the chosen encoder comes first and every other one is a fallback" {
+    assert order_of(-1, 3) == [0i32, 1, 2]
+    assert order_of(2, 3) == [2i32, 0, 1]
+    assert order_of(7, 2) == [0i32, 1]
+    assert order_of(0, 0).is_empty()
+}
+
+test "an encoder that fails at work is passed over in every format" {
+    let p = Picker { known: [Known { key: "AMD\t1920x1080@60", why: "" }, Known { key: "AMD\t1280x720@30", why: "" }, Known { key: "Other\t1280x720@30", why: "" }] }
+    assert p.verdict("AMD\t1280x720@60").is_none()
+    p.condemn("AMD", "it stopped")
+    assert p.verdict("AMD\t1920x1080@60") == .Some("it stopped")
+    assert p.verdict("AMD\t1280x720@30") == .Some("it stopped")
+    assert p.verdict("Other\t1280x720@30") == .Some("")
+}
+
+test "a recording that goes on in another file keeps its name" {
+    assert part_name("C:/Videos/a.b/clip.mp4", 2) == "C:/Videos/a.b/clip (part 2).mp4"
+    assert part_of("C:/Videos/clip (part 2).mp4", 2) == "C:/Videos/clip.mp4"
+    assert part_of("C:/Videos/clip.mp4", 1) == "C:/Videos/clip.mp4"
+}

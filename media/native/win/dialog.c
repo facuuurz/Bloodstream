@@ -1,5 +1,6 @@
 // Native file dialogs and Explorer. The calling thread is the UI thread.
 #include "host.h"
+#include <wchar.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 
@@ -27,6 +28,15 @@ void bobs_reveal(const uint8_t *path, size_t n) {
     for (WCHAR *c = w; c && *c; c++) if (*c == L'/') *c = L'\\';
     DWORD a = GetFileAttributesW(w);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ShellExecuteW(NULL, L"open", L"explorer.exe", w, NULL, SW_SHOWNORMAL);
+    else if (a != INVALID_FILE_ATTRIBUTES) {
+        size_t k = wcslen(w) + 16; WCHAR *arg = malloc(k * sizeof *arg); // file names cannot contain quotes
+        if (arg) { swprintf(arg, k, L"/select,\"%ls\"", w); ShellExecuteW(NULL, L"open", L"explorer.exe", arg, NULL, SW_SHOWNORMAL); free(arg); }
+    }
+    free(w);
+}
+void bobs_launch(const uint8_t *path, size_t n) { // only files this program recorded
+    WCHAR *w = wide(path, n); const WCHAR *dot = w ? wcsrchr(w, L'.') : NULL;
+    if (dot && (!_wcsicmp(dot, L".mp4") || !_wcsicmp(dot, L".mkv"))) ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
     free(w);
 }
 void bobs_alert(const uint8_t *text, size_t n) { WCHAR *w = wide(text, n); MessageBoxW(NULL, w ? w : L"", L"Bloodstream", MB_OK | MB_ICONERROR); free(w); }

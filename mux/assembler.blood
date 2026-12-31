@@ -1,0 +1,178 @@
+/// From what an encoder delivers to what files and streams need.
+///
+/// Encoders describe their stream twice: inside the video, and in a header that comes with the output format. Drivers
+/// have been seen to disagree with themselves, and only the sets inside the video are the ones the pictures were made
+/// with. So those count, and the header is used when the video has none.
+namespace mux
+
+/// What one encoded access unit turned out to be.
+@derive(Copy, Eq, Show)
+pub struct Access {
+    /// Whether it holds a picture. Some encoders send their parameter sets on their own first.
+    picture: bool = false
+    /// Whether decoding can start here: it holds an IDR picture and the stream is described. The driver has no say.
+    key: bool = false
+    /// The description in `info` is new from this unit on.
+    changed: bool = false
+}
+
+pub struct Assembler {
+    priv width: u32
+    priv height: u32
+    priv fps_num: u32
+    priv fps_den: u32
+    priv info: Option<VideoInfo>
+    /// Sets from the header of the output format, and whether they came after the current description.
+    priv header: Vec<Vec<u8>>
+    priv header_new: bool
+    /// Sets that arrived without an IDR picture; they describe the stream from the next one on.
+    priv waiting: Vec<Vec<u8>>
+}
+
+pub fn Assembler.new(width: u32, height: u32, fps_num: u32, fps_den: u32) -> mux.Assembler {
+    Assembler { width, height, fps_num, fps_den, info: .None, header: [], header_new: false, waiting: [] }
+}
+
+/// The description of the stream, once a key frame has gone through `feed`.
+pub fn Assembler.info(a: mux.Assembler) -> Option<mux.VideoInfo> { a.info.clone() }
+
+/// Tells what the encoder says about its stream, in Annex B. Call it before the first unit and after a format change.
+pub fn Assembler.describe(mut a: mux.Assembler, header: [u8]) {
+    let sets: Vec<Vec<u8>> = []
+    collect(header, mut sets)
+    if sets.is_empty() { return }
+    a.header = move sets
+    a.header_new = true
+}
+
+/// Rewrites one Annex B access unit as length-prefixed NAL units in `out`, replacing what `out` held. Parameter sets
+/// move into `info`; one that cannot, because no key frame comes with it, stays in the data.
+pub fn Assembler.feed(mut a: mux.Assembler, data: [u8], mut out: Vec<u8>) -> mux.Access {
+    out.clear()
+    let got = Access {}
+    let sets = false
+    let at = 0u64
+    while next_nal(data, mut at) is .Some((from, _)) {
+        let kind = data[from] & 31
+        if kind == NAL_IDR { got.key = true }
+        if kind >= 1 && kind <= NAL_IDR { got.picture = true }
+        if kind == NAL_SPS || kind == NAL_PPS { sets = true }
+    }
+    let inline = false
+    if sets {
+        let news = a.differs(data)
+        // A header that waits must not win over sets that the video repeats.
+        if news || a.header_new { collect(data, mut a.waiting) }
+        inline = news && got.picture && !got.key && a.info.is_some()
+    }
+    if !got.picture { return got }
+    if got.key {
+        got.changed = a.renew()
+        got.key = a.info.is_some()
+    }
+    out.reserve_u8(data.len() + 16)
+    at = 0
+    while next_nal(data, mut at) is .Some((from, to)) {
+        let kind = data[from] & 31
+        if kind == NAL_AUD || (!inline && (kind == NAL_SPS || kind == NAL_PPS)) { continue }
+        out.push_u32_be((to - from).to_u32())
+        out.push_bytes(data[from..to])
+    }
+    got
+}
+
+/// Adds the parameter sets of an Annex B stream; a set replaces an older one with its number.
+priv fn collect(data: [u8], mut sets: Vec<Vec<u8>>) {
+    let at = 0u64
+    while next_nal(data, mut at) is .Some((from, to)) {
+        let kind = data[from] & 31
+        if (kind == NAL_SPS && to - from >= 4) || (kind == NAL_PPS && to - from >= 2) { put_set(mut sets, data[from..to]) }
+    }
+}
+
+priv fn put_set(mut sets: Vec<Vec<u8>>, nal: [u8]) {
+    for i in 0..sets.len() {
+        if same_place(sets[i], nal) {
+            sets[i] = nal.to_vec()
+            return
+        }
+    }
+    sets.push(nal.to_vec())
+}
+
+priv fn same_place(a: [u8], b: [u8]) -> bool { a[0] & 31 == b[0] & 31 && set_id(a) == set_id(b) }
+
+/// Whether `nal` is one of the sets in use, byte by byte.
+priv fn VideoInfo.has(v: VideoInfo, nal: [u8]) -> bool {
+    if std.bytes.eq(v.sps, nal) || std.bytes.eq(v.pps, nal) { return true }
+    v.more.any({ set => std.bytes.eq(set, nal) })
+}
+
+/// Whether a unit holds a parameter set that is not in use yet, or anything waits already.
+priv fn Assembler.differs(a: Assembler, data: [u8]) -> bool {
+    let .Some(v) = a.info else { return true }
+    if !a.waiting.is_empty() { return true }
+    let at = 0u64
+    while next_nal(data, mut at) is .Some((from, to)) {
+        let kind = data[from] & 31
+        if (kind == NAL_SPS || kind == NAL_PPS) && !v.has(data[from..to]) { return true }
+    }
+    false
+}
+
+/// Settles the description at a key frame. Returns whether it changed.
+priv fn Assembler.renew(mut a: Assembler) -> bool {
+    let news = std.mem.take(mut a.waiting)
+    let sets: Vec<Vec<u8>> = []
+    let whole = news.any({ s => s[0] & 31 == NAL_SPS }) && news.any({ s => s[0] & 31 == NAL_PPS })
+    if !whole {
+        // What the video leaves out comes from the header, or stays as it was.
+        if a.info is .None || a.header_new { for s in a.header { put_set(mut sets, s) } }
+        if a.info is .Some(v) {
+            if sets.is_empty() {
+                if news.is_empty() { return false }
+                put_set(mut sets, v.sps)
+                put_set(mut sets, v.pps)
+                for s in v.more { put_set(mut sets, s) }
+            }
+        }
+    }
+    a.header_new = false
+    for s in news { put_set(mut sets, s) }
+    let next = VideoInfo { width: a.width, height: a.height, fps_num: a.fps_num, fps_den: a.fps_den, sps: [], pps: [] }
+    for s in move sets {
+        if s[0] & 31 == NAL_SPS && next.sps.is_empty() { next.sps = move s }
+        else if s[0] & 31 == NAL_PPS && next.pps.is_empty() { next.pps = move s }
+        else { next.more.push(move s) }
+    }
+    if next.sps.is_empty() || next.pps.is_empty() { return false }
+    if a.info is .Some(v) {
+        let same = v.has(next.sps) && v.has(next.pps) && next.more.len() <= v.more.len()
+        for s in next.more { same = same && v.has(s) }
+        if same { return false }
+    }
+    a.info = .Some(move next)
+    true
+}
+
+/// One packet back in Annex B, with the sets of `v` before a key frame: what a decoder sees that opens the file.
+pub fn avcc_to_annexb(v: mux.VideoInfo, key: bool, data: [u8], mut out: Vec<u8>) {
+    out.clear()
+    if key {
+        push_annexb(v.sps, mut out)
+        push_annexb(v.pps, mut out)
+        for s in v.more { push_annexb(s, mut out) }
+    }
+    let at = 0u64
+    while at + 4 <= data.len() {
+        let size = std.bytes.load_u32_be(data, at).to_u64()
+        let end = std.num.min(at + 4 + size, data.len())
+        push_annexb(data[at + 4..end], mut out)
+        at = end
+    }
+}
+
+priv fn push_annexb(nal: [u8], mut out: Vec<u8>) {
+    out.push_bytes([0u8, 0, 0, 1])
+    out.push_bytes(nal)
+}
