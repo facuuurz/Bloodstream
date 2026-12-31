@@ -8,42 +8,54 @@ pub struct Port {
     pub status: view std.sync.Mutex<Status>
     pub output: view std.sync.Mutex<Output>
     pub stream: view std.sync.Mutex<Stream>
+    done: view std.sync.Channel<Option<Finished>>
+    verify: bool
 }
 
 pub fn Port.send(p: Port, move c: Cmd) { let _ = p.cmds.send(move c) }
-pub fn Port.next_event(p: Port) -> Option<Event> { p.events.try_recv().ok() }
+pub fn Port.next_event(p: Port) -> Option<Event> {
+    let ev = p.events.try_recv().ok()
+    if p.verify { if ev is .Some(.FileDone { path, frames, .. }) { let _ = p.done.send(.Some(Finished { path: path.clone(), frames })) } }
+    move ev
+}
 pub fn Port.status(p: Port) -> Status { p.status.with { mut s => s } }
 pub fn Port.output(p: Port) -> Output { p.output.with { mut o => o } }
 pub fn Port.stream(p: Port) -> Stream { p.stream.with { mut s => s } }
 
-/// Starts the engine, writer and uplink workers, runs `body` on the calling thread, then stops them and waits until every
+/// Starts the workers, looking at finished recordings when `verify`, runs `body` on the calling thread, then stops them and waits until every
 /// file is complete.
 @inline
-pub fn launch(p: studio.Project, software: bool, body: |Port| -> u8) -> u8 needs { media.Host, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.tasks.Tasks } {
+pub fn launch(p: studio.Project, software: bool, verify: bool, body: |Port| -> u8) -> u8 needs { media.Host, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.tasks.Tasks } {
     let cmds = std.sync.Channel.unbounded<Cmd>()
     let events = std.sync.Channel.new<Event>(256u64)
     let jobs = std.sync.Channel.unbounded<Job>()
     let ups = std.sync.Channel.unbounded<Up>()
+    let done = std.sync.Channel.unbounded<Option<Finished>>()
     let status = std.sync.Mutex.new(Status {})
     let stream = std.sync.Mutex.new(Stream {})
     let output = std.sync.Mutex.new(Output {})
     // 1 while the encoders are open.
     let busy = std.sync.Atomic.new(0u64)
+    let sick = std.sync.Atomic.new(0u64)
     let r = scope {
-        let w = fork { writer_run(jobs, events, ups, output, busy) }
+        let w = fork { writer_run(jobs, events, ups, output, busy, sick) }
         let u = fork { uplink_run(ups, events, stream) }
-        let e = fork { run_engine(cmds, events, status, jobs, busy, p, software) }
-        let r = body(Port { cmds, events, status, output, stream })
+        let k = fork { checker_run(done, events) }
+        let e = fork { run_engine(cmds, events, status, jobs, busy, sick, p, software) }
+        let r = body(Port { cmds, events, status, output, stream, done, verify })
+        let _ = done.send(.None)
         let _ = cmds.send(.Quit)
         std.tasks.Task.join_ok(move e)
         std.tasks.Task.join_ok(move w)
         std.tasks.Task.join_ok(move u)
+        std.tasks.Task.join_ok(move k)
         r
     }
     std.sync.Channel.release(move cmds)
     std.sync.Channel.release(move events)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move ups)
+    std.sync.Channel.release(move done)
     let _ = std.sync.Mutex.into_inner(move stream)
     let _ = std.sync.Mutex.into_inner(move status)
     let _ = std.sync.Mutex.into_inner(move output)
@@ -54,7 +66,15 @@ struct Outputs { file: bool = false, stream: bool = false, replay: u32 = 0 }
 
 struct Engine {
     p: studio.Project
+    /// The format in use while encoding, and the one asked for last.
     fmt: Format = Format {}
+    wanted: Format = Format {}
+    picker: Picker = Picker {}
+    /// The encoder at work.
+    using: str = ""
+    /// What waits for the encoder to reopen in another format.
+    held_jobs: Vec<Job> = []
+    renew: bool = false
     fx: Effects = Effects {}
     src: Sources = Sources {}
     mixer: Mixer
@@ -93,8 +113,8 @@ fn secs_ns(n: u32) -> i64 { n.to_i64() * 1000000000i64 }
 /// The worker that captures, mixes, composes and submits frames. Returns after `Cmd.Quit`.
 fn run_engine(
     cmds: std.sync.Channel<Cmd>, events: std.sync.Channel<Event>, status: std.sync.Mutex<Status>, jobs: std.sync.Channel<Job>,
-    busy: std.sync.Atomic<u64>, p: studio.Project, software: bool,
-) needs { media.Host } {
+    busy: std.sync.Atomic<u64>, sick: std.sync.Atomic<u64>, p: studio.Project, software: bool,
+) needs { media.Host, std.sys.Fs } {
     let soft: u32 = if software { 1u32 } else { 0u32 }
     // Set while the graphics device is gone; it is reopened once the writer has let go of the encoder.
     let lost = media.Host.open(soft) != 0
@@ -116,7 +136,14 @@ fn run_engine(
     let b: Vec<studio.Layer> = []
     while !quit {
         // Commands, in order.
-        while cmds.try_recv().ok() is .Some(c) { if e.apply(c, jobs) { quit = true } }
+        while cmds.try_recv().ok() is .Some(c) {
+            if c is .Doctor { version, scratch } {
+                // The trials need the canvas and the encoder for themselves.
+                if e.encoding || busy.load(.Acquire) != 0u64 { let _ = events.try_send(.Doctor { text: "Stop recording, streaming and the replay buffer first." }) }
+                else { let _ = events.try_send(.Doctor { text: doctor(version, scratch).text }) }
+                e.dirty = true
+            } else if e.apply(c, jobs) { quit = true }
+        }
         if quit { break }
         if e.fmt.fps != fps && !e.encoding {
             fps = e.fmt.fps
@@ -169,6 +196,11 @@ fn run_engine(
             blocks += 1
         }
 
+        // Before composing: a trial draws its test picture on the canvas.
+        let was = e.encoding
+        e.update_encoder(jobs, events, busy, sick, t)
+        if e.encoding && !was { st.dropped = 0; st.lagged = 0 }
+
         e.track_input(begun)
         layers.clear()
         st.transition = e.program_layers(begun, mut a, mut b, mut layers)
@@ -181,9 +213,6 @@ fn run_engine(
             media.Host.preview_post(1u32, e.pv_w, e.pv_h)
         }
 
-        let was = e.encoding
-        e.update_encoder(jobs, events, busy, t)
-        if e.encoding && !was { st.dropped = 0; st.lagged = 0 }
         if e.encoding && t >= e.t0 {
             if media.Host.venc_submit(t - e.t0) == 1 { st.dropped += 1u64 }
         }
@@ -217,7 +246,7 @@ fn run_engine(
             lost = media.Host.open(soft) != 0
             retry = end + secs_ns(2u32)
             e.dirty = true
-            if !lost { e.out.replay = e.held; e.held = 0 }
+            if !lost { e.out.replay = e.held; e.held = 0; e.picker = Picker {} }
         }
         st.target_fps = fps
         st.frames += 1u64
@@ -254,19 +283,20 @@ fn Engine.apply(mut e: Engine, c: Cmd, jobs: std.sync.Channel<Job>) -> bool need
             e.p = p.clone()
             e.dirty = true
         }
-        .Format { f } => { if !e.encoding { e.fmt = f } }
+        .Format { f } => { e.wanted = f; if !e.encoding { e.fmt = f } }
         .Effects { fx } => {
             if fx.smooth != e.fx.smooth { e.dirty = true }
             e.fx = fx
         }
         .PreviewSize { w, h } => { e.pv_w = std.num.max(w, 16u32) & 0xFFFFFFFEu32; e.pv_h = std.num.max(h, 16u32) & 0xFFFFFFFEu32 }
         .StartFile { path, container } => {
+            e.reconsider()
             e.out.file = true
-            let _ = jobs.send(.StartFile { path: path.clone(), container })
+            e.begin(jobs, .StartFile { path: path.clone(), container })
         }
         .StopFile => {
             e.out.file = false
-            let _ = jobs.send(.StopFile { at: media.Host.now() - e.t0 })
+            e.begin(jobs, .StopFile { at: media.Host.now() - e.t0 })
         }
         .PauseFile { on } => { let _ = jobs.send(.PauseFile { on }) }
         .Replay { seconds } => {
@@ -275,47 +305,77 @@ fn Engine.apply(mut e: Engine, c: Cmd, jobs: std.sync.Channel<Job>) -> bool need
         }
         .SaveReplay { path } => { let _ = jobs.send(.SaveReplay { path: path.clone() }) }
         .StartStream { url, key } => {
+            e.reconsider()
             e.out.stream = true
-            let _ = jobs.send(.StartStream { url: url.clone(), key: key.clone() })
+            e.begin(jobs, .StartStream { url: url.clone(), key: key.clone() })
         }
         .StopStream => {
             e.out.stream = false
-            let _ = jobs.send(.StopStream)
+            e.begin(jobs, .StopStream)
         }
+        .Doctor { .. } => {}
         .Quit => { return true }
     }
     false
 }
 
+/// While only the replay buffer keeps the encoder busy, a new recording or stream may still have the format asked for.
+fn Engine.reconsider(mut e: Engine) {
+    if e.encoding && !e.out.file && !e.out.stream && e.wanted != e.fmt { e.renew = true }
+}
+
+/// Hands a job to the writer, or keeps it until the encoder has reopened.
+fn Engine.begin(mut e: Engine, jobs: std.sync.Channel<Job>, move j: Job) {
+    if e.renew || !e.held_jobs.is_empty() { e.held_jobs.push(move j) } else { let _ = jobs.send(move j) }
+}
+
+fn Engine.close_encoder(mut e: Engine) needs { media.Host } {
+    media.Host.venc_eos()
+    media.Host.aenc_eos()
+    e.encoding = false
+}
+
 /// Opens the encoders when an output needs them and ends the stream when none does.
-fn Engine.update_encoder(mut e: Engine, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, busy: std.sync.Atomic<u64>, t: i64) needs { media.Host } {
+fn Engine.update_encoder(mut e: Engine, jobs: std.sync.Channel<Job>, events: std.sync.Channel<Event>, busy: std.sync.Atomic<u64>, sick: std.sync.Atomic<u64>, t: i64) needs { media.Host } {
+    if e.renew {
+        e.renew = false
+        if e.encoding { e.close_encoder() }
+        e.fmt = e.wanted
+    }
     let want = e.out.file || e.out.stream || e.out.replay > 0u32
     if want && !e.encoding && busy.load(.Acquire) == 0u64 {
+        if sick.load(.Acquire) != 0u64 {
+            sick.store(0u64, .Release)
+            e.picker.condemn(e.using, "it stopped delivering video earlier")
+        }
         let f = e.fmt
-        let gop = f.fps * 2u32
-        let ok = media.Host.venc_open(f.encoder, f.out_w, f.out_h, f.fps, 1u32, f.video_kbps, gop) == 0
-        if ok && media.Host.aenc_open(f.audio_kbps) != 0 {
-            ok = false
-            let _ = events.try_send(.Problem { text: media.last_error() })
+        let begun = media.Host.now()
+        let c = e.picker.open(f, e.p.canvas_w, e.p.canvas_h)
+        let problem = c.why.clone()
+        if problem.is_empty() && media.Host.aenc_open(f.audio_kbps) != 0 {
+            problem = media.last_error()
             media.Host.enc_close()
-        } else if !ok { let _ = events.try_send(.Problem { text: media.last_error() }) }
-        if !ok {
+        }
+        if !problem.is_empty() {
+            let _ = events.try_send(.Problem { text: move problem })
             e.out = Outputs {}
-            let _ = jobs.send(.StopFile { at: 0i64 })
-            let _ = jobs.send(.StopStream)
+            e.held_jobs.clear()
+            let _ = jobs.send(.Cancel)
             return
         }
+        if !c.passed.is_empty() { let _ = events.try_send(.Warning { text: "Using ${c.on} instead. ${c.passed}" }) }
+        e.using = c.on.clone()
+        let _ = events.try_send(.Encoder { name: c.on.clone() })
         busy.store(1u64, .Release)
         let _ = jobs.send(.Begin { f })
         if e.out.replay > 0u32 { let _ = jobs.send(.Replay { seconds: e.out.replay }) }
-        e.t0 = t
+        let held = std.mem.take(mut e.held_jobs)
+        for j in move held { let _ = jobs.send(move j) }
+        // A trial takes a moment; the recording starts after it, not with a hole.
+        e.t0 = if media.Host.now() - begun > 100000000i64 { media.Host.now() } else { t }
         e.heard = 0
         e.encoding = true
-    } else if !want && e.encoding {
-        media.Host.venc_eos()
-        media.Host.aenc_eos()
-        e.encoding = false
-    }
+    } else if !want && e.encoding { e.close_encoder() }
 }
 
 /// Follows the pointer, clicks and shortcuts while an effect uses them; reads no input otherwise.

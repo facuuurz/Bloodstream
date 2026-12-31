@@ -4,6 +4,8 @@ namespace engine
 enum Up {
     Start { url: str, key: str, v: mux.VideoInfo, a: mux.AudioInfo, v_kbps: u32, a_kbps: u32 }
     Packet { p: mux.Packet }
+    /// The encoder describes its video differently from the next packet on.
+    Header { v: mux.VideoInfo }
     /// A video frame the writer had to skip.
     Dropped
     Stop
@@ -68,6 +70,8 @@ fn flush(p: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) -> u64 needs { media.Hos
     out.len()
 }
 
+const HUNG_UP: str = "the server closed the connection"
+
 /// Reads what the server sent; waits for it when `block`.
 fn hear(mut p: Pipe, mut c: rtmp.Client, block: bool) needs { media.Host, std.sys.Net, std.sys.Clock } fails { Broken } {
     let gone = false
@@ -86,7 +90,7 @@ fn hear(mut p: Pipe, mut c: rtmp.Client, block: bool) needs { media.Host, std.sy
         gone = n < 0i64 || (block && n == 0i64)
         if n > 0i64 { c.feed(p.buf.view_of()[0u64..n.to_u64()]) }
     }
-    if gone { fail Broken { why: "the server closed the connection" } }
+    if gone { fail Broken { why: HUNG_UP } }
     if c.state() == .Failed { fail Broken { why: c.error(), fatal: true } }
 }
 
@@ -107,8 +111,58 @@ fn dial(host: str, port: u16) -> std.os.Fd from {} needs { std.sys.Net, std.sys.
     fail Broken { why: last }
 }
 
+/// Decides what goes out on one connection and when to worry. Nothing can be seen before a key frame, so nothing is
+/// sent before it either.
+@derive(Copy)
+pub struct Gate { priv base: Option<i64> = .None, priv open: u64 = 0, priv asked: u64 = 0, priv told: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Due {
+    Nothing
+    /// Ask the encoder for a key frame again.
+    Ask
+    /// Tell the user that nobody sees anything yet.
+    Warn
+    /// Stop pretending.
+    GiveUp
+}
+
+const ASK_EVERY: u64 = 1000000000
+const WARN_AFTER: u64 = 5000000000
+const GIVE_UP_AFTER: u64 = 20000000000
+
+/// A connection that the server accepted at `now`.
+pub fn Gate.new(now: u64) -> Gate { Gate { open: now, asked: now } }
+
+pub fn Gate.is_live(g: Gate) -> bool { g.base is .Some(_) }
+
+/// Stream time of a packet in milliseconds, or `.None` when it stays behind. Time starts at the first key frame.
+pub fn Gate.admit(mut g: Gate, track: mux.Track, key: bool, dts: i64) -> Option<u32> {
+    if g.base is .None && track == .Video && key { g.base = .Some(dts) }
+    let .Some(b) = g.base else { return .None }
+    if dts < b { return .None }
+    .Some(((dts - b) / 1000000i64).to_u32())
+}
+
+/// What to do about a connection that has shown nothing so far.
+pub fn Gate.due(mut g: Gate, now: u64) -> Due {
+    if g.is_live() { return .Nothing }
+    if now - g.open >= GIVE_UP_AFTER { return .GiveUp }
+    if !g.told && now - g.open >= WARN_AFTER { g.told = true; return .Warn }
+    if now - g.asked >= ASK_EVERY { g.asked = now; return .Ask }
+    .Nothing
+}
+
+/// Sends what is waiting. When the connection breaks, the server may have said why before: that counts more.
+fn push_out(mut p: Pipe, mut c: rtmp.Client, mut out: Vec<u8>) -> u64 needs { media.Host, std.sys.Net, std.sys.Clock } fails { Broken } {
+    flush(p, mut c, mut out) catch { Broken { why, fatal } => {
+        hear(mut p, mut c, false)?
+        fail Broken { why, fatal }
+    } }
+}
+
 /// One connection from handshake to stop. Returns `true` when the worker should also quit.
-fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>, mut st: Stream) -> bool needs { media.Host, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Broken } {
+fn publish(mut t: Target, ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream: std.sync.Mutex<Stream>, mut st: Stream) -> bool needs { media.Host, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Broken } {
     let .Some(u) = rtmp.parse_url(t.url) else { fail Broken { why: "that server address is not an rtmp:// or rtmps:// URL", fatal: true } }
     let app = if u.stream.is_empty() { u.app.clone() } else { if t.key.is_empty() { u.app.clone() } else { "${u.app}/${u.stream}" } }
     let key = if t.key.is_empty() { u.stream.clone() } else { t.key.clone() }
@@ -117,8 +171,15 @@ fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>,
     let c = rtmp.Client.new(app, u.tc_url(), key, 8192u32)
     let out: Vec<u8> = []
     while c.state() != .Publishing {
-        let _ = flush(link, mut c, mut out)?
-        if c.state() != .Publishing { hear(mut link, mut c, true)? }
+        let _ = push_out(mut link, mut c, mut out)?
+        if c.state() != .Publishing {
+            let asked = c.state() == .Creating
+            hear(mut link, mut c, true) catch { Broken { why, fatal } => {
+                // Twitch and others hang up on a wrong key without a word.
+                if asked && !fatal && why == HUNG_UP { fail Broken { why: "$HUNG_UP before accepting the stream. Is the stream key right?" } }
+                fail Broken { why, fatal }
+            } }
+        }
     }
     let body: Vec<u8> = []
     mux.flv_metadata(.Some(t.v.clone()), .Some(t.a.clone()), t.v_kbps, t.a_kbps, mut body)
@@ -129,35 +190,50 @@ fn publish(t: Target, ups: std.sync.Channel<Up>, stream: std.sync.Mutex<Stream>,
     body.clear()
     mux.flv_audio_header(t.a, mut body)
     c.send_audio(0u32, body)
-    let _ = flush(link, mut c, mut out)?
+    let _ = push_out(mut link, mut c, mut out)?
 
-    st.link = .Live
-    let base: Option<i64> = .None
+    // Packets may have waited while the connection was made, and the last key frame may be long gone.
+    media.Host.venc_key()
+    st.link = .Waiting
+    stream.with { mut s => s = st }
     let begun = std.sys.Clock.now()
+    let gate = Gate.new(begun)
     let mark = begun
     let sent: u64 = 0
     while true {
-        let up = ups.recv() catch { std.sync.ChannelClosed {} => { return true } }
-        match move up {
+        let next = ups.recv_timeout(100000000u64).ok()
+        if move next is .Some(up) { match move up {
             .Packet { p } => {
-                if base is .None && p.track == .Video && p.key { base = .Some(p.dts) }
-                if base is .Some(b) && p.dts >= b {
+                let was = gate.is_live()
+                if gate.admit(p.track, p.key, p.dts) is .Some(ts) {
                     body.clear()
-                    let ts = ((p.dts - b) / 1000000i64).to_u32()
                     if p.track == .Video { mux.flv_video(p, mut body); c.send_video(ts, body) } else { mux.flv_audio(p, mut body); c.send_audio(ts, body) }
-                    sent += flush(link, mut c, mut out)?
+                    sent += push_out(mut link, mut c, mut out)?
+                    if !was { st.link = .Live; begun = std.sys.Clock.now() }
                 }
                 hear(mut link, mut c, false)?
+            }
+            .Header { v } => {
+                body.clear()
+                mux.flv_video_header(v, mut body)
+                c.send_video(c.last_video(), body)
+                t.v = move v
             }
             .Dropped => { st.dropped += 1u64 }
             .Start { .. } => {}
             .Stop => { goodbye(link, mut c, mut out); return false }
             .Quit => { goodbye(link, mut c, mut out); return true }
-        }
+        } }
         let now = std.sys.Clock.now()
+        match gate.due(now) {
+            .Nothing => {}
+            .Ask => media.Host.venc_key()
+            .Warn => { let _ = events.try_send(.Warning { text: "The server accepted the stream, but no key frame has come out of the encoder for 5 seconds, so viewers see nothing yet" }) }
+            .GiveUp => { goodbye(link, mut c, mut out); fail Broken { why: "the encoder delivers no key frames, so nobody could see the stream. Choose another one in Settings > Video", fatal: true } }
+        }
         if now - mark >= 1000000000u64 {
             st.kbps = (sent * 8000000u64 / (now - mark)).to_u32()
-            st.ms = ((now - begun) / 1000000u64).to_i64()
+            st.ms = if gate.is_live() { ((now - begun) / 1000000u64).to_i64() } else { 0i64 }
             sent = 0
             mark = now
         }
@@ -181,7 +257,7 @@ fn uplink_run(ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream
             .Quit => { return }
             .Start { url, key, v, a, v_kbps, a_kbps } => {
                 let t = Target { url: move url, key: move key, v: move v, a: move a, v_kbps, a_kbps }
-                if on_air(t, ups, events, stream) { return }
+                if on_air(move t, ups, events, stream) { return }
                 stream.with { mut s => s = Stream {} }
             }
             _ => {}
@@ -190,44 +266,44 @@ fn uplink_run(ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream
 }
 
 /// Publishes until told to stop, reconnecting with growing pauses. Returns `true` to quit the worker.
-fn on_air(t: Target, ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream: std.sync.Mutex<Stream>) -> bool needs { media.Host, std.sys.Net, std.sys.Dns, std.sys.Clock } {
+fn on_air(move t: Target, ups: std.sync.Channel<Up>, events: std.sync.Channel<Event>, stream: std.sync.Mutex<Stream>) -> bool needs { media.Host, std.sys.Net, std.sys.Dns, std.sys.Clock } {
     let st = Stream { on: true, link: .Connecting }
     while true {
         stream.with { mut s => s = st }
         let before = std.sys.Clock.now()
         let bad = Broken { why: "" }
-        try { return publish(t, ups, stream, mut st)? } catch { Broken { why, fatal } => { bad = Broken { why, fatal } } }
+        try { return publish(mut t, ups, events, stream, mut st)? } catch { Broken { why, fatal } => { bad = Broken { why, fatal } } }
         if std.sys.Clock.now() - before > 30000000000u64 { st.retries = 0 }
         st.retries += 1u32
         if bad.fatal || st.retries > MAX_RETRIES {
             let _ = events.try_send(.StreamEnded { why: bad.why.clone() })
-            return wait_stop(ups, 0u64)
+            return wait_stop(ups, mut t.v)
         }
         st.link = .Retrying
         st.kbps = 0
         stream.with { mut s => s = st }
         let _ = events.try_send(.Problem { text: "Stream interrupted (${bad.why}). Reconnecting" })
         let pause = std.num.min(1u64 << std.num.min(st.retries, 4u32).to_u64(), 10u64) * 1000000000u64
-        match stopped_within(ups, pause) { .Some(quit) => { return quit }, .None => {} }
+        match stopped_within(ups, pause, mut t.v) { .Some(quit) => { return quit }, .None => {} }
     }
     true
 }
 
-/// Discards packets for `ns`; `.Some` when told to stop meanwhile (true to quit).
-fn stopped_within(ups: std.sync.Channel<Up>, ns: u64) -> Option<bool> needs { std.sys.Clock } {
+/// Discards packets for `ns` but keeps the newest description; `.Some` when told to stop meanwhile (true to quit).
+fn stopped_within(ups: std.sync.Channel<Up>, ns: u64, mut v: mux.VideoInfo) -> Option<bool> needs { std.sys.Clock } {
     let end = std.sys.Clock.now() + ns
     while true {
         let now = std.sys.Clock.now()
         if now >= end { return .None }
         if ups.recv_timeout(end - now).ok() is .Some(up) {
-            match up { .Stop => { return .Some(false) }, .Quit => { return .Some(true) }, _ => {} }
+            match move up { .Stop => { return .Some(false) }, .Quit => { return .Some(true) }, .Header { v: next } => { v = move next }, _ => {} }
         }
     }
     .None
 }
 
 /// Discards everything until told to stop.
-fn wait_stop(ups: std.sync.Channel<Up>, _n: u64) -> bool needs { std.sys.Clock } {
-    while true { if stopped_within(ups, 60000000000u64) is .Some(q) { return q } }
+fn wait_stop(ups: std.sync.Channel<Up>, mut v: mux.VideoInfo) -> bool needs { std.sys.Clock } {
+    while true { if stopped_within(ups, 60000000000u64, mut v) is .Some(q) { return q } }
     false
 }

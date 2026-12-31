@@ -1,0 +1,80 @@
+/// The report behind `bloodstream doctor`: every encoder of this PC, tried as for a recording. It holds no names of
+/// windows, no server addresses and no keys, so it can be shown to anyone.
+namespace engine
+
+const DOCTOR_FORMATS: [Format; 2] = [
+    Format { out_w: 1280, out_h: 720, fps: 30, video_kbps: 6000 }
+    Format { out_w: 1920, out_h: 1080, fps: 60, video_kbps: 12000 }
+]
+
+/// What a check of a whole PC found.
+pub struct Report {
+    text: str = ""
+    /// How many trials passed, of how many.
+    passed: u64 = 0
+    tried: u64 = 0
+}
+
+fn Report.line(mut r: Report, s: str) { r.text.push(s); r.text.push("\n") }
+
+/// Whether the header of an encoder and the sets inside its video say the same.
+fn agreement(v: Verdict) -> str {
+    if v.header.is_empty() && v.inside.is_empty() { return "neither is there" }
+    if v.inside.is_empty() { return "the video has none; the header is used" }
+    if v.header.is_empty() { return "there is no header; the ones in the video are used" }
+    if v.header == v.inside { "they match" } else { "THEY DIFFER; the ones in the video are used" }
+}
+
+fn or_none(s: str) -> str { if s.is_empty() { "none" } else { s.clone() } }
+
+/// Writes the packets of a trial as a recording would and lets Windows open it.
+fn play_back(keep: Vec<mux.Packet>, info: Option<mux.VideoInfo>, scratch: str) -> str needs { media.Host, std.sys.Fs } {
+    if keep.is_empty() || info.is_none() { return "nothing to write" }
+    let s = Session.new(false, Format {})
+    s.v = info.clone()
+    let out = ""
+    let f = File.empty()
+    defer f.drop_now()
+    try {
+        f.open(scratch, .Mp4, s)?
+        for p in keep { f.mx.packet(p, mut f.out) }
+        let _ = f.close()?
+        let c = media.Check {}
+        let r = media.Host.file_check(scratch, 1u32, mut c)
+        out = if r == 0 { "Windows shows ${c.frames} of ${keep.len()} pictures" } else if r == -2 { "not checked: ${media.last_error()}" } else { "FAILED: ${media.last_error()}" }
+        std.sys.Fs.remove(scratch)?
+    } catch { e => { if out.is_empty() { out = "not checked: ${e.kind}" } } }
+    out
+}
+
+/// Tries every encoder. The host must be open; `scratch` is a file that may be written and is removed again.
+pub fn doctor(version: str, scratch: str) -> Report needs { media.Host, std.sys.Fs } {
+    let r = Report {}
+    r.line("Bloodstream $version doctor")
+    for g in media.list(.Gpu) { r.line("graphics: ${g.name} (${g.id}${if g.extra.is_empty() { "" } else { ", ${g.extra}" }})") }
+    let rows = media.list(.Encoders)
+    if rows.is_empty() { r.line("encoders: none. The N editions of Windows need the Media Feature Pack") }
+    for f in DOCTOR_FORMATS {
+        if media.Host.canvas(f.out_w, f.out_h) != 0 { r.line("no canvas: ${media.last_error()}"); continue }
+        for i in 0..rows.len() {
+            let keep: Vec<mux.Packet> = []
+            let info: Option<mux.VideoInfo> = .None
+            let v = try_encoder(i.to_i32(), f, f.out_w, f.out_h, mut keep, mut info)
+            r.tried += 1
+            if v.ok() { r.passed += 1 }
+            r.line("")
+            r.line("${if v.ok() { "PASSED" } else { "FAILED" }}  ${rows[i].name} (${rows[i].id}), ${f.out_w}x${f.out_h} at ${f.fps} fps, ${f.video_kbps} kb/s, ${v.ms} ms")
+            if !v.ok() { r.line("  reason: ${v.why}") }
+            r.line("  pictures: ${v.sent} in, ${v.packets} out, ${if v.judged { "${v.decoded} decoded, ${v.right} right, ${v.black} black" } else { "not decoded: Windows has no decoder for this size" }}")
+            r.line("  key frames: ${v.marked} marked by the driver, ${v.keys} real (IDR)")
+            r.line("  header:       ${or_none(v.header)}")
+            r.line("  in the video: ${or_none(v.inside)}")
+            r.line("  header against video: ${agreement(v)}")
+            r.line("  as an MP4: ${play_back(keep, info, scratch)}")
+            r.line("  refused ${v.stats.rejected}, lost ${v.stats.lost}, out of order ${v.stats.reordered}, format changes ${v.stats.changes}, errors: ${or_none(v.log)}")
+        }
+    }
+    r.line("")
+    r.line(if r.passed == r.tried && r.tried > 0u64 { "Every encoder works." } else if r.passed > 0u64 { "At least one encoder works; Bloodstream uses the first that passes." } else { "No encoder works. Recording and streaming will refuse to start." })
+    r
+}

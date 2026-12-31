@@ -1,0 +1,90 @@
+namespace engine
+
+const SEC: u64 = 1000000000
+const FR: i64 = 33333333
+
+test "a stream that joins a running encoder starts at the next key frame, sound included" {
+    let g = Gate.new(100 * SEC)
+    // The encoder has been at work for a while, for a recording or the replay buffer.
+    for i in 1..20i64 {
+        assert g.admit(.Video, false, 5000000000 + i * FR).is_none()
+        assert g.admit(.Audio, true, 5000000000 + i * FR).is_none()
+    }
+    assert !g.is_live()
+    let key = 6000000000i64
+    assert g.admit(.Video, true, key) == .Some(0u32)
+    assert g.is_live()
+    assert g.admit(.Audio, true, key - 10).is_none()
+    assert g.admit(.Audio, true, key + 20000000) == .Some(20u32)
+    assert g.admit(.Video, false, key + 40000000) == .Some(40u32)
+}
+
+test "every new connection waits for its own key frame and counts from zero" {
+    let first = Gate.new(0)
+    assert first.admit(.Video, true, 1000000000) == .Some(0u32)
+    let second = Gate.new(60 * SEC)
+    assert second.admit(.Video, false, 61000000000).is_none()
+    assert second.admit(.Audio, true, 61000000000).is_none()
+    assert !second.is_live()
+    assert second.admit(.Video, true, 62000000000) == .Some(0u32)
+    assert second.admit(.Video, false, 62000000000 + FR) == .Some(33u32)
+}
+
+test "without key frames a stream asks again, warns after five seconds and ends after twenty" {
+    let g = Gate.new(10 * SEC)
+    let asked: u64 = 0
+    let warned: u64 = 0
+    let ended: u64 = 0
+    for tenth in 0..300u64 {
+        let now = 10 * SEC + tenth * SEC / 10
+        assert g.admit(.Video, false, tenth.to_i64() * 100000000).is_none()
+        match g.due(now) {
+            .Nothing => {}
+            .Ask => { asked += 1 }
+            .Warn => { warned += 1; assert tenth == 50 }
+            .GiveUp => { if ended == 0 { ended = tenth } }
+        }
+    }
+    assert asked >= 15
+    assert warned == 1
+    assert ended == 200
+}
+
+test "a stream that shows a picture is left alone" {
+    let g = Gate.new(0)
+    let _ = g.admit(.Video, true, 0)
+    for s in 0..60u64 { assert g.due(s * SEC) == .Nothing }
+}
+
+test "a slow network drops whole groups of pictures and counts only what viewers miss" {
+    let a = Air { want: true, on: true }
+    // Joining a running encoder: nothing is lost, the stream has not begun.
+    assert !a.passes(false, false)
+    assert !a.begun
+    assert a.passes(true, false)
+    assert a.passes(false, false)
+    assert !a.passes(false, true)
+    assert !a.passes(false, false)
+    assert a.begun
+    assert !a.passes(true, true)
+    assert a.passes(true, false)
+}
+
+test "an encoder that goes silent is noticed once, one that has nothing to do is not" {
+    let w = Watch {}
+    w.fed(1000000000, 10)
+    assert !w.silent(3900000000, 100, 30)
+    assert w.silent(4100000000, 100, 30)
+    assert w.is_silent()
+    assert !w.silent(9000000000, 300, 30)
+    w.fed(9100000000, 310)
+    assert !w.is_silent()
+    // No pictures went in: the program stood still, not the encoder.
+    assert !w.silent(99000000000, 311, 30)
+}
+
+test "an encoder that never delivers is noticed as well" {
+    let w = Watch {}
+    assert !w.silent(5000000000, 0, 30)
+    assert w.silent(8100000000, 90, 30)
+}
