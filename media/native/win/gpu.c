@@ -83,6 +83,9 @@ int32_t bobs_open(uint32_t force_software) {
     if (SUCCEEDED(ID3D11Device_QueryInterface(G.dev, &IID_IDXGIDevice, (void **)&dx)) && SUCCEEDED(IDXGIDevice_GetAdapter(dx, &ad)) && SUCCEEDED(IDXGIAdapter_GetDesc(ad, &d))) {
         put_utf8(d.Description, G.name, sizeof G.name);
         G.software = d.VendorId == 0x1414; // Microsoft Basic Render Driver
+        LARGE_INTEGER v = { 0 }; G.driver[0] = 0;
+        if (SUCCEEDED(IDXGIAdapter_CheckInterfaceSupport(ad, &IID_IDXGIDevice, &v)))
+            snprintf(G.driver, sizeof G.driver, "%u.%u.%u.%u", HIWORD(v.HighPart), LOWORD(v.HighPart), HIWORD(v.LowPart), LOWORD(v.LowPart));
     }
     RELEASE(ad); RELEASE(dx);
 

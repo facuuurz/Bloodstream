@@ -36,7 +36,7 @@ typedef struct Gpu {
     ID3D11Device *dev;
     ID3D11DeviceContext *ctx;
     bool software;
-    char name[128];
+    char name[128], driver[32];
 } Gpu;
 
 extern Gpu G;
