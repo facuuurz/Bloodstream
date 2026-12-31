@@ -492,6 +492,7 @@ fn stream_label(a: App) -> str {
     match a.stream.link {
         .Off => "Start streaming"
         .Connecting => "Connecting"
+        .Waiting => "Waiting for a picture"
         .Live => "Live  ${clock(a.stream.ms)}"
         .Retrying => "Reconnecting"
     }
@@ -513,7 +514,7 @@ fn status_bar(a: App, mut v: ui.View<Msg>) {
         say(mut v, "drop", "${a.st.dropped} dropped", 11.5, ui.FACE_REGULAR, if a.st.dropped > 0u64 { AMBER() } else { MUTED() })
         say(mut v, "cpu", "CPU ${one(a.cpu)}%", 11.5, ui.FACE_REGULAR, MUTED())
         say(mut v, "ram", "${a.ram_mb} MB", 11.5, ui.FACE_REGULAR, MUTED())
-        say(mut v, "enc", if a.encoders.is_empty() { "No encoder" } else { encoder_label(a) }, 11.5, ui.FACE_REGULAR, MUTED())
+        say(mut v, "enc", if a.encoders.is_empty() { "No encoder" } else { encoder_label(a) }, 11.5, ui.FACE_REGULAR, if a.io.stalled { AMBER() } else { MUTED() })
         if a.disk_gb > 0.0 {
             say(mut v, "disk", "${one(a.disk_gb)} GB free", 11.5, ui.FACE_REGULAR, if a.disk_gb < 2.0 { AMBER() } else { MUTED() })
         } else {
@@ -522,14 +523,24 @@ fn status_bar(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-fn encoder_label(a: App) -> str {
-    for e in a.encoders { if e.name == a.set.encoder { return e.name.clone() } }
-    a.encoders[0].name.clone()
+/// The encoder at work, by the word of the host. While nothing is encoded, the one that will be tried first.
+pub fn encoder_label(a: App) -> str {
+    if a.io.stalled { return "No video from ${a.using}" }
+    if !a.using.is_empty() { return a.using.clone() }
+    for e in a.encoders { if e.name == a.set.encoder { return "${e.name} (idle)" } }
+    "Automatic encoder (idle)"
 }
 
 fn toast(a: App, mut v: ui.View<Msg>) {
     v.col("toastw", ui.Box { h: .Fill, align: .Center, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: DOCK + FOOT + 18.0 } }) }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(if a.toast.bad { BLOOD_DEEP() } else { HOVER() }), border_w: 1.0, border: .Some(if a.toast.bad { rgb(0x7D1A2Bu32) } else { SEAM() }), radius: 8.0, pad: ui.Insets.xy(16.0, 10.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5 })
-        v.row("toast", ui.Box { w: .Hug, style: st }) { mut v => say(mut v, "t", a.toast.text, 13.0, ui.FACE_MEDIUM, TEXT()) }
+        v.row("toast", ui.Box { w: .Hug, align: .Center, gap: 10.0, style: st }) { mut v =>
+            if a.toast.text.char_count() > 90u64 { v.col("long", ui.Box { w: fixed(640.0) }) { mut v => v.label_styled(a.toast.text, v.style(ui.Style { font: font(13.0, ui.FACE_MEDIUM), color: .Some(TEXT()) })) } }
+            else { say(mut v, "t", a.toast.text, 13.0, ui.FACE_MEDIUM, TEXT()) }
+            if !a.toast.file.is_empty() {
+                button(mut v, "open", "Open", .Solid, .Hug, .OpenSaved)
+                button(mut v, "show", "Show in folder", .Solid, .Hug, .ShowSaved)
+            }
+        }
     }
 }
