@@ -52,13 +52,21 @@ network only the uplink. When the encoder falls behind, the engine drops the fra
 
 - When the engine finds itself more than a second late, it takes that time out of the clock that pictures and sound share, so files, streams and replays go on without a hole.
 - A recording interrupted by a crash stays playable in every format, up to its last whole group of pictures (two seconds). MP4 grows as fragments; finishing it writes the classic index and one header that hides the fragments.
-- A lost source (unplugged camera, closed window, locked desktop) is retried every two seconds.
+- A lost source (unplugged camera, closed window, locked desktop) is retried every two seconds. Nothing takes its place: a window comes back only with the same program and title, a display only under its own name.
 - An encoder that fails its trial is passed over for the next one in the list, and one that goes silent at work is not used again until the program restarts. The user is told both times.
 - A file holds one description of its video. If the encoder changes it, the recording goes on in `NAME (part 2)`.
 - A stream counts as live from its first key frame on.
 - Finished recordings are opened through Media Foundation on a worker of their own.
 - A lost connection is retried up to 20 times while recording continues.
-- A damaged project file is kept aside and replaced by a new project.
+- A damaged project file is kept aside. The copy from the start of the session before opens in its place, under a name no collection has. Damaged settings are kept aside too.
+
+## Processors
+
+The whole program is built for plain x86-64 (`BLOOD_CPU`). There is no second route for AVX2: it would save 0.05% of one core (BENCHMARKS.md) and could bring back issue #2. `media/native/cpu.h` reads CPUID and XCR0 only to report them.
+
+## One encoder
+
+A recording, a stream and the replay buffer share one encoder, so they share one format. Settings hold a format for recordings and one for streams; the first output that starts decides, and `App.shared` finds out beforehand whether the second one gets what it asked for.
 
 ## Secrets
 

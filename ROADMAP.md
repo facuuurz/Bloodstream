@@ -9,17 +9,14 @@ Ordered by what stands between this preview and a program to rely on.
 3. **HDR and wide color**: desktop duplication of 10-bit and 16-bit desktops.
 4. **Signed installer** and automatic updates.
 
-5. **Try a stream before going live**: a button that checks server and key. Twitch takes `?bandwidthtest=true` after the key, which shows nothing to viewers; YouTube has nothing like it, so there it can only check the connection.
+5. **A second encoder**, so that a recording and a stream can really differ at the same time. Today the first one decides.
 
 ## Later
 
 - Game capture for exclusive full-screen games
-- HEVC and AV1
-- Per-application audio, more than one track per file
-- Audio offset per channel
-- Any font and color for text, scrolling text, color correction
-- Choosing which key does what
-- Recording and streaming at different sizes or bitrates
+- HEVC and AV1. MP4 and MKV writers, the assembler and the trial know only H.264 today
+- Per-application audio (Windows 10 2004 and later), more than one track per file
+- Free choice of the colors of text borders and boxes
 - Plug-ins
 
 ## Not planned

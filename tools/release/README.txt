@@ -12,6 +12,7 @@ FIRST RECORDING
 WHILE ANOTHER PROGRAM IS IN FRONT
   Ctrl + Alt + R  record or stop        Ctrl + Alt + B  save the replay buffer
   Ctrl + Alt + P  pause or resume       Ctrl + Alt + 1 to 9  switch scene
+  Settings > Shortcuts changes them.
 
 GOOD TO KNOW
   The status bar names the encoder in use. "H264 Encoder MFT" is Microsoft's
@@ -21,6 +22,14 @@ GOOD TO KNOW
   the program. Stream keys are in Windows Credential Manager.
 
 SOMETHING WRONG?
+  Double-click Diagnose.cmd. It says whether the program starts, tries every
+  video encoder and saves bloodstream-diagnosis.txt, without keys, addresses
+  or window names.
+
+  Virus scanners may show a generic warning: the program is new, not signed,
+  records the screen and has global shortcuts. Compare the SHA-256 of the zip
+  with the one on the release page. If it differs, do not run it.
+
   In PowerShell, from this folder:
     & "./Bloodstream.exe" doctor | Out-Host
     & "./Bloodstream.exe" devices | Out-Host

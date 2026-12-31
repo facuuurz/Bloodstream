@@ -14,15 +14,17 @@ Watch the [29-second launch video](launch/blood-obs-launch.mp4) or a [step-by-st
 
 ## What it does
 
-- **Capture** displays, windows or a region you draw. Add webcams, images, looping videos, text and colors.
+- **Capture** displays, windows or a region you draw. Add webcams, images, looping videos, text in any font and colors, and correct their brightness, contrast and saturation.
 - **Arrange** by dragging: resize, crop, rotate, flip, round the corners, snap to guides, undo everything.
 - **Remove green or blue screens** behind a webcam, picture or video.
 - **Switch scenes** with cut, fade, slide or zoom. Studio mode shows the next scene before it goes on air.
-- **Mix audio** with noise suppression, gate, compressor, limiter and live meters.
+- **Mix audio** with noise suppression, gate, compressor, limiter, delay and live meters.
 - **Record** H.264 and AAC to MP4, fragmented MP4 or MKV. Pause and resume. A recording cut off by a crash still plays, up to its last two seconds; in the 0.1.0 download that holds for "MP4, crash-safe" and MKV only.
 - **Stream** over RTMP or RTMPS to Twitch, YouTube or your own server, with reconnection.
 - **Save what just happened** with a replay buffer of up to 60 seconds.
 - **Make screen videos look good**: zoom to clicks, cursor highlight, click ripples, shortcut labels.
+- **Keep profiles** for recording, streaming and vertical video, and choose your own shortcuts.
+- **Test before going live**, and see where frames get lost and what to do about it.
 - **Go vertical** with a 9:16 canvas and layouts for Shorts, Reels and TikTok.
 
 | Add a source | Vertical canvas |
@@ -31,18 +33,21 @@ Watch the [29-second launch video](launch/blood-obs-launch.mp4) or a [step-by-st
 
 ## Get it
 
-[Download Bloodstream v0.1.2 (preview) for Windows x64](https://github.com/facuuurz/Bloodstream/releases/download/v0.1.2/Bloodstream-0.1.2-windows-x64.zip). Extract the ZIP and run `Bloodstream.exe` on Windows 10 (1903+) or Windows 11. The app is unsigned and Windows SmartScreen may show a warning. `SHA256SUMS.txt` next to it verifies the download.
+[Download Bloodstream v0.1.2 (preview) for Windows x64](https://github.com/facuuurz/Bloodstream/releases/download/v0.1.2/Bloodstream-0.1.2-windows-x64.zip). Extract the ZIP and run `Bloodstream.exe` on Windows 10 (1903+) or Windows 11. Versions 0.1.1 and 0.1.2 need a processor with AVX2 (Intel Haswell from 2013, AMD Ryzen); from 0.1.3 on any 64-bit processor will do. The app is unsigned and Windows SmartScreen may show a warning. `SHA256SUMS.txt` next to it verifies the download.
 
 To build it yourself, see [BUILD.md](BUILD.md).
 
 ## Shortcuts
 
+Settings > Shortcuts changes them.
+
 | | |
 |---|---|
 | Ctrl + R, Ctrl + P | Record or stop, pause or resume |
 | Ctrl + B | Save the replay buffer |
+| Ctrl + M | Mute or unmute microphones |
 | Ctrl + 1 to 9 | Switch scene |
-| Ctrl + Alt + R, P, B, 1 to 9 | The same while another program is in front |
+| Ctrl + Alt + R, P, B, M, 1 to 9 | The same while another program is in front |
 | Alt while dragging a handle | Crop |
 | Ctrl + mouse wheel on the picture | Zoom the canvas |
 
