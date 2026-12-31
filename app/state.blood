@@ -832,8 +832,11 @@ fn App.knocked(mut a: App, why: str) {
     a.air.step = .Done
     if !why.is_empty() { a.air.add(.Bad, "The server cannot be reached: $why."); return }
     a.air.add(.Good, "The server answers.")
+    a.warn_exposed()
     a.air.add(.Warn, if a.has_key || !a.key.is_empty() { "The stream key is still unproven. This service has no hidden test, and trying the key would put you on air." } else { "There is no stream key yet." })
 }
+
+fn App.warn_exposed(mut a: App) { if exposes_key(a.set.stream_url) { a.air.add(.Warn, "This address starts with rtmp://, so the stream key and the video travel without encryption. Use rtmps:// if the service offers it.") } }
 
 /// Follows the hidden test stream; `now` is the clock of the window. Eight seconds of picture are enough.
 fn App.follow_test(mut a: App) {
@@ -849,6 +852,7 @@ fn App.follow_test(mut a: App) {
             let want = a.fixed_f.video_kbps + a.fixed_f.audio_kbps
             let lost = a.stream.dropped
             a.air.add(.Good, "Twitch accepted the key and received the test. Nobody could see it.")
+            a.warn_exposed()
             if lost > 0u64 { a.air.add(.Bad, "$lost pictures were lost on the way: the connection does not carry $want kb/s. Choose ${safe_kbps(a.air.peak)} or less.") }
             else { a.air.add(.Good, "The connection kept up, at ${a.air.peak} kb/s.") }
             a.air.step = .Done

@@ -29,6 +29,7 @@ SOMETHING WRONG?
   Virus scanners may show a generic warning: the program is new, not signed,
   records the screen and has global shortcuts. Compare the SHA-256 of the zip
   with the one on the release page. If it differs, do not run it.
+  More: https://github.com/facuuurz/Bloodstream/blob/main/SECURITY.md
 
   In PowerShell, from this folder:
     & "./Bloodstream.exe" doctor | Out-Host

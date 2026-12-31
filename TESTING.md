@@ -18,6 +18,7 @@ A GitHub `windows-2025` machine: Windows Server 2025, 2 virtual CPUs, **no graph
 | `tools/ci/sources.py` | Display color, transparency, image, playing video, Unicode text and window capture, by the color of their pixels in the recording. The sound of the video has to start and stop with its picture |
 | `tools/ci/looks.py` | Color correction, the box behind a text and rolling text, by the pixels the program composes. Needs no encoder, so it runs under Wine too |
 | `tools/ci/isa.py` | The program has no BMI, FMA, LZCNT or MOVBE instruction. 0.1.2 had 1,510 |
+| `tools/ci/harden.py`, `promises.py` | DLLs come from system32 only; no function that SECURITY.md rules out, no unknown address, memory protections on. `package.ps1` also plants DLLs next to the program and starts it |
 | `tools/ci/stream.ps1` | Streams to a local RTMP server and through TLS: pictures that decode **and** sound, also when the encoder is already at work, after a lost connection and with failing encoders. A refusal shows its reason without the key. A certificate nobody trusts is refused |
 | `tools/ci/studio.ps1` | Drives the window with a real mouse and keyboard: record, menus, scenes, drag, undo, settings, stop, close; adds a picture through the file dialog and a typed text; then checks the saved project and the file. Then a first start, through the first steps to a clip of the right length |
 | `tools/ci/package.ps1` | The zip: the unpacked program records, and it needs no DLL a clean Windows lacks |

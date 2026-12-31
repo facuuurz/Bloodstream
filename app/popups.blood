@@ -422,6 +422,7 @@ fn stream_tab(a: App, mut v: ui.View<Msg>) {
     options(mut v, "ah", "Resolution of streams", ["As recorded", "720p", "1080p", "1440p"], at_of(AIR_HEIGHTS, a.set.air_h)) { i => .AirHeight(AIR_HEIGHTS[i]) }
     options(mut v, "ab", "Bitrate of streams", ["As recorded", "3 Mb/s", "4.5", "6", "9 Mb/s"], at_of(AIR_RATES, a.set.air_kbps)) { i => .AirKbps(AIR_RATES[i]) }
     say(mut v, "eff", "Streams go out as ${format_text(a.air_format())}.${if is_twitch(a.set.stream_url) { " Twitch takes 6000 + 160 at most." } else { "" }}", 12.0, ui.FACE_REGULAR, FAINT())
+    if exposes_key(a.url) { say(mut v, "plain", "rtmp:// sends the stream key without encryption. Prefer rtmps:// if the service offers it.", 12.0, ui.FACE_MEDIUM, AMBER()) }
     v.row("sv2", ui.Box { gap: 8.0 }) { mut v =>
         button(mut v, "save", "Save", .Primary, fixed(90.0), .TextOk)
         button(mut v, "try", "Test before going live", .Solid, .Hug, .Rehearse)

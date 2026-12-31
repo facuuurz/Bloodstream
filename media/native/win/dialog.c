@@ -23,14 +23,22 @@ size_t bobs_pick(uint32_t kind, const uint8_t *title, size_t n, uint8_t *out, si
     if (SUCCEEDED(init)) CoUninitialize();
     return got;
 }
+// By its full path: a bare "explorer.exe" could be one that lies next to the program.
+static void explorer(const WCHAR *arg) {
+    WCHAR exe[MAX_PATH + 16]; UINT k = GetWindowsDirectoryW(exe, MAX_PATH);
+    if (!k || k >= MAX_PATH) return;
+    wcscpy(exe + k, L"\\explorer.exe");
+    ShellExecuteW(NULL, L"open", exe, arg, NULL, SW_SHOWNORMAL);
+}
 void bobs_reveal(const uint8_t *path, size_t n) {
     WCHAR *w = wide(path, n);
+    if (!w) return;
     for (WCHAR *c = w; c && *c; c++) if (*c == L'/') *c = L'\\';
     DWORD a = GetFileAttributesW(w);
-    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ShellExecuteW(NULL, L"open", L"explorer.exe", w, NULL, SW_SHOWNORMAL);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) explorer(w);
     else if (a != INVALID_FILE_ATTRIBUTES) {
         size_t k = wcslen(w) + 16; WCHAR *arg = malloc(k * sizeof *arg); // file names cannot contain quotes
-        if (arg) { swprintf(arg, k, L"/select,\"%ls\"", w); ShellExecuteW(NULL, L"open", L"explorer.exe", arg, NULL, SW_SHOWNORMAL); free(arg); }
+        if (arg) { swprintf(arg, k, L"/select,\"%ls\"", w); explorer(arg); free(arg); }
     }
     free(w);
 }

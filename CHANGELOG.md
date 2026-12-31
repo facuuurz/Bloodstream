@@ -15,6 +15,13 @@ Fixed
 - Letters on the keyboard are looked at only while Ctrl, Alt or Windows is held down
 - Only a server on Twitch's own domains counts as Twitch, not any address that contains the name
 
+Security ([SECURITY.md](SECURITY.md))
+
+- GitHub signs where each release comes from, and anyone can check it
+- Windows loads DLLs from `system32` alone. Before, one planted next to the program could be loaded
+- Explorer is opened by its full path
+- A warning when an `rtmp://` address would send the stream key unencrypted
+
 New
 
 - **Shortcuts of your own**, in the window and in other programs. One that is taken is refused and the old one stays. Mute all microphones has one too

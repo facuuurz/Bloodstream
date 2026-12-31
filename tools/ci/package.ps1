@@ -1,6 +1,8 @@
 # Packs an executable into out/Bloodstream-<version>-windows-x64.zip and records with the unpacked copy.
 param([string]$Exe, [string]$Version)
 $ErrorActionPreference = "Stop"
+python tools/ci/harden.py $Exe; if ($LASTEXITCODE) { throw "the program would load DLLs from its own folder" }
+python tools/ci/promises.py $Exe; if ($LASTEXITCODE) { throw "the program does something SECURITY.md rules out" }
 $n = "Bloodstream-$Version-windows-x64"; New-Item -ItemType Directory -Force "pkg/$n", out | Out-Null
 Copy-Item $Exe "pkg/$n/Bloodstream.exe"; Copy-Item tools/release/README.txt, tools/release/Diagnose.cmd, CHANGELOG.md, THIRD_PARTY_NOTICES.md "pkg/$n"
 Copy-Item LICENSE "pkg/$n/LICENSE.txt"; Copy-Item licenses "pkg/$n/licenses" -Recurse
@@ -19,4 +21,9 @@ $e = ffmpeg -v error -i check/smoke.mp4 -f null - 2>&1 | Out-String; if ($e.Trim
 & $run check check/smoke.mp4 | Out-Host; if ($LASTEXITCODE) { throw "the recording does not play in Windows" }
 cmd /c "check\$n\Diagnose.cmd nopause" | Out-Host
 $d = Get-Content "check/$n/bloodstream-diagnosis.txt" -Raw; if ($d -notmatch "starts: yes") { throw "the diagnosis is wrong: $d" }
+# DLLs that somebody left next to the program must not be loaded. These are no programs at all, so loading one would fail.
+$plant = "winmm", "dwmapi", "d3d11", "d3d12", "dxgi", "dwrite", "dcomp", "secur32", "mfplat", "mfreadwrite", "d3dcompiler_47", "bcrypt", "version", "wtsapi32"
+foreach ($d in $plant) { "planted" | Set-Content "check/$n/$d.dll" }
+& $run help | Out-Host; if ($LASTEXITCODE) { throw "the program loads DLLs from its own folder" }
+& $run record check/planted.mp4 --seconds 2 | Out-Host; if ($LASTEXITCODE) { throw "the program loads DLLs from its own folder while it works" }
 "package verified"

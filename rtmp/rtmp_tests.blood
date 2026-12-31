@@ -358,6 +358,26 @@ test "damaged commands never trap" (seed: u64, mut t: std.Tape) {
     assert !c.error().contains("secret-key")
 }
 
+test "whatever a hostile server sends, the client neither traps nor grows nor tells the key" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let (c, _server) = publishing()
+    let sent: u64 = 0
+    for _ in 0..40 {
+        let junk: Vec<u8> = []
+        // Half of it looks like the start of a chunk, so that it gets past the first bytes.
+        if t.bool() { junk.push_bytes([t.pick(8).to_u8(), 0, 0, 0, 0, t.pick(4).to_u8(), t.pick(256).to_u8(), t.pick(24).to_u8(), 0, 0, 0, 0]) }
+        for _ in 0..t.pick(300) { junk.push_byte(t.pick(256).to_u8()) }
+        sent += junk.len()
+        c.feed(junk)
+        let out: Vec<u8> = []
+        c.take_output(mut out)
+        assert out.len() < 100000
+        assert !c.error().contains("secret-key")
+    }
+    // What was kept is bounded by what came in.
+    assert c.input.len() <= sent
+}
+
 test "nested and strict array values are skipped, and endless nesting is refused" {
     let body: Vec<u8> = []
     body.push_bytes([10u8, 0, 0, 0, 2, 5, 1, 1])

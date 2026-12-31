@@ -1,19 +1,21 @@
 name: Release
 # To publish: git tag v0.1.0 && git push origin v0.1.0
-# Builds a tagged version, checks that the packaged program records, and attaches it to a pre-release.
+# One job builds a tagged version and checks that the packaged program records; it cannot write anywhere. Another one,
+# which runs no code of the build, signs a statement of where the files come from and attaches them to a pre-release.
 on:
   push:
     tags: ["v*"]
-permissions:
-  contents: write
+permissions: {}
 jobs:
-  release:
+  build:
     runs-on: windows-2025
     timeout-minutes: 30
+    permissions: { contents: read }
     defaults: { run: { shell: pwsh } }
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
       - uses: ./.github/actions/setup-blood
       - name: Prepare the desktop
         run: |
@@ -23,6 +25,23 @@ jobs:
       - run: blood build app.main -o Bloodstream.exe
       - name: Package and check
         run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe ("${{ github.ref_name }}".TrimStart("v"))
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: release, path: "out/*.zip\nout/SHA256SUMS.txt", if-no-files-found: error }
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false, sparse-checkout: tools/release }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: release, path: out }
+      - name: The program itself, for whoever checks it after unpacking
+        run: mkdir exe && sed -i 's/\r$//' out/SHA256SUMS.txt && unzip -j out/*.zip '*/Bloodstream.exe' -d exe && (cd out && sha256sum -c SHA256SUMS.txt) && (cd exe && sha256sum Bloodstream.exe) >> out/SHA256SUMS.txt
+      - name: State where the files come from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with: { subject-path: "out/*.zip\nexe/Bloodstream.exe" }
       - name: Publish the pre-release
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "${{ github.ref_name }}" (Get-Item out/*.zip) out/SHA256SUMS.txt --prerelease --title "Bloodstream ${{ github.ref_name }}" --notes-file tools/release/NOTES.md
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }
+        run: gh release create "$TAG" out/*.zip out/SHA256SUMS.txt -R "$GITHUB_REPOSITORY" --prerelease --title "Bloodstream $TAG" --notes-file tools/release/NOTES.md

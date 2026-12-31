@@ -11,6 +11,15 @@
 // The engine, writer and uplink each hold a worker for the whole run, so the pool needs more slots than small CPUs have.
 __attribute__((constructor)) static void pool_floor(void) { if (!getenv("BLOOD_THREADS")) _putenv_s("BLOOD_THREADS", "8"); }
 
+// Whatever else lies in the folder of the download must not become part of the program. tools/ci/harden.py does the same
+// for the DLLs that Windows loads before this runs.
+__attribute__((constructor)) static void trust_system32(void) {
+    SetDllDirectoryW(L""); // not the current folder
+    PROCESS_MITIGATION_IMAGE_LOAD_POLICY p = { 0 };
+    p.NoRemoteImages = 1; p.NoLowMandatoryLabelImages = 1; p.PreferSystem32Images = 1;
+    SetProcessMitigationPolicy(ProcessImageLoadPolicy, &p, sizeof p); // no harm done where Windows refuses
+}
+
 void com_ready(void) {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT; BOOL pending;
     if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) { CO_MTA_USAGE_COOKIE c; CoIncrementMTAUsage(&c); InitOnceComplete(&once, 0, NULL); }

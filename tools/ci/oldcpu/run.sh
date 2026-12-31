@@ -31,7 +31,7 @@ for m in fs/netfs/netfs net/9p/9pnet net/9p/9pnet_virtio fs/9p/9p fs/overlayfs/o
 (cd "$work/ird" && find . | cpio -o -H newc 2>/dev/null | gzip) > "$work/ird.gz"
 bad=0
 for cpu in "${cpus[@]}"; do
-  d=$out/$cpu; rm -rf "$d"; mkdir -p "$d"; cp "$exe" "$d/Bloodstream.exe"; cp "$here/guest.sh" "$d/job.sh"; cp "$here/scene.json" "$d/"
+  d=$out/${cpu%%,*}; rm -rf "$d"; mkdir -p "$d"; cp "$exe" "$d/Bloodstream.exe"; cp "$here/guest.sh" "$d/job.sh"; cp "$here/scene.json" "$d/"
   timeout 600 qemu-system-x86_64 -accel tcg,thread=multi -cpu "$cpu" -smp 2 -m 3000 -nographic -no-reboot \
     -kernel "$k"/boot/vmlinuz-* -initrd "$work/ird.gz" -append "console=ttyS0 quiet panic=-1" \
     -virtfs local,path=/,mount_tag=root,security_model=none,readonly=on,multidevs=remap \

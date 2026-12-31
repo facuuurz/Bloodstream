@@ -85,6 +85,11 @@ test "a hidden test goes to Twitch alone, whatever the address pretends" {
     assert hidden_key("rtmp://live.twitch.tv/app", "") is .None
 }
 
+test "an address that shows the key to others is pointed out" {
+    for url in ["rtmp://live.twitch.tv/app", "RTMP://example.test/live"] { assert exposes_key(url) }
+    for url in ["rtmps://a.rtmps.youtube.com:443/live2", "rtmp://127.0.0.1:1935/live", "rtmp://localhost/live", "rtmp://"] { assert !exposes_key(url) }
+}
+
 fn rehearsal(url: str) -> App {
     let a = fresh()
     a.now = 1000000000i64

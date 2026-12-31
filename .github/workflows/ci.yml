@@ -11,7 +11,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: write
+  contents: read
 jobs:
   unit:
     name: Unit tests
@@ -20,7 +20,7 @@ jobs:
     permissions: { contents: read }
     env: { BLOOD_CPU: x86-64 } # as the releases are built
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Install Blood 0.0.26
         run: |
           curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
@@ -44,12 +44,13 @@ jobs:
           python3 tools/cpubench/compare.py ./bench-base ./bench-v3
   windows:
     name: Windows x64
+    permissions: { contents: write } # for the throwaway results branch
     runs-on: windows-2025
     timeout-minutes: 40
     defaults: { run: { shell: pwsh } }
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: ./.github/actions/setup-blood
       - name: Prepare the desktop
         run: |
@@ -66,7 +67,11 @@ jobs:
           "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item Bloodstream.exe).Length)"
       - name: Needs no newer processor
         run: python tools/ci/isa.py Bloodstream.exe
-      - uses: actions/upload-artifact@v4
+      - name: Loads nothing from its own folder and does what SECURITY.md says
+        run: |
+          python tools/ci/harden.py Bloodstream.exe; if ($LASTEXITCODE) { exit 1 }
+          python tools/ci/promises.py Bloodstream.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: program, path: Bloodstream.exe, retention-days: 3 }
       - name: Record the real desktop
         run: pwsh -NoProfile -File tools/ci/record.ps1
@@ -88,7 +93,7 @@ jobs:
         run: pwsh -NoProfile -File tools/ci/studio.ps1
       - name: Package
         run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: Bloodstream-windows-x64, path: "out/*.zip", retention-days: 30 }
       - if: always()
         uses: ./.github/actions/publish-results
@@ -100,8 +105,8 @@ jobs:
     timeout-minutes: 45
     permissions: { contents: read }
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: program, path: program }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 busybox-static cpio zstd wine wine64 xvfb
       - name: Start on Ivy Bridge, AMD FX, Nehalem and Haswell
@@ -113,5 +118,5 @@ jobs:
           unzip -q old.zip -d old
           sudo tools/ci/oldcpu/run.sh --expect-crash old/*/Bloodstream.exe out-old IvyBridge
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: older-processors, path: "out*/**/*.txt", retention-days: 7 }

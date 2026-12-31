@@ -37,6 +37,10 @@ Watch the [29-second launch video](launch/blood-obs-launch.mp4) or a [step-by-st
 
 To build it yourself, see [BUILD.md](BUILD.md).
 
+## Is it safe?
+
+Releases are built by GitHub from this code, and from 0.1.3 on you can [check that yourself](SECURITY.md). No telemetry, no administrator rights, no connection to anything but the streaming server you enter. The program is not signed yet, so Windows and some virus scanners may warn about it; [SECURITY.md](SECURITY.md) says why and what to do.
+
 ## Shortcuts
 
 Settings > Shortcuts changes them.

@@ -105,6 +105,12 @@ fn host_of(url: str) -> str {
 fn after(s: str, mark: str) -> str { let i = s.find(mark) catch { std.NotFound {} => { return s.clone() } }; s[(i + mark.len())..].clone() }
 fn before(s: str, mark: str) -> str { let i = s.find(mark) catch { std.NotFound {} => { return s.clone() } }; s[..i].clone() }
 
+/// Whether the stream key would cross the network readable for others: plain RTMP to anything but this computer.
+pub fn exposes_key(url: str) -> bool {
+    let h = host_of(url)
+    url.lower().starts_with("rtmp://") && !h.is_empty() && h != "localhost" && !h.starts_with("127.")
+}
+
 /// A key that lets Twitch receive a stream without showing it to anyone, by its video broadcasting documentation.
 /// `.None` for every other server: there the parameter means nothing and the stream would be public.
 pub fn hidden_key(url: str, key: str) -> Option<str> {
