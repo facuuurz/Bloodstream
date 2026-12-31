@@ -1,0 +1,23 @@
+name: Evidence
+on: { push: { branches: ["ci/evidence"] } }
+permissions: { contents: read }
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: ./.github/actions/setup-blood
+      - run: |
+          dism /online /enable-feature /featurename:ServerMediaFoundation /all /norestart | Select-Object -Last 2
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction SilentlyContinue
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+          exit 0
+      - run: blood build app.main -o new.exe
+      - run: |
+          git worktree add ../old e00ee0a; Copy-Item media/native/diag.h ../old/media/native/
+          Push-Location ../old; git apply "$env:GITHUB_WORKSPACE/tools/evidence/old-faults.patch"; blood build app.main -o "$env:GITHUB_WORKSPACE/old.exe"; Pop-Location
+      - run: pwsh -NoProfile -File tools/evidence/compare.ps1

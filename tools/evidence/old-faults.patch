@@ -1,0 +1,39 @@
+diff --git a/media/native/win/encode.c b/media/native/win/encode.c
+index 9715d0f..dac2b8b 100644
+--- a/media/native/win/encode.c
++++ b/media/native/win/encode.c
+@@ -1,6 +1,7 @@
+ // H.264 and AAC through Media Foundation transforms. NVENC, AMF and Quick Sync all register as hardware
+ // transforms, so one path drives them; the Microsoft software encoder is the fallback.
+ #include "host.h"
++#include "../diag.h"
+ #include <mfapi.h>
+ #include <mferror.h>
+ #include <mfidl.h>
+@@ -246,7 +247,7 @@ static HRESULT fetch(IMFTransform *m, Queue *q, const Times *times, bool video)
+     } else if (SUCCEEDED(hr) && o.pSample) {
+         BYTE *p = NULL; DWORD n = 0; LONGLONG ts = 0; UINT32 key = 0;
+         if (video) keep_header(m);
+-        IMFSample_GetSampleTime(o.pSample, &ts); IMFSample_GetUINT32(o.pSample, &MFSampleExtension_CleanPoint, &key);
++        IMFSample_GetSampleTime(o.pSample, &ts); IMFSample_GetUINT32(o.pSample, &MFSampleExtension_CleanPoint, &key); if (video && fault_read().kind == FAULT_NOKEY) key = 0;
+         if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(o.pSample, &b)) && SUCCEEDED(IMFMediaBuffer_Lock(b, &p, NULL, &n))) {
+             Pkt *k = n ? malloc(sizeof *k + n) : NULL;
+             if (k) { int64_t ns = recall(times, ts); k->info = (bobs_pkt){ ns, ns, n, !video || key || V.first }; memcpy(k->data, p, n); if (video) { V.first = false; if (!V.head_n) { V.head_n = min(n, sizeof V.head); memcpy(V.head, p, V.head_n); } } push(q, k); }
+@@ -272,7 +273,7 @@ static bool feed(void) { // next queued frame into the encoder
+     if (!have) return false;
+     Frame *f = &V.frame[V.take % FRAMES]; IMFSample *s = sample(f->nv12, V.w * V.h * 3 / 2, f->pts / 100, V.frame_hns);
+     remember(&V.times, f->pts);
+-    if (InterlockedExchange(&g_force_key, 0)) set_u32(&API_FORCE_KEY, 1);
++    if (InterlockedExchange(&g_force_key, 0) && fault_read().kind != FAULT_NOKEY) set_u32(&API_FORCE_KEY, 1);
+     if (s) IMFTransform_ProcessInput(V.mft, 0, s, 0);
+     RELEASE(s);
+     EnterCriticalSection(&V.lock); V.take++; LeaveCriticalSection(&V.lock);
+@@ -318,7 +319,7 @@ int32_t bobs_venc_take(uint8_t *out, size_t cap, bobs_pkt *pkt, uint32_t wait_ms
+         WaitForSingleObject(V.wake, V.async ? 1 : (DWORD)(left / 1000000 + 1));
+     }
+ }
+-size_t bobs_venc_header(uint8_t *out, size_t cap) { return copy_out((const char *)V.head, V.head_n, out, cap); }
++size_t bobs_venc_header(uint8_t *out, size_t cap) { if (fault_read().kind == FAULT_HEADER) return copy_out((const char *)OTHER_HEADER, sizeof OTHER_HEADER, out, cap); return copy_out((const char *)V.head, V.head_n, out, cap); }
+ size_t bobs_venc_name(uint8_t *out, size_t cap) { return copy_out(V.name, strlen(V.name), out, cap); }
+ 
+ int32_t bobs_aenc_open(uint32_t kbps) {
