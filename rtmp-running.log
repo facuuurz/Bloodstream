@@ -1,0 +1,3 @@
+encoder	H264 Encoder MFT
+frames 179 fps 30/30 lagged 4 dropped 0 render 888 us encoder H264 Encoder MFT
+stream live true 2086 kbps dropped 0 retries 0

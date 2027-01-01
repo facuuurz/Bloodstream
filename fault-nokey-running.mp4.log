@@ -1,0 +1,6 @@
+borderless capture: async 1, answer 2
+borderless capture: set 00000000
+encoder	Faulty encoder (test)
+frames 180 fps 30/30 lagged 4 dropped 0 render 1268 us encoder Faulty encoder (test)
+replay	out/fault-nokey-running.mp4.replay.mp4	5766 ms
+file	out/fault-nokey-running.mp4	3799 ms	483197 bytes

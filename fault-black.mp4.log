@@ -1,0 +1,6 @@
+borderless capture: async 1, answer 2
+borderless capture: set 00000000
+warning	Using H264 Encoder MFT instead. Faulty encoder (test): its pictures come out black
+encoder	H264 Encoder MFT
+frames 127 fps 30/30 lagged 9 dropped 0 render 881 us encoder H264 Encoder MFT
+file	out/fault-black.mp4	4033 ms	584937 bytes

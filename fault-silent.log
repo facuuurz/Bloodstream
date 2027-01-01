@@ -1,0 +1,4 @@
+warning	Using H264 Encoder MFT instead. Faulty encoder (test): it delivered no video
+encoder	H264 Encoder MFT
+frames 156 fps 30/30 lagged 9 dropped 0 render 736 us encoder H264 Encoder MFT
+stream live true 2041 kbps dropped 0 retries 0

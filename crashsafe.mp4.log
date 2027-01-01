@@ -1,0 +1,6 @@
+borderless capture: async 1, answer 2
+borderless capture: set 00000000
+encoder	H264 Encoder MFT
+frames 148 fps 30/30 lagged 5 dropped 0 render 842 us encoder H264 Encoder MFT
+replay	out/crashsafe.mp4.replay.mp4	4733 ms
+file	out/crashsafe.mp4	4000 ms	496217 bytes

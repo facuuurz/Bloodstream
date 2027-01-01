@@ -1,0 +1,5 @@
+processor	x86-64	AMD EPYC 7763 64-Core Processor	0x0	SSE2 SSE4.2 AVX AVX2 FMA BMI1 BMI2 LZCNT
+gpu	software	Microsoft Basic Render Driver	0x0	driver 10.0.26100.33648, Windows 10.0.26100
+monitor	\\.\DISPLAY1	Generic PnP Monitor	1920x1080	1
+window	393252	C:\ProgramData\GitHub\HostedComputeAgent\hosted-compute-agent	1028x627	WindowsTerminal.exe
+encoder	software	H264 Encoder MFT	0x0	

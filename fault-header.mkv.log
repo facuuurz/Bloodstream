@@ -1,0 +1,5 @@
+borderless capture: async 1, answer 2
+borderless capture: set 00000000
+encoder	Faulty encoder (test)
+frames 127 fps 30/30 lagged 4 dropped 0 render 1530 us encoder Faulty encoder (test)
+file	out/fault-header.mkv	4066 ms	590260 bytes

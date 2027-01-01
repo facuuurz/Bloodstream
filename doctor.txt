@@ -1,0 +1,24 @@
+Bloodstream 0.1.3 doctor
+processor: AMD EPYC 7763 64-Core Processor (SSE2 SSE4.2 AVX AVX2 FMA BMI1 BMI2 LZCNT)
+code route: the common one, for every x86-64 processor; AVX, AVX2 and BMI are not used
+graphics: Microsoft Basic Render Driver (software, driver 10.0.26100.33648, Windows 10.0.26100)
+
+PASSED  H264 Encoder MFT (software), 1280x720 at 30 fps, 6000 kb/s, 196 ms
+  pictures: 14 in, 14 out, 14 decoded, 14 right, 0 black
+  key frames: 4 marked by the driver, 4 real (IDR)
+  header:       SPS 6764001fac2b402802dd8088000003000800000301e06d044235 PPS 68ce3c30
+  in the video: SPS 6764001fac2b402802dd8088000003000800000301e06d044235 PPS 68ce3c30
+  header against video: they match
+  as an MP4: Windows shows 14 of 14 pictures
+  refused 0, lost 0, out of order 0, format changes 0, errors: none
+
+PASSED  H264 Encoder MFT (software), 1920x1080 at 60 fps, 12000 kb/s, 401 ms
+  pictures: 14 in, 14 out, 14 decoded, 14 right, 0 black
+  key frames: 4 marked by the driver, 4 real (IDR)
+  header:       SPS 6764002aac2b403c0113f2e022000003000200000300f01b41108d40 PPS 68ce3c30
+  in the video: SPS 6764002aac2b403c0113f2e022000003000200000300f01b41108d40 PPS 68ce3c30
+  header against video: they match
+  as an MP4: Windows shows 14 of 14 pictures
+  refused 0, lost 0, out of order 0, format changes 0, errors: none
+
+Every encoder works.

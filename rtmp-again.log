@@ -1,0 +1,4 @@
+encoder	H264 Encoder MFT
+problem	Stream interrupted (network: Connection reset by peer). Reconnecting
+frames 428 fps 30/30 lagged 4 dropped 0 render 869 us encoder H264 Encoder MFT
+stream live true 2041 kbps dropped 0 retries 1

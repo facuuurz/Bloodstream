@@ -1,0 +1,4 @@
+encoder	H264 Encoder MFT
+problem	Stream interrupted (the server closed the connection). Reconnecting
+frames 426 fps 30/30 lagged 4 dropped 0 render 766 us encoder H264 Encoder MFT
+stream live true 2034 kbps dropped 0 retries 1

@@ -1,0 +1,5 @@
+borderless capture: async 1, answer 2
+borderless capture: set 00000000
+encoder	H264 Encoder MFT
+frames 158 fps 30/30 lagged 16 dropped 0 render 929 us encoder H264 Encoder MFT
+file	out/wgc-720p30.mp4	5066 ms	699520 bytes

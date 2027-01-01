@@ -1,0 +1,5 @@
+borderless capture: async 1, answer 2
+borderless capture: set 00000000
+encoder	H264 Encoder MFT
+frames 166 fps 40/60 lagged 101 dropped 0 render 26290 us encoder H264 Encoder MFT
+file	out/1080p60.mp4	3983 ms	934593 bytes

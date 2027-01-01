@@ -1,0 +1,4 @@
+warning	Using H264 Encoder MFT instead. Faulty encoder (test): its pictures come out black
+encoder	H264 Encoder MFT
+frames 156 fps 30/30 lagged 8 dropped 0 render 811 us encoder H264 Encoder MFT
+stream live true 2086 kbps dropped 0 retries 0

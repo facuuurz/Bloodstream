@@ -1,0 +1,5 @@
+encoder	H264 Encoder MFT
+problem	Stream interrupted (the server closed the connection before accepting the stream. Is the stream key right?). Reconnecting
+problem	Stream interrupted (the server closed the connection before accepting the stream. Is the stream key right?). Reconnecting
+frames 156 fps 30/30 lagged 4 dropped 0 render 832 us encoder H264 Encoder MFT
+stream live false 0 kbps dropped 0 retries 2

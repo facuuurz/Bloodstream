@@ -1,0 +1,5 @@
+borderless capture: async 1, answer 2
+borderless capture: set 00000000
+encoder	Faulty encoder (test)
+frames 126 fps 30/30 lagged 5 dropped 0 render 880 us encoder Faulty encoder (test)
+file	out/fault-header.mp4	4033 ms	591851 bytes
