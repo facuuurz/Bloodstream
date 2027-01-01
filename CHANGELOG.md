@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.3 (unreleased)
+## 0.1.3 (2026-12-31)
 
 Starts on processors without AVX2 again, keeps the wrong window off the air, and brings the things one needs every day.
 
