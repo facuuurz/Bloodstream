@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.3 (2026-12-31)
+
+Starts on processors without AVX2 again, keeps the wrong window off the air, and brings the things one needs every day.
+
+**Processors before Haswell** ([issue #2](https://github.com/facuuurz/Bloodstream/issues/2)). 0.1.1 and 0.1.2 stopped with 0xC000001D before showing anything: Blood builds for x86-64-v3 unless told otherwise. The program is now built for every x86-64 processor. Checked on emulated processors; **not confirmed on a real one yet**.
+
+Fixed
+
+- A captured window that closes no longer comes back as another window of the same program. Before, closing one browser window could put another one on air. The same program and title have to be there again
+- A display that is unplugged no longer turns into the main display
+- A damaged `project.json` no longer costs the scenes: the empty project that replaced it was saved over the good collection of the same name. The copy from the session before opens now, under a free name
+- Settings that cannot be read are kept as `settings.damaged.json` instead of being overwritten without a word
+- Letters on the keyboard are looked at only while Ctrl, Alt or Windows is held down
+- Only a server on Twitch's own domains counts as Twitch, not any address that contains the name
+
+Security ([SECURITY.md](SECURITY.md))
+
+- GitHub signs where each release comes from, and anyone can check it
+- Windows loads DLLs from `system32` alone. Before, one planted next to the program could be loaded
+- Explorer is opened by its full path
+- A warning when an `rtmp://` address would send the stream key unencrypted
+
+New
+
+- **Shortcuts of your own**, in the window and in other programs. One that is taken is refused and the old one stays. Mute all microphones has one too
+- **Profiles** for recording, streaming and vertical video. Streams have a resolution and bitrate of their own; when a stream and a recording must share the encoder, the format is shown before it starts
+- **Performance panel** (click the numbers at the bottom): where pictures get lost, real bitrates, disk, audio, and what to do
+- **Test before going live**: sources, audio, encoder and server. Twitch gets a few seconds marked as a bandwidth test, which nobody sees; other services are only asked, and the key is said to be unproven
+- **First steps**: screen, microphone, folder, quality and a ten-second clip. Settings > Output opens them again
+- Audio delay per channel, up to one second
+- Brightness, contrast and saturation for every source
+- Text with any installed font, a border, a box behind it and rolling
+- Groups that move together, equal gaps, alignment within a group, and position, size and angle as numbers
+- `Diagnose.cmd` in the download says why the program does not start
+- `doctor` and `devices` name the processor
+
 ## 0.1.2 (2026-12-31)
 
 Recordings that had sound and no picture, and streams that had neither. The cause was AMD's driver: the header it gives says picture order type 2 and its video uses type 0, so players could not read the pictures. **Confirmed on one PC with an AMD Radeon; not on NVIDIA or Intel cards yet.**

@@ -1,0 +1,119 @@
+/// What the numbers say about where frames get lost, and what to do about it. Pure.
+namespace app
+
+/// Counters that only grow, once a second.
+@derive(Copy, Eq) pub struct Tally { lagged: u64 = 0, dropped: u64 = 0, net: u64 = 0, frames: u64 = 0 }
+
+/// How many seconds the panel looks back.
+pub const LOOK_BACK: u64 = 10
+
+/// Adds the newest counters; `past` keeps `LOOK_BACK` seconds.
+pub fn remember(mut past: Vec<Tally>, t: Tally) {
+    // A new recording starts its counters again; what was before says nothing about it.
+    if past.len() > 0u64 && (t.lagged < past[past.len() - 1u64].lagged || t.dropped < past[past.len() - 1u64].dropped || t.net < past[past.len() - 1u64].net) { past.clear() }
+    past.push(t)
+    if past.len() > LOOK_BACK + 1u64 { let _ = past.remove(0u64) catch { std.NotFound {} => { return } } }
+}
+
+/// Losses over the last seconds.
+pub fn recent(past: [Tally]) -> Tally {
+    if past.is_empty() { return Tally {} }
+    let a = past[0]
+    let b = past[past.len() - 1u64]
+    Tally { lagged: b.lagged - a.lagged, dropped: b.dropped - a.dropped, net: b.net - a.net, frames: b.frames - a.frames }
+}
+
+/// Everything the advice depends on.
+pub struct Vitals {
+    recent: Tally = Tally {}
+    fps: u32 = 60
+    target: u32 = 60
+    render_us: u32 = 0
+    /// No graphics card, so the processor draws.
+    software: bool = false
+    encoding: bool = false
+    stalled: bool = false
+    streaming: bool = false
+    /// Measured and wanted bitrate of the stream.
+    kbps: u32 = 0
+    want_kbps: u32 = 0
+    disk_gb: f32 = 100.0
+    /// Hours of recording that still fit; negative when unknown.
+    hours: f32 = -1.0
+    channels: u64 = 1
+    dead: u64 = 0
+    clipping: bool = false
+    silent: bool = false
+}
+
+/// One line for each problem, the most urgent first. Empty when all is well.
+pub fn advice(v: Vitals) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.stalled { out.push("The encoder gives no video. Stop and start again: another one will be used.") }
+    if v.disk_gb > 0.0 && v.hours >= 0.0 && v.hours < 0.25 { out.push("Less than 15 minutes of recording fit on this disk. Free some space or choose another folder.") }
+    let budget = 1000000u32 / std.num.max(v.target, 1u32)
+    if v.render_us > budget {
+        out.push(if v.software { "Drawing takes longer than a frame lasts, and there is no graphics card to help. Record at 720p and 30 fps." }
+            else { "Drawing takes longer than a frame lasts. Remove or hide sources, or lower the frames per second in Settings > Video." })
+    } else if v.recent.lagged > v.target.to_u64() / 4u64 {
+        out.push("Pictures come too late although drawing is quick: other programs keep the processor busy. Close some, or limit the frame rate of the game.")
+    }
+    if v.recent.dropped > 0u64 { out.push("The encoder cannot keep up. Lower the resolution or the frames per second, or choose a hardware encoder in Settings > Video.") }
+    if v.streaming && v.recent.net > 0u64 { out.push("The connection is too slow for this bitrate. Choose ${safe_kbps(v.kbps)} kb/s or less for streams, or use a cable instead of Wi-Fi.") }
+    if v.channels == 0u64 { out.push("There is no audio channel, so recordings are silent.") }
+    else if v.dead > 0u64 { out.push("${if v.dead == 1u64 { "An audio channel has" } else { "${v.dead} audio channels have" }} no device. Open its filters to choose another one.") }
+    if v.clipping { out.push("The sound is too loud and gets cut off. Pull the fader down or turn on the compressor.") }
+    else if v.encoding && v.silent { out.push("Nothing can be heard. Is the microphone muted or the volume at zero?") }
+    out
+}
+
+/// A round bitrate with room below what got through.
+pub fn safe_kbps(measured: u32) -> u32 { std.num.max(measured * 3u32 / 4u32 / 500u32 * 500u32, 500u32) }
+
+/// Hours until `free_gb` are full at `kbps`.
+pub fn hours_left(free_gb: f32, kbps: u32) -> f32 { free_gb * 8388608.0 / std.num.max(kbps, 1u32).to_f32() / 3600.0 }
+
+// ---- Trying a stream before going live ----
+
+@derive(Copy, Eq) pub enum Mark { Good, Bad, Warn, Wait }
+
+pub struct Finding { mark: Mark, text: str }
+
+/// How far the check has come: the encoder, then the server, then a test stream if the service has such a thing.
+@derive(Copy, Eq) pub enum Step { Idle, Encoder, Server, Airing, Done }
+
+pub struct Rehearsal { step: Step = .Idle, since: i64 = 0, live: i64 = 0, peak: u32 = 0, list: Vec<Finding> = [] }
+
+pub fn Rehearsal.add(mut r: Rehearsal, mark: Mark, text: str) {
+    // A finished step replaces its "waiting" line.
+    if r.list.len() > 0u64 && r.list[r.list.len() - 1u64].mark == .Wait { r.list.truncate(r.list.len() - 1u64) }
+    r.list.push(Finding { mark, text: text.clone() })
+}
+
+pub fn Rehearsal.failed(r: Rehearsal) -> bool {
+    for f in r.list { if f.mark == .Bad { return true } }
+    false
+}
+
+/// The host in an address, in lower case.
+fn host_of(url: str) -> str {
+    let rest = after(url.lower(), "://")
+    rest = before(before(rest, "/"), "?")
+    before(after(rest, "@"), ":")
+}
+
+fn after(s: str, mark: str) -> str { let i = s.find(mark) catch { std.NotFound {} => { return s.clone() } }; s[(i + mark.len())..].clone() }
+fn before(s: str, mark: str) -> str { let i = s.find(mark) catch { std.NotFound {} => { return s.clone() } }; s[..i].clone() }
+
+/// Whether the stream key would cross the network readable for others: plain RTMP to anything but this computer.
+pub fn exposes_key(url: str) -> bool {
+    let h = host_of(url)
+    url.lower().starts_with("rtmp://") && !h.is_empty() && h != "localhost" && !h.starts_with("127.")
+}
+
+/// A key that lets Twitch receive a stream without showing it to anyone, by its video broadcasting documentation.
+/// `.None` for every other server: there the parameter means nothing and the stream would be public.
+pub fn hidden_key(url: str, key: str) -> Option<str> {
+    if !is_twitch(url) || key.is_empty() { return .None }
+    .Some("$key${if key.contains("?") { "&" } else { "?" }}bandwidthtest=true")
+}

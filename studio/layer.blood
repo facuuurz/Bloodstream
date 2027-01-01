@@ -9,6 +9,13 @@ pub const LAYER_RING: u32 = 2
 pub const LAYER_KEY_GREEN: u32 = 4
 pub const LAYER_KEY_BLUE: u32 = 8
 
+/// Color correction in the upper bytes of `flags`: light, contrast and color, each a signed byte with 127 for 1.
+pub fn tone_flags(t: Tone) -> u32 { tone_byte(t.light) << 8 | tone_byte(t.contrast) << 16 | tone_byte(t.color) << 24 }
+priv fn tone_byte(x: f32) -> u32 {
+    let n = (clean(x, -1.0, 1.0, 0.0) * 127.0 + (if x < 0.0 { -0.5 } else { 0.5 })).to_i32()
+    if n < 0 { (256 + n).to_u32() } else { n.to_u32() }
+}
+
 /// One textured or solid rounded rectangle, drawn bottom to top.
 /// `cx, cy, w, h` are canvas pixels; `cos, sin` rotate clockwise; `u0..v1` pick the cropped part of the texture
 /// (swapped ends flip it). `r, g, b, a` are straight-alpha sRGB; `a` multiplies textures too.

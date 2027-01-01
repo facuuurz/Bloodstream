@@ -1,20 +1,165 @@
-/// Shortcuts that work while another program has the keyboard: Ctrl + Alt and a key.
+/// Shortcuts: which keys do what, in the studio window and while another program is in front.
 namespace studio
 
-@derive(Copy, Eq) pub enum Hotkey { Record, Pause, Replay, Scene(u8) }
+/// Something a shortcut does.
+@derive(Copy, Eq, Show) pub enum Hotkey { Record, Pause, Replay, Mute, Scene(u8) }
 
+/// A key with modifiers. `vk` is a Windows virtual key; 0 stands for no shortcut.
+@derive(Copy, Eq, Show) pub struct Chord { vk: u32 = 0, ctrl: bool = false, alt: bool = false, shift: bool = false }
+
+pub fn Chord.none() -> Chord { Chord {} }
+pub fn Chord.is_set(c: Chord) -> bool { c.vk != 0 }
+
+/// The keys that shortcuts may use: letters, digits and F1 to F24.
+priv fn usable(vk: u32) -> bool { (vk >= 0x41 && vk <= 0x5A) || (vk >= 0x30 && vk <= 0x39) || is_f(vk) }
+priv fn is_f(vk: u32) -> bool { vk >= 0x70 && vk <= 0x87 }
+
+/// `Ctrl + Alt + R`, or `None`.
+pub fn Chord.text(c: Chord) -> str {
+    if !c.is_set() { return "None" }
+    let out = ""
+    if c.ctrl { out.push("Ctrl + ") }
+    if c.alt { out.push("Alt + ") }
+    if c.shift { out.push("Shift + ") }
+    if is_f(c.vk) { out.push("F${c.vk - 0x6F}") } else { out.push(std.text.from_utf8_lossy([c.vk.to_u8()])) }
+    out
+}
+
+/// Reads what `text` wrote, in any case and with or without spaces. `.None` when it is not a shortcut that works.
+pub fn Chord.parse(s: str) -> Option<Chord> {
+    let c = Chord {}
+    let parts = s.split_views("+")
+    for i in 0..parts.len() {
+        let p = parts[i].trim().upper()
+        if i + 1 == parts.len() {
+            if p == "NONE" && i == 0 { return .Some(c) }
+            let b: [u8] = p
+            if b.len() == 1 { c.vk = b[0].to_u32() }
+            else if b.len() >= 2 && b.len() <= 3 && b[0] == 70u8 {
+                let n: u32 = 0
+                for k in 1..b.len() { if b[k] < 48u8 || b[k] > 57u8 { return .None }; n = n * 10 + (b[k] - 48u8).to_u32() }
+                if n < 1 || n > 24 { return .None }
+                c.vk = 0x6F + n
+            }
+        }
+        else if p == "CTRL" { c.ctrl = true }
+        else if p == "ALT" { c.alt = true }
+        else if p == "SHIFT" { c.shift = true }
+        else { return .None }
+    }
+    if !c.is_set() || c.problem() is .Some(_) { return .None }
+    .Some(c)
+}
+
+/// Why a chord cannot be a shortcut, in words for the user.
+pub fn Chord.problem(c: Chord) -> Option<str> {
+    if !c.is_set() { return .None }
+    if !usable(c.vk) { return .Some("Use a letter, a digit or F1 to F24") }
+    if !c.ctrl && !c.alt && !is_f(c.vk) { return .Some("Hold Ctrl or Alt as well, or typing would trigger it") }
+    if c.alt && c.vk == 0x73 { return .Some("Alt + F4 closes windows") }
+    .None
+}
+
+/// The two ways to one action.
+@derive(Copy, Eq, Show) pub struct Binding { local: Chord = Chord {}, global: Chord = Chord {} }
+
+pub const ACTIONS: u64 = 13
+
+/// Every action, in the order of `Shortcuts.at`.
+pub fn action(i: u64) -> Hotkey {
+    match i { 0 => .Record, 1 => .Pause, 2 => .Replay, 3 => .Mute, _ => .Scene((i - 3u64).to_u8()) }
+}
+
+pub fn action_name(i: u64) -> str {
+    match action(i) {
+        .Record => "Start or stop recording"
+        .Pause => "Pause or resume"
+        .Replay => "Save the replay buffer"
+        .Mute => "Mute or unmute microphones"
+        .Scene(d) => "Scene $d"
+    }
+}
+
+/// Name in the settings file.
+priv fn action_key(i: u64) -> str {
+    match action(i) { .Record => "record", .Pause => "pause", .Replay => "replay", .Mute => "mute", .Scene(d) => "scene_$d" }
+}
+
+/// All shortcuts. No chord is in it twice, in either column.
+@derive(Copy, Eq, Show) pub struct Shortcuts { at: [Binding; 13] }
+
+pub fn Shortcuts.default() -> Shortcuts {
+    let s = Shortcuts { at: [Binding {}; 13] }
+    for i in 0..ACTIONS { s.at[i] = standard(i) }
+    s
+}
+
+/// What an action has before anybody changes it: Ctrl and a key here, Ctrl + Alt and the same key elsewhere.
+priv fn standard(i: u64) -> Binding {
+    let vk: u32 = match action(i) { .Record => 0x52u32, .Pause => 0x50u32, .Replay => 0x42u32, .Mute => 0x4Du32, .Scene(d) => 0x30u32 + d.to_u32() }
+    Binding { local: Chord { vk, ctrl: true }, global: Chord { vk, ctrl: true, alt: true } }
+}
+
+/// Shortcuts of the window that cannot be changed.
+priv const FIXED: [(Chord, str); 5] = [
+    (Chord { vk: 0x5A, ctrl: true }, "undoes"), (Chord { vk: 0x5A, ctrl: true, shift: true }, "redoes"), (Chord { vk: 0x59, ctrl: true }, "redoes")
+    (Chord { vk: 0x44, ctrl: true }, "duplicates a source"), (Chord { vk: 0x7A }, "switches to full screen")
+]
+
+/// Who already has a chord, other than row `i` in the column asked about.
+pub fn Shortcuts.taken(s: Shortcuts, c: Chord, i: u64, global: bool) -> Option<str> {
+    if !c.is_set() { return .None }
+    for f in FIXED { if f.0 == c { return .Some("${c.text()} ${f.1} in this window") } }
+    for k in 0..ACTIONS {
+        if s.at[k].local == c && !(k == i && !global) { return .Some("${c.text()} already does this: ${action_name(k)}") }
+        if s.at[k].global == c && !(k == i && global) { return .Some("${c.text()} already does this in other programs: ${action_name(k)}") }
+    }
+    .None
+}
+
+/// Gives row `i` a chord. On a problem nothing changes and the answer says why.
+pub fn Shortcuts.assign(mut s: Shortcuts, i: u64, global: bool, c: Chord) -> Option<str> {
+    if i >= ACTIONS { return .None }
+    if c.problem() is .Some(why) { return .Some(why) }
+    if s.taken(c, i, global) is .Some(why) { return .Some(why) }
+    if global { s.at[i].global = c } else { s.at[i].local = c }
+    .None
+}
+
+/// Puts row `i` back to its standard chords, unless another action has them now.
+pub fn Shortcuts.restore(mut s: Shortcuts, i: u64) -> Option<str> {
+    if i >= ACTIONS { return .None }
+    let b = standard(i)
+    if s.taken(b.local, i, false) is .Some(why) { return .Some(why) }
+    if s.taken(b.global, i, true) is .Some(why) { return .Some(why) }
+    s.at[i] = b
+    .None
+}
+
+/// Watches the keyboard for global shortcuts and for a new one being typed.
 pub struct Hotkeys { priv before: [u32; 8] = [0xFFFFFFFFu32; 8] }
 
 pub fn Hotkeys.new() -> Hotkeys { Hotkeys {} }
 
-/// The shortcut that went down since the last call. AltGr counts as Ctrl + Alt in Windows, so the right Alt key
-/// never triggers one: people type `@` with it.
-pub fn Hotkeys.poll(mut h: Hotkeys, keys: [u32; 8]) -> Option<Hotkey> {
+/// What went down since the last call, with the modifiers held. AltGr counts as Ctrl + Alt in Windows, so nothing
+/// counts while the right Alt key is down: people type `@` with it.
+priv fn Hotkeys.typed(mut h: Hotkeys, keys: [u32; 8]) -> Option<Chord> {
     let before = h.before
     h.before = keys
-    if key_down(keys, 0xA5) || !key_down(keys, 0xA4) || !(key_down(keys, 0xA2) || key_down(keys, 0xA3)) { return .None }
-    let named: [(u32, Hotkey); 3] = [(0x52u32, .Record), (0x50u32, .Pause), (0x42u32, .Replay)]
-    for n in named { if key_down(keys, n.0) && !key_down(before, n.0) { return .Some(n.1) } }
-    for d in 1..10u32 { if key_down(keys, 0x30u32 + d) && !key_down(before, 0x30u32 + d) { return .Some(.Scene(d.to_u8())) } }
+    if key_down(keys, 0xA5) || key_down(keys, 0x5B) || key_down(keys, 0x5C) { return .None }
+    let ctrl = key_down(keys, 0xA2) || key_down(keys, 0xA3)
+    let alt = key_down(keys, 0xA4)
+    let shift = key_down(keys, 0x10) || key_down(keys, 0xA0) || key_down(keys, 0xA1)
+    for vk in 0x30u32..0x88u32 { if usable(vk) && key_down(keys, vk) && !key_down(before, vk) { return .Some(Chord { vk, ctrl, alt, shift }) } }
     .None
 }
+
+/// The action whose global shortcut went down since the last call.
+pub fn Hotkeys.poll(mut h: Hotkeys, s: Shortcuts, keys: [u32; 8]) -> Option<Hotkey> {
+    let .Some(c) = h.typed(keys) else { return .None }
+    for i in 0..ACTIONS { if s.at[i].global == c { return .Some(action(i)) } }
+    .None
+}
+
+/// The chord typed since the last call, for assigning it.
+pub fn Hotkeys.record(mut h: Hotkeys, keys: [u32; 8]) -> Option<Chord> { h.typed(keys) }

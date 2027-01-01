@@ -29,8 +29,27 @@ pub fn item_layer(it: Item, tex: u32) -> Option<Layer> {
     let (u0, u1) = if xf.flip_h { (r, l) } else { (l, r) }
     let (v0, v1) = if xf.flip_v { (b, t) } else { (t, b) }
     let flags = match it.key { .Off => 0u32, .Green => LAYER_KEY_GREEN, .Blue => LAYER_KEY_BLUE }
+    flags = flags | tone_flags(it.tone)
     .Some(Layer { tex, flags, u0, v0, u1, v1, stroke: if it.key == .Off { 0.0 } else { it.key_amount }, ..base })
 }
+
+/// Everything that draws `it` at time `ns`: for a text also the box behind it, and two pieces while it rolls.
+pub fn item_layers(it: Item, tex: u32, ns: i64, mut out: Vec<Layer>) {
+    let .Some(l) = item_layer(it, tex) else { return }
+    if !(it.kind is .Text { .. }) { out.push(l); return }
+    let k = unpack_rgba(it.look.back)
+    if k[3] > 0.0 { out.push(Layer { tex: 0, flags: LAYER_SOLID, r: k[0], g: k[1], b: k[2], a: k[3] * it.opacity, u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0, stroke: 0.0, ..l }) }
+    if it.look.roll <= 0.0 { out.push(l); return }
+    // Whole pixels per lap keep the position exact however long it runs.
+    let lap = (l.w * 1000000.0 / it.look.roll).to_i64() * 1000
+    let o = if lap > 0 { (ns % lap).to_f32() / lap.to_f32() } else { 0.0f32 }
+    let cut = l.u0 + (l.u1 - l.u0) * o
+    if o < 0.9999 { out.push(piece(l, cut, l.u1, l.w * (1.0 - o), -l.w * o / 2.0)) }
+    if o > 0.0001 { out.push(piece(l, l.u0, cut, l.w * o, l.w * (1.0 - o) / 2.0)) }
+}
+
+/// The part of `l` from `u0` to `u1`, `w` wide, with its middle `x` along the layer from the middle of the whole.
+priv fn piece(l: Layer, u0: f32, u1: f32, w: f32, x: f32) -> Layer { Layer { u0, u1, w, cx: l.cx + x * l.cos, cy: l.cy + x * l.sin, radius: 0.0, ..l } }
 
 /// Appends the scene's draw list, bottom layer first. `tex_of` maps an item id to its texture, 0 for none.
 pub fn layers_for(scene: Scene, tex_of: |u64| -> u32, mut out: Vec<Layer>) {

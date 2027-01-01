@@ -19,6 +19,18 @@ None was found in GitHub repository and code search or on the web. The closest p
 - The compiler refuses inline assembly inside `ui.desktop` on Windows, so file dialogs come from the C host.
 - Blood has its own TLS, described as unaudited. Stream keys are worth more care, so RTMPS uses SChannel.
 
+- `BLOOD_CPU` chooses the processor and is x86-64-v3 by default, says `blood guide perf`. That was the cause of issue #2: the first instruction that fails is a BLSI (BMI1) in the allocator of the runtime. Nothing is wrong in Blood; its guide asks for the setting when a program is meant for other computers.
+
+## Processors
+
+- AVX may be used only when CPUID has AVX and OSXSAVE and XCR0 has the XMM and YMM bits: Intel 64 and IA-32 Architectures Software Developer's Manual, volume 1, "Detection of AVX Instructions". AVX2 and BMI2 are separate bits of leaf 7.
+- TZCNT runs as BSF on processors without BMI1. Compilers use it for plain x86-64 where both give the same answer, so `isa.py` does not count it.
+
+## Trying a stream
+
+- [Twitch documents](https://dev.twitch.tv/docs/video-broadcast/) a parameter after the stream key that turns live viewing off. Bloodstream adds it only for servers on `twitch.tv` and `contribute.live-video.net`.
+- No such guarantee was found for YouTube or for RTMP servers in general. There the program connects, publishes nothing and says that the key is unproven.
+
 ## Capture
 
 | | Windows Graphics Capture | Desktop Duplication |

@@ -1,0 +1,288 @@
+namespace app
+
+fn key(vk: u32) -> studio.Chord { studio.Chord { vk, ctrl: true, shift: true } }
+
+test "a refused shortcut leaves the old one in place" {
+    let a = fresh()
+    let was = a.set.shortcuts
+    go(mut a, .Bind { row: 0, global: true })
+    a.bound(key(0x51u32), false)
+    assert a.set.shortcuts == was && a.toast.bad && a.toast.text.contains("Another program")
+    go(mut a, .Bind { row: 0, global: true })
+    a.bound(a.set.shortcuts.at[1].local, true)
+    assert a.set.shortcuts == was && !a.binder.on
+    go(mut a, .Bind { row: 0, global: true })
+    a.bound(key(0x51u32), true)
+    assert a.set.shortcuts.at[0].global == key(0x51u32) && a.dirty
+    go(mut a, .Rebind(0))
+    assert a.set.shortcuts == was
+    go(mut a, .Bind { row: 4, global: false })
+    go(mut a, .Unbind)
+    assert !a.set.shortcuts.at[4].local.is_set()
+}
+
+test "changed shortcuts work in the window and do nothing while new ones are typed" {
+    let a = fresh()
+    assert a.set.shortcuts.assign(0, false, studio.Chord { vk: 0x78 }) is .None
+    let w = ui.Scene.open<Msg>(1024u64, 1440.0, 900.0)
+    frame_of(a, mut w)
+    w.input_with(mut a, .Key { key: .F { n: 9u8 }, mods: ui.Mods {} }, draw, update)
+    assert a.wishes.len() == 1 && a.wishes[0] is .StartRecording
+    w.input_with(mut a, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw, update)
+    assert a.wishes.len() == 1
+    go(mut a, .Settings(.Keys))
+    go(mut a, .Bind { row: 0, global: false })
+    frame_of(a, mut w)
+    w.input_with(mut a, .Key { key: .F { n: 9u8 }, mods: ui.Mods {} }, draw, update)
+    assert a.wishes.len() == 1
+}
+
+test "one shortcut mutes every microphone and opens them again" {
+    let a = fresh()
+    a.p.add_channel("Second", .Mic, "x")
+    a.act(.Mute)
+    for c in a.p.channels { assert c.muted == (c.kind == .Mic) }
+    a.act(.Mute)
+    for c in a.p.channels { assert !c.muted }
+}
+
+test "a vertical profile turns the canvas and the next one turns it back" {
+    let a = fresh()
+    go(mut a, .PickProfile(2))
+    assert a.p.canvas_h > a.p.canvas_w && a.set.fps == 30
+    assert a.format().out_w == 1080 && a.format().out_h == 1920
+    go(mut a, .SetKbps(20000))
+    go(mut a, .PickProfile(0))
+    assert a.p.canvas_w > a.p.canvas_h && a.set.fps == 60 && a.set.video_kbps == 12000
+    go(mut a, .PickProfile(2))
+    assert a.set.video_kbps == 20000
+    // Turning the canvas by hand belongs to the profile in use.
+    go(mut a, .Vertical(false))
+    assert !a.set.profiles[2].vertical
+    a.st.encoding = true
+    go(mut a, .PickProfile(0))
+    assert a.set.profile == 2 && a.toast.bad
+}
+
+test "streams have a resolution and bitrate of their own" {
+    let a = fresh()
+    go(mut a, .Service(.YouTube))
+    assert a.air_format() == a.format()
+    go(mut a, .AirHeight(720))
+    go(mut a, .AirKbps(4500))
+    assert a.air_format().out_h == 720 && a.air_format().out_w == 1280 && a.air_format().video_kbps == 4500
+    assert a.format().out_h == 1080 && a.format().video_kbps == 12000
+    go(mut a, .AirKbps(9000))
+    go(mut a, .Service(.Twitch))
+    assert a.air_format().video_kbps == 6000
+}
+
+test "a hidden test goes to Twitch alone, whatever the address pretends" {
+    assert hidden_key("rtmp://live.twitch.tv/app", "live_1") == .Some("live_1?bandwidthtest=true")
+    assert hidden_key("RTMPS://eze01.contribute.live-video.net:443/app", "a?b=1") == .Some("a?b=1&bandwidthtest=true")
+    for url in ["rtmp://example.test/twitch.tv", "rtmp://twitch.tv.example.test/app", "rtmp://nottwitch.tv/app", "rtmp://live.twitch.tv:x@example.test/app"
+        "rtmps://a.rtmps.youtube.com:443/live2", "rtmp://", "", "rtmp://example.test/?live.twitch.tv"] { assert hidden_key(url, "k") is .None }
+    assert hidden_key("rtmp://live.twitch.tv/app", "") is .None
+}
+
+test "an address that shows the key to others is pointed out" {
+    for url in ["rtmp://live.twitch.tv/app", "RTMP://example.test/live"] { assert exposes_key(url) }
+    for url in ["rtmps://a.rtmps.youtube.com:443/live2", "rtmp://127.0.0.1:1935/live", "rtmp://localhost/live", "rtmp://"] { assert !exposes_key(url) }
+}
+
+fn rehearsal(url: str) -> App {
+    let a = fresh()
+    a.now = 1000000000i64
+    for i in 0..a.p.channels.len() { a.st.levels[i] = engine.ChannelLevel { id: a.p.channels[i].id, live: true } }
+    a.url = url.clone()
+    go(mut a, .Rehearse)
+    a
+}
+
+test "a server without a hidden test is only asked, and the key stays unproven" {
+    let a = rehearsal("rtmp://example.test/live")
+    a.has_key = true
+    assert a.air.step == .Encoder && a.wishes.is_empty()
+    a.tried("Encoder X", "")
+    assert a.air.step == .Server && a.wishes.len() == 1 && a.wishes[0] is .Knock
+    a.knocked("")
+    assert a.air.step == .Done && !a.air.failed()
+    assert a.air.list[a.air.list.len() - 1u64].text.contains("still unproven")
+    for c in a.out { assert !(c is .StartStream { .. }) }
+    for w in a.wishes { assert !(w is .StartStream) }
+}
+
+test "a check tells what is wrong and stops there" {
+    let a = rehearsal("rtmp://example.test/live")
+    a.tried("", "no encoder")
+    assert a.air.step == .Done && a.air.failed() && a.wishes.is_empty()
+    let b = rehearsal("rtmp://example.test/live")
+    b.tried("Encoder X", "")
+    b.knocked("no address for example.test")
+    assert b.air.failed()
+    b.now += 100000000000i64
+    b.follow_test()
+    assert b.air.step == .Done
+    // A dead microphone is found before anything starts.
+    let c = fresh()
+    go(mut c, .Rehearse)
+    assert c.air.list[1].mark == .Bad || c.air.list[1].mark == .Warn
+}
+
+test "the test stream ends by itself and says what the connection carries" {
+    let a = rehearsal("rtmp://live.twitch.tv/app")
+    a.air.step = .Airing
+    a.air.since = a.now
+    a.stream = engine.Stream { on: true, link: .Live, kbps: 3100 }
+    assert stream_label(a) == "Testing, not public"
+    a.follow_test()
+    a.stream.dropped = 12
+    a.now += 9000000000i64
+    a.follow_test()
+    assert a.air.step == .Done && a.air.failed() && !a.testing()
+    assert a.air.list[a.air.list.len() - 1u64].text.contains("Choose 2000 or less")
+    assert a.out[a.out.len() - 1u64] is .StopStream
+}
+
+test "advice names the bottleneck" {
+    assert advice(Vitals { encoding: true }).is_empty()
+    let slow = advice(Vitals { render_us: 40000, recent: Tally { lagged: 90 } })
+    assert slow.len() == 1 && slow[0].contains("Drawing")
+    assert advice(Vitals { render_us: 40000, software: true })[0].contains("no graphics card")
+    assert advice(Vitals { render_us: 3000, recent: Tally { lagged: 90 } })[0].contains("other programs")
+    assert advice(Vitals { recent: Tally { dropped: 3 } })[0].contains("encoder")
+    let net = advice(Vitals { streaming: true, kbps: 4000, recent: Tally { net: 30 } })
+    assert net.len() == 1 && net[0].contains("3000 kb/s")
+    assert advice(Vitals { channels: 0 })[0].contains("silent")
+    assert advice(Vitals { dead: 1 })[0].contains("no device")
+    assert advice(Vitals { clipping: true })[0].contains("too loud")
+    assert advice(Vitals { stalled: true, hours: 0.1 }).len() == 2
+}
+
+test "losses count over the last seconds and start again with a recording" {
+    let past: Vec<Tally> = []
+    for i in 0..30u64 { remember(mut past, Tally { lagged: i, dropped: i * 2 }) }
+    assert recent(past).lagged == LOOK_BACK && recent(past).dropped == LOOK_BACK * 2
+    remember(mut past, Tally { lagged: 0, dropped: 0 })
+    assert recent(past) == Tally {}
+    assert std.f32.abs(hours_left(10.0, 12000) - 1.94) < 0.01
+}
+
+test "the first steps set up a session, and skipping them counts too" {
+    let a = fresh()
+    assert !a.set.welcomed
+    go(mut a, .Welcome(1))
+    a.devices = [media.Device { id: "D1", name: "One", w: 1920, h: 1080, extra: "1" }, media.Device { id: "D2", name: "Two", w: 2560, h: 1440 }]
+    go(mut a, .WelcomeScreen(1))
+    let .Some(it) = a.selected() else { assert false; return }
+    assert it.kind == studio.SourceKind.Display { monitor: "D2", cursor: true }
+    go(mut a, .Welcome(2))
+    a.devices = [media.Device { id: "M1", name: "Headset" }]
+    go(mut a, .WelcomeMic(999999))
+    assert a.p.channels[1].muted
+    go(mut a, .WelcomeMic(0))
+    assert !a.p.channels[1].muted && a.p.channels[1].device == "M1"
+    go(mut a, .WelcomeMic(1))
+    assert !a.p.channels[1].muted && a.p.channels[1].device == ""
+    go(mut a, .WelcomeQuality(0))
+    assert a.format().out_h == 720 && a.format().fps == 30
+    go(mut a, .Welcome(5))
+    go(mut a, .TestClip)
+    assert a.clip == .Starting && a.wishes[a.wishes.len() - 1u64] is .TestClip
+    a.io = engine.Output { file: true, file_ms: 40 }
+    a.follow_clip()
+    assert a.clip == .Running
+    a.io.file_ms = CLIP_MS
+    a.out.clear()
+    a.follow_clip()
+    assert a.out.len() == 1 && a.out[0] is .StopFile
+    hear(mut a, .FileDone { path: "/v/Test clip.mp4", ms: 10010, bytes: 5, frames: 300, more: false })
+    assert a.clip == Clip.Saved("/v/Test clip.mp4")
+    go(mut a, .Close)
+    assert a.popup == .None && a.set.welcomed
+}
+
+test "every new sheet draws at the smallest window" {
+    let a = fresh()
+    a.devices = [media.Device { id: "D1", name: "One", w: 1920, h: 1080, extra: "1" }]
+    let w = ui.Scene.open<Msg>(1024u64, 1100.0, 640.0)
+    for p in [Popup.Vitals, .Rehearsal, .Sharing(true), .Sharing(false), .Welcome(0u8), .Welcome(1u8), .Welcome(2u8), .Welcome(3u8), .Welcome(4u8), .Welcome(5u8)] {
+        a.popup = p
+        frame_of(a, mut w)
+    }
+    for t in [Tab.Output, .Video, .Effects, .Stream, .Keys, .Profiles] { go(mut a, .Settings(t)); frame_of(a, mut w) }
+}
+
+test "typed positions move the corner, sizes keep it, and the group follows" {
+    let a = fresh()
+    let sc = a.scene_id()
+    go(mut a, .AddColor)
+    let first = a.sel
+    a.p.set_transform(sc, first, studio.Transform { cx: 100.0, cy: 100.0, w: 100.0, h: 60.0 })
+    go(mut a, .Group(1))
+    go(mut a, .AddColor)
+    a.p.set_transform(sc, a.sel, studio.Transform { cx: 400.0, cy: 300.0, w: 200.0, h: 100.0 })
+    go(mut a, .Group(1))
+    go(mut a, .Open(.Props))
+    assert a.nums == ["300", "250", "200", "100", "0"]
+    go(mut a, .Number { which: .X, text: "310,5" })
+    let .Some(it) = a.selected() else { assert false; return }
+    assert it.xf.cx == 410.5
+    let .Some(mate) = a.p.item_view(sc, first) else { assert false; return }
+    assert mate.xf.cx == 110.5
+    go(mut a, .Number { which: .W, text: "400" })
+    let .Some(wide) = a.selected() else { assert false; return }
+    assert wide.xf.w == 400.0 && wide.xf.cx - 200.0 == 310.5
+    // Unfinished typing changes nothing.
+    let was = a.p.clone()
+    for t in ["", "-", "1x", "0"] { go(mut a, .Number { which: .W, text: t.clone() }) }
+    assert a.p == was
+    go(mut a, .Lock(a.sel))
+    let locked = a.p.clone()
+    go(mut a, .Number { which: .Y, text: "9" })
+    assert a.p == locked && a.toast.bad
+}
+
+test "numbers read as people type them" {
+    assert parse_num("12") == .Some(12.0) && parse_num("-3.5") == .Some(-3.5) && parse_num("0,25") == .Some(0.25)
+    for t in ["", "-", "1.2.3", "12px", "1e9", "123456789012"] { assert parse_num(t) is .None }
+}
+
+test "dragging one source of a group drags all, and undo brings all back" {
+    let a = fresh()
+    let sc = a.scene_id()
+    go(mut a, .AddColor)
+    let other = a.sel
+    a.p.set_transform(sc, other, studio.Transform { cx: 1500.0, cy: 900.0, w: 100.0, h: 100.0 })
+    go(mut a, .Group(2))
+    go(mut a, .AddColor)
+    a.p.set_transform(sc, a.sel, studio.Transform { cx: 500.0, cy: 400.0, w: 200.0, h: 100.0 })
+    go(mut a, .Group(2))
+    go(mut a, down(500.0, 400.0))
+    go(mut a, drag(540.0, 410.0, false))
+    go(mut a, drag(600.0, 450.0, false))
+    go(mut a, up())
+    let .Some(it) = a.p.item_view(sc, other) else { assert false; return }
+    assert it.xf.cx == 1600.0 && it.xf.cy == 950.0
+    go(mut a, .Undo)
+    let .Some(back) = a.p.item_view(sc, other) else { assert false; return }
+    assert back.xf.cx == 1500.0
+}
+
+test "a font that is not here is pointed out, and the text keeps its name" {
+    let a = fresh()
+    a.fonts = ["Arial", "Segoe UI"]
+    assert !font_missing(a, "segoe ui") && font_missing(a, "Bahnschrift")
+    a.fonts.clear()
+    assert !font_missing(a, "Bahnschrift")
+    a.draft = "Hello"
+    a.popup = .Text
+    go(mut a, .TextOk)
+    a.fonts = ["Arial", "Segoe UI"]
+    go(mut a, .PickFont(0))
+    let .Some(it) = a.selected() else { assert false; return }
+    assert it.kind is .Text { .. }
+    if it.kind is .Text { font, .. } { assert font == "Arial" }
+    let w = ui.Scene.open<Msg>(1024u64, 1100.0, 640.0)
+    for s in [Side.Source, .Position, .Color] { a.popup = .Props; a.side = s; frame_of(a, mut w) }
+}

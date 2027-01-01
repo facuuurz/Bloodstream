@@ -2,6 +2,9 @@
 /dist/
 /build/
 *.exe
+/check/
+/out/
+/pkg/
 *.dll
 *.pdb
 *.lib

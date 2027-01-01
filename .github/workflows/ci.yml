@@ -11,15 +11,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: write
+  contents: read
 jobs:
   unit:
     name: Unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions: { contents: read }
+    env: { BLOOD_CPU: x86-64 } # as the releases are built
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Install Blood 0.0.26
         run: |
           curl -fsSL --retry 3 -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
@@ -33,14 +34,23 @@ jobs:
         run: for p in engine media app; do echo "== $p"; blood test $p; done
       - name: Judge the muxers with ffmpeg
         run: blood build muxcheck.main -o muxcheck && python3 tools/muxcheck/verify.py ./muxcheck
+      - name: What the program concludes about processors
+        run: clang -Wall -Wextra -Werror -Imedia/native tools/cpu/detect_test.c -o detect && ./detect
+      - name: Borders around text
+        run: gcc -Wall -Wextra -Werror -fsanitize=address,undefined -Imedia/native tools/cpu/outline_test.c -o outline && ./outline
+      - name: The same sound as a build for newer processors
+        run: |
+          blood build cpubench.main -o bench-base && BLOOD_CPU=x86-64-v3 blood build cpubench.main -o bench-v3
+          python3 tools/cpubench/compare.py ./bench-base ./bench-v3
   windows:
     name: Windows x64
+    permissions: { contents: write } # for the throwaway results branch
     runs-on: windows-2025
     timeout-minutes: 40
     defaults: { run: { shell: pwsh } }
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: ./.github/actions/setup-blood
       - name: Prepare the desktop
         run: |
@@ -55,6 +65,14 @@ jobs:
           $t = Measure-Command { blood build app.main -o Bloodstream.exe | Out-Host }
           if (-not (Test-Path Bloodstream.exe)) { throw "build failed" }
           "build seconds: $([int]$t.TotalSeconds)  exe bytes: $((Get-Item Bloodstream.exe).Length)"
+      - name: Needs no newer processor
+        run: python tools/ci/isa.py Bloodstream.exe
+      - name: Loads nothing from its own folder and does what SECURITY.md says
+        run: |
+          python tools/ci/harden.py Bloodstream.exe; if ($LASTEXITCODE) { exit 1 }
+          python tools/ci/promises.py Bloodstream.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: program, path: Bloodstream.exe, retention-days: 3 }
       - name: Record the real desktop
         run: pwsh -NoProfile -File tools/ci/record.ps1
       - name: Every kind of source
@@ -64,6 +82,9 @@ jobs:
           ./Bloodstream.exe devices | Select-String "Bloodstream blue"
           python tools/ci/sources.py ./Bloodstream.exe out/sources --window "Bloodstream blue" "pwsh.exe"
           $code = $LASTEXITCODE; Stop-Process $b; Remove-Item out/sources/*.mp4; exit $code
+      - name: Colors and text
+        if: success() || failure()
+        run: python tools/ci/looks.py ./Bloodstream.exe
       - name: Stream to a local server
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/stream.ps1
@@ -71,9 +92,31 @@ jobs:
         if: success() || failure()
         run: pwsh -NoProfile -File tools/ci/studio.ps1
       - name: Package
-        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.2
-      - uses: actions/upload-artifact@v4
+        run: pwsh -NoProfile -File tools/ci/package.ps1 ./Bloodstream.exe 0.1.3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: Bloodstream-windows-x64, path: "out/*.zip", retention-days: 30 }
       - if: always()
         uses: ./.github/actions/publish-results
         with: { path: out, name: windows }
+  processors:
+    name: Older processors
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: program, path: program }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 busybox-static cpio zstd wine wine64 xvfb
+      - name: Start on Ivy Bridge, AMD FX, Nehalem and Haswell
+        run: sudo tools/ci/oldcpu/run.sh program/Bloodstream.exe out
+      - name: The test notices a build that is too new
+        run: |
+          curl -fsSL --retry 3 -o old.zip https://github.com/facuuurz/Bloodstream/releases/download/v0.1.2/Bloodstream-0.1.2-windows-x64.zip
+          echo "0f34c8f4f5b90fa06615b49e895c7764c4ec176f018226fa3bf3df0d64398e9d  old.zip" | sha256sum -c
+          unzip -q old.zip -d old
+          sudo tools/ci/oldcpu/run.sh --expect-crash old/*/Bloodstream.exe out-old IvyBridge
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: older-processors, path: "out*/**/*.txt", retention-days: 7 }

@@ -2,16 +2,20 @@
 /// (engine commands) and `wishes` (dialogs, files, clock) for the window loop to carry out.
 namespace app
 
-@derive(Copy, Eq) pub enum Tab { Output, Video, Effects, Stream, Keys }
+@derive(Copy, Eq) pub enum Tab { Output, Video, Effects, Stream, Keys, Profiles }
 
 @derive(Copy, Eq)
-pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition, Props, Collections, Report }
+pub enum Popup { None, AddSource, Displays, Windows, Webcams, Mics, Speakers, Layouts, Settings, Text, Rename(Named), Filters(u64), Transition, Props, Collections, Report, Vitals, Rehearsal, Sharing(bool), Welcome(u8), Fonts }
 
 /// What the rename box edits.
-@derive(Copy, Eq) pub enum Named { Project, Scene(u64), Item(u64) }
+@derive(Copy, Eq) pub enum Named { Project, Scene(u64), Item(u64), Profile }
 
 @derive(Copy, Eq) pub enum Phase { Down, Move, Up, Cancel }
-@derive(Copy, Eq) pub enum FilterKnob { Denoise, Gate, GateDb, Comp, CompDb }
+@derive(Copy, Eq) pub enum FilterKnob { Delay, Denoise, Gate, GateDb, Comp, CompDb }
+/// Pages of the sheet about one source, and the numbers on the second.
+@derive(Copy, Eq) pub enum Side { Source, Position, Color }
+@derive(Copy, Eq) pub enum Num { X, Y, W, H, Turn }
+@derive(Copy, Eq) pub enum ToneKnob { Light, Contrast, Color }
 @derive(Copy, Eq) pub enum Place { Fit, Fill, Stretch, Reset }
 
 @derive(Eq)
@@ -63,6 +67,15 @@ pub enum Msg {
     SetKey(studio.Key)
     KeyAmount(f32)
     ItemVolume(f32)
+    Side(Side)
+    Number { which: Num, text: str }
+    Tone { knob: ToneKnob, x: f32 }
+    PlainTone
+    Look(studio.TextLook)
+    Group(u8)
+    AlignGroup(studio.Align)
+    Distribute(bool)
+    PickFont(u64)
     FlipH
     FlipV
     ItemCursor(bool)
@@ -121,6 +134,31 @@ pub enum Msg {
     /// The edited stream key field, bullets included.
     Key(str)
     FullScreen
+    /// Mutes every microphone, or opens them all when they are muted.
+    MuteMics
+    /// Waits for the new keys of a shortcut.
+    Bind { row: u64, global: bool }
+    Unbind
+    Rebind(u64)
+    PickProfile(u64)
+    CopyProfile
+    DropProfile
+    /// Height and bitrate of streams; 0 is the same as recordings.
+    AirHeight(u32)
+    AirKbps(u32)
+    /// Checks devices, encoder and server without going live.
+    Rehearse
+    /// Starts although a recording and a stream share the encoder.
+    ShareOk
+    /// First steps: a page, or the end.
+    Welcome(u8)
+    WelcomeDone
+    /// The display or microphone in the row of the device list.
+    WelcomeScreen(u64)
+    WelcomeMic(u64)
+    WelcomeQuality(u8)
+    TestClip
+    PlayClip
     Quit
 }
 
@@ -143,6 +181,10 @@ pub enum Wish {
     LoadCollection(str)
     NewCollection
     Doctor
+    /// Records for a few seconds into a file of its own.
+    TestClip
+    /// The server step of a rehearsal.
+    Knock
     Copy(str)
     /// Plays a recording, or shows it in its folder.
     OpenFile(str)
@@ -151,6 +193,15 @@ pub enum Wish {
 
 /// A rectangle being drawn to crop the selected source.
 @derive(Copy) struct Region { armed: bool = false, on: bool = false, x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
+
+/// The short recording of the first steps.
+@derive(Eq) pub enum Clip { None, Starting, Running, Saved(str), Failed(str) }
+
+/// How long it is, in milliseconds.
+pub const CLIP_MS: i64 = 10000
+
+/// A shortcut that waits for its new keys.
+@derive(Copy, Eq) pub struct Binder { on: bool = false, row: u64 = 0, global: bool = false }
 
 /// A drag on the canvas: what it started from and what it does.
 @derive(Copy)
@@ -200,6 +251,19 @@ pub struct App {
     disk_gb: f32 = 0.0
     now: i64 = 0
     toast: Toast = Toast {}
+    side: Side = .Source
+    /// The position of the selected source as typed: x, y, width, height and degrees.
+    nums: [str; 5] = ["", "", "", "", ""]
+    fonts: Vec<str> = []
+    /// The format of the recording or stream that opened the encoder.
+    fixed_f: engine.Format = engine.Format {}
+    binder: Binder = Binder {}
+    air: Rehearsal = Rehearsal {}
+    clip: Clip = .None
+    past: Vec<Tally> = []
+    /// Bitrate of the recording over the last second.
+    file_kbps: u32 = 0
+    software: bool = false
     /// Set by an edit, cleared once saved.
     dirty: bool = false
     live: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
@@ -240,14 +304,16 @@ fn App.restored(mut a: App, move p: Option<studio.Project>) {
 }
 
 /// Output height presets keep the canvas shape.
-pub fn App.format(a: App) -> engine.Format {
+pub fn App.format(a: App) -> engine.Format { a.shaped(std.num.min(a.set.out_w, a.set.out_h), a.set.video_kbps) }
+
+fn App.shaped(a: App, side: u32, kbps: u32) -> engine.Format {
     let cw = a.p.canvas_w.to_u64()
     let ch = a.p.canvas_h.to_u64()
-    let short = std.num.min(a.set.out_w, a.set.out_h).to_u64()
+    let short = side.to_u64()
     let (w, h) = if cw >= ch { (cw * short / ch, short) } else { (short, ch * short / cw) }
     let enc: i32 = -1
     for i in 0..a.encoders.len() { if a.encoders[i].name == a.set.encoder { enc = i.to_i32() } }
-    engine.Format { out_w: (w & 0xFFFFFFFEu64).to_u32(), out_h: (h & 0xFFFFFFFEu64).to_u32(), fps: a.set.fps, video_kbps: a.set.video_kbps, audio_kbps: a.set.audio_kbps, encoder: enc }
+    engine.Format { out_w: (w & 0xFFFFFFFEu64).to_u32(), out_h: (h & 0xFFFFFFFEu64).to_u32(), fps: a.set.fps, video_kbps: kbps, audio_kbps: a.set.audio_kbps, encoder: enc }
 }
 
 /// The most that Twitch takes, by its Broadcasting Guidelines: 6000 kb/s of video and 160 of AAC.
@@ -258,27 +324,44 @@ pub fn for_twitch(f: engine.Format) -> engine.Format {
     engine.Format { video_kbps: std.num.min(f.video_kbps, TWITCH_VIDEO), audio_kbps: std.num.min(f.audio_kbps, TWITCH_AUDIO), ..f }
 }
 
-/// Twitch hands out servers under both names.
+/// Twitch hands out servers under both names. Only the host counts: a path may hold any word.
 pub fn is_twitch(url: str) -> bool {
-    let u = url.lower()
-    u.contains("twitch.tv") || u.contains("contribute.live-video.net")
+    let h = host_of(url)
+    for name in ["twitch.tv", "contribute.live-video.net"] { if h == name || h.ends_with(".$name") { return true } }
+    false
 }
 
 /// The format for a stream to the chosen service. Recordings alone keep the full quality.
-pub fn App.air_format(a: App) -> engine.Format { if is_twitch(a.set.stream_url) { for_twitch(a.format()) } else { a.format() } }
+pub fn App.air_format(a: App) -> engine.Format {
+    let f = a.shaped(if a.set.air_h > 0u32 { a.set.air_h } else { std.num.min(a.set.out_w, a.set.out_h) }, if a.set.air_kbps > 0u32 { a.set.air_kbps } else { a.set.video_kbps })
+    if is_twitch(a.set.stream_url) { for_twitch(f) } else { f }
+}
 
-/// Says when a recording and a stream have to share one encoder at a bitrate that suits only one of them.
-fn App.sharing(a: App) -> str {
-    if a.air_format() == a.format() { return "" }
-    let mine = "${a.set.video_kbps} + ${a.set.audio_kbps} kb/s"
-    if a.io.file { return "Recording and stream share one encoder, now at $mine. Twitch takes up to $TWITCH_VIDEO + $TWITCH_AUDIO, so the stream may fail. Stop recording first to stream within its limit" }
-    ""
+pub fn format_text(f: engine.Format) -> str { "${f.out_w} x ${f.out_h}, ${f.fps} fps, ${f.video_kbps} + ${f.audio_kbps} kb/s" }
+
+/// What starting a stream (or else a recording) now would really use, when it has to join an encoder that is already at
+/// work in another format. `.None` when it gets what the settings say.
+pub fn App.shared(a: App, stream: bool) -> Option<engine.Format> {
+    if stream && a.io.file && a.air_format() != a.fixed_f { return .Some(a.fixed_f) }
+    if !stream && a.stream.on && a.format() != a.fixed_f { return .Some(a.fixed_f) }
+    .None
 }
 
 fn App.tuned(mut a: App) {
     a.set.repair()
+    a.set.keep(a.p.canvas_h > a.p.canvas_w)
     a.out.push(.Format { f: a.format() })
     a.dirty = true
+}
+
+/// Uses another profile, with the canvas it wants.
+fn App.pick_profile(mut a: App, i: u64) {
+    if a.busy() { a.say("Stop recording, streaming and the replay buffer before changing the profile", true); return }
+    if i >= a.set.profiles.len() { return }
+    a.set.keep(a.p.canvas_h > a.p.canvas_w)
+    a.set.pick(i)
+    if a.set.profiles[i].vertical != (a.p.canvas_h > a.p.canvas_w) { a.p.turn_canvas(); a.changed("") }
+    a.tuned()
 }
 
 fn App.effects(mut a: App) {
@@ -296,7 +379,7 @@ pub fn App.is_missing(a: App, item: u64) -> bool {
 pub fn missing_why(k: studio.SourceKind) -> (str, str) {
     match k {
         .Display { .. } => ("This display is not connected.", "")
-        .Window { .. } => ("That window is not open.", "It returns when the app does.")
+        .Window { .. } => ("That window is not open.", "Open it again or choose another.")
         .Webcam { .. } => ("The camera is not connected,", "or another app is using it.")
         .Image { .. } => ("The picture cannot be opened.", "Was it moved or renamed?")
         .Media { .. } => ("The video cannot be opened.", "Was it moved or renamed?")
@@ -332,12 +415,17 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
                 .Mics => a.wishes.push(.Devices(.Mics))
                 .Speakers => a.wishes.push(.Devices(.Speakers))
                 .Text => { a.draft = "" }
+                .Props => { a.numbers(); if a.fonts.is_empty() { a.wishes.push(.Devices(.Fonts)) } }
                 .Collections => a.wishes.push(.ListCollections)
                 .Rename(n) => { a.draft = a.name_of(n) }
                 _ => {}
             }
         }
-        .Close => { a.popup = .None }
+        .Close => {
+            if a.popup is .Welcome(_) { a.set.welcomed = true; a.dirty = true }
+            a.popup = .None
+            a.binder = Binder {}
+        }
         .Undo => { let q = a.hist.undo(); a.restored(move q) }
         .Redo => { let q = a.hist.redo(); a.restored(move q) }
         .StudioMode => { let on = !a.p.studio_mode; a.p.set_studio_mode(on); a.changed("") }
@@ -371,7 +459,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             let xf = studio.Transform {}
             let ok = false
             if a.selected() is .Some(it) { xf = it.xf; ok = !it.locked }
-            if ok { a.p.set_transform(sc, sel, studio.drag_move(xf, dx, dy)); a.changed("nudge") }
+            if ok { a.p.set_transform(sc, sel, studio.drag_move(xf, dx, dy)); a.p.move_mates(sc, sel, dx, dy); a.changed("nudge") }
         }
         .Align(to) => if sel > 0 { a.p.align(sc, sel, to); a.changed("") }
         .Place(how) => if sel > 0 {
@@ -424,6 +512,24 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .SetKey(k) => { let n = if a.selected() is .Some(it) { it.key_amount } else { 0.5 }; a.p.set_key(sc, sel, k, n); a.changed("") }
         .KeyAmount(x) => { let k = if a.selected() is .Some(it) { it.key } else { studio.Key.Off }; a.p.set_key(sc, sel, k, x); a.changed("key$sel") }
         .ItemVolume(x) => { a.p.set_volume(sc, sel, x); a.changed("volume$sel") }
+        .Side(s) => { a.side = s; a.numbers() }
+        .Number { which, text } => a.number(which, text)
+        .Tone { knob, x } => {
+            let t = if a.selected() is .Some(it) { it.tone } else { studio.Tone {} }
+            match knob { .Light => { t.light = x }, .Contrast => { t.contrast = x }, .Color => { t.color = x } }
+            a.p.set_tone(sc, sel, t)
+            a.changed("tone$sel")
+        }
+        .PlainTone => { a.p.set_tone(sc, sel, studio.Tone {}); a.changed("") }
+        .Look(l) => { a.p.set_look(sc, sel, l); a.changed("look$sel") }
+        .Group(g) => { a.p.set_group(sc, sel, g); a.changed("") }
+        .AlignGroup(to) => if a.p.align_group(sc, sel, to) { a.changed(""); a.numbers() } else { a.say("Put at least two unlocked sources into this group", true) }
+        .Distribute(across) => if a.p.distribute(sc, sel, across) { a.changed(""); a.numbers() } else { a.say("Put at least three unlocked sources into this group", true) }
+        .PickFont(i) => if i < a.fonts.len() {
+            let f = a.fonts[i].clone()
+            a.popup = .Props
+            if a.kind_of() is .Some(.Text { text, size, rgba, .. }) { a.rekind(.Text { text: text.clone(), font: f, size, rgba }, "") }
+        }
         .FlipH => { let xf = a.xf_of(); a.p.set_transform(sc, sel, studio.Transform { flip_h: !xf.flip_h, ..xf }); a.changed("") }
         .FlipV => { let xf = a.xf_of(); a.p.set_transform(sc, sel, studio.Transform { flip_v: !xf.flip_v, ..xf }); a.changed("") }
         .ItemCursor(on) => match a.kind_of() {
@@ -476,6 +582,7 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             let f = studio.Filters {}
             if a.p.channel_view(id) is .Some(c) { f = c.filters }
             match knob {
+                .Delay => { f.delay_ms = (std.f32.max(value, 0.0) + 0.5).to_u32() }
                 .Denoise => { f.denoise = value > 0.5 }
                 .Gate => { f.gate = value > 0.5 }
                 .GateDb => { f.gate_db = value }
@@ -486,12 +593,50 @@ pub fn update(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             a.changed("filter$id")
         }
         .Record => a.record()
+        .MuteMics => a.mute_mics()
+        .Bind { row, global } => { a.binder = if a.binder == (Binder { on: true, row, global }) { Binder {} } else { Binder { on: true, row, global } } }
+        .Unbind => if a.binder.on {
+            let b = a.binder
+            let _ = a.set.shortcuts.assign(b.row, b.global, studio.Chord.none())
+            a.binder = Binder {}
+            a.dirty = true
+        }
+        .Rebind(i) => {
+            a.binder = Binder {}
+            if a.set.shortcuts.restore(i) is .Some(why) { a.say(why, true) } else { a.dirty = true }
+        }
+        .PickProfile(i) => a.pick_profile(i)
+        .CopyProfile => { a.set.keep(a.p.canvas_h > a.p.canvas_w); if a.set.copy_profile() { a.dirty = true } else { a.say("There is room for ${studio.MAX_PROFILES} profiles", true) } }
+        .DropProfile => if a.busy() { a.say("Stop recording before removing a profile", true) } else if a.set.drop_profile() { let i = a.set.profile; a.pick_profile(i) } else { a.say("One profile has to stay", true) }
+        .AirHeight(n) => { a.set.air_h = n; a.tuned() }
+        .AirKbps(n) => { a.set.air_kbps = n; a.tuned() }
+        .Rehearse => a.rehearse()
+        .ShareOk => {
+            let stream = a.popup == Popup.Sharing(true)
+            a.popup = .None
+            a.wishes.push(if stream { .StartStream } else { .StartRecording })
+        }
+        .Welcome(n) => a.welcome(n)
+        .WelcomeDone => { a.set.welcomed = true; a.dirty = true; a.popup = .None; a.say("All set. ${a.set.shortcuts.at[0].local.text()} starts and stops a recording", false) }
+        .WelcomeScreen(i) => a.welcome_screen(i)
+        .WelcomeMic(i) => a.welcome_mic(i)
+        .WelcomeQuality(q) => {
+            let all: [(u32, u32, u32); 3] = [(720u32, 30u32, 6000u32), (1080u32, 30u32, 12000u32), (1080u32, 60u32, 20000u32)]
+            let c = all[std.num.min(q.to_u64(), 2u64)]
+            a.set.out_h = c.0
+            a.set.out_w = c.0 * 16u32 / 9u32
+            a.set.fps = c.1
+            a.set.video_kbps = c.2
+            a.tuned()
+        }
+        .TestClip => if a.io.file || a.clip is .Starting | .Running { a.say("A recording is already running", true) } else { a.clip = .Starting; a.wishes.push(.TestClip) }
+        .PlayClip => if a.clip is .Saved(path) { a.wishes.push(.OpenFile(path.clone())) }
         .Pause => a.pause()
         .Replay => a.replay()
-        .Stream => if a.stream.on { a.out.push(.StopStream) } else if a.has_key || !a.key.is_empty() || a.set.service == .Custom {
+        .Stream => if a.stream.on { a.end_test("It was stopped."); a.out.push(.StopStream) } else if a.has_key || !a.key.is_empty() || a.set.service == .Custom {
             // An address counts as typed, without Enter.
             if a.set.stream_url != a.url { a.set.stream_url = a.url.clone(); a.dirty = true }
-            a.wishes.push(.StartStream)
+            if a.shared(true) is .Some(_) { a.popup = .Sharing(true) } else { a.wishes.push(.StartStream) }
         } else {
             a.popup = .Settings
             a.tab = .Stream
@@ -557,13 +702,234 @@ fn App.scene_digit(mut a: App, d: u8) {
     if hit > 0 { a.p.select_scene(hit); a.sel = 0; a.changed("scene") }
 }
 
-fn App.record(mut a: App) { if a.io.file { a.out.push(.StopFile) } else { a.wishes.push(.StartRecording) } }
+fn App.record(mut a: App) {
+    if a.io.file { a.out.push(.StopFile) }
+    else if a.shared(false) is .Some(_) { a.popup = .Sharing(false) }
+    else { a.wishes.push(.StartRecording) }
+}
+
+fn App.mute_mics(mut a: App) {
+    let ids: Vec<u64> = []
+    let open = false
+    for c in a.p.channels { if c.kind == .Mic { ids.push(c.id); open = open || !c.muted } }
+    if ids.is_empty() { a.say("There is no microphone to mute", true); return }
+    for id in ids { a.p.set_channel_muted(id, open) }
+    a.changed("")
+    a.say(if open { "Microphones muted" } else { "Microphones on" }, false)
+}
+
+/// Does what a shortcut stands for.
+/// Shows where the selected source is, rounded to what can be seen.
+fn App.numbers(mut a: App) {
+    let .Some(it) = a.selected() else { return }
+    let q = it.xf
+    a.nums = [trim_num(q.cx - q.w * 0.5), trim_num(q.cy - q.h * 0.5), trim_num(q.w), trim_num(q.h), trim_num(q.rot)]
+}
+
+/// Takes a typed number at once; what is no number yet waits for the next letter. The upper left corner stays while
+/// the size changes.
+fn App.number(mut a: App, which: Num, text: str) {
+    let k: u64 = match which { .X => 0u64, .Y => 1u64, .W => 2u64, .H => 3u64, .Turn => 4u64 }
+    a.nums[k] = text.clone()
+    let .Some(n) = parse_num(text) else { return }
+    let xf = studio.Transform {}
+    if a.selected() is .Some(it) {
+        if it.locked { a.say("This source is locked", true); return }
+        xf = it.xf
+    } else { return }
+    let was = xf
+    match which {
+        .X => { xf.cx = n + xf.w * 0.5 }
+        .Y => { xf.cy = n + xf.h * 0.5 }
+        .W => { if n < 1.0 { return }; xf.cx = xf.cx + (n - xf.w) * 0.5; xf.w = n }
+        .H => { if n < 1.0 { return }; xf.cy = xf.cy + (n - xf.h) * 0.5; xf.h = n }
+        .Turn => { xf.rot = n }
+    }
+    let sc = a.scene_id()
+    let sel = a.sel
+    a.p.set_transform(sc, sel, xf)
+    if which == .X || which == .Y { a.p.move_mates(sc, sel, xf.cx - was.cx, xf.cy - was.cy) }
+    a.changed("num$k$sel")
+}
+
+/// One decimal at most, and none when it is zero.
+fn trim_num(x: f32) -> str {
+    let t = (std.f32.abs(x) * 10.0 + 0.5).to_u64()
+    let s = if t % 10u64 == 0u64 { "${t / 10u64}" } else { "${t / 10u64}.${t % 10u64}" }
+    if x < 0.0 && t > 0u64 { "-$s" } else { s }
+}
+
+/// A plain number with a point or a comma; `.None` for anything else.
+pub fn parse_num(s: str) -> Option<f32> {
+    let b: [u8] = s
+    let n: f32 = 0.0
+    let part: f32 = 0.0
+    let digits: u64 = 0
+    for i in 0..b.len() {
+        if i == 0u64 && b[0] == 45u8 { continue }
+        if (b[i] == 46u8 || b[i] == 44u8) && part == 0.0 { part = 1.0; continue }
+        if b[i] < 48u8 || b[i] > 57u8 || digits > 8u64 { return .None }
+        digits += 1
+        if part > 0.0 { part = part * 0.1; n += (b[i] - 48u8).to_f32() * part } else { n = n * 10.0 + (b[i] - 48u8).to_f32() }
+    }
+    if digits == 0u64 { return .None }
+    .Some(if b[0] == 45u8 { -n } else { n })
+}
+
+fn App.act(mut a: App, k: studio.Hotkey) {
+    match k { .Record => a.record(), .Pause => a.pause(), .Replay => a.replay(), .Mute => a.mute_mics(), .Scene(d) => a.scene_digit(d) }
+}
+
+/// Keys were typed for the shortcut that waits. `free` is false when another program has them.
+pub fn App.bound(mut a: App, c: studio.Chord, free: bool) {
+    let b = a.binder
+    if !b.on { return }
+    a.binder = Binder {}
+    if !free { a.say("Another program already uses ${c.text()}. The shortcut stays as it was", true); return }
+    if a.set.shortcuts.assign(b.row, b.global, c) is .Some(why) { a.say("$why. The shortcut stays as it was", true) } else { a.dirty = true }
+}
+
+// ---- Trying a stream before going live ----
+
+/// Looks at what can be seen from here, then asks for the encoder.
+fn App.rehearse(mut a: App) {
+    a.popup = .Rehearsal
+    if a.air.step is .Encoder | .Server | .Airing { return }
+    a.air = Rehearsal {}
+    if a.stream.on { a.air.add(.Bad, "You are streaming already."); a.air.step = .Done; return }
+    if a.set.stream_url != a.url { a.set.stream_url = a.url.clone(); a.dirty = true }
+    let lost: u64 = 0
+    if a.p.scene_view(a.p.program) is .Some(sc) {
+        for it in sc.items { if it.visible && a.is_missing(it.id) { lost += 1 } }
+        if sc.items.is_empty() { a.air.add(.Warn, "The scene on air is empty: viewers would see black.") }
+    }
+    if lost > 0u64 { a.air.add(.Bad, "$lost of the sources on air show nothing.") } else { a.air.add(.Good, "Every source on air has a picture.") }
+    let heard: u64 = 0
+    let dead: u64 = 0
+    for c in a.p.channels { for l in a.st.levels { if l.id == c.id { if !l.live { dead += 1 } else if !c.muted { heard += 1 } } } }
+    if dead > 0u64 { a.air.add(.Bad, "$dead audio channels have no device.") }
+    else if heard == 0u64 { a.air.add(.Warn, "No audio channel is open, so the stream would be silent.") }
+    else { a.air.add(.Good, "$heard audio channels are open.") }
+    a.air.add(.Good, "Streams go out as ${format_text(a.air_format())}.")
+    a.air.add(.Wait, "Trying the video encoder")
+    a.air.step = .Encoder
+    a.air.since = a.now
+    a.out.push(.TryEncoder { f: a.air_format() })
+}
+
+fn App.tried(mut a: App, on: str, why: str) {
+    if a.air.step != .Encoder { return }
+    if !why.is_empty() { a.air.add(.Bad, why); a.air.step = .Done; return }
+    a.air.add(.Good, "$on makes video that plays.")
+    a.air.add(.Wait, "Asking the server")
+    a.air.step = .Server
+    a.air.since = a.now
+    a.wishes.push(.Knock)
+}
+
+fn App.knocked(mut a: App, why: str) {
+    if a.air.step != .Server { return }
+    a.air.step = .Done
+    if !why.is_empty() { a.air.add(.Bad, "The server cannot be reached: $why."); return }
+    a.air.add(.Good, "The server answers.")
+    a.warn_exposed()
+    a.air.add(.Warn, if a.has_key || !a.key.is_empty() { "The stream key is still unproven. This service has no hidden test, and trying the key would put you on air." } else { "There is no stream key yet." })
+}
+
+fn App.warn_exposed(mut a: App) { if exposes_key(a.set.stream_url) { a.air.add(.Warn, "This address starts with rtmp://, so the stream key and the video travel without encryption. Use rtmps:// if the service offers it.") } }
+
+/// Follows the hidden test stream; `now` is the clock of the window. Eight seconds of picture are enough.
+fn App.follow_test(mut a: App) {
+    if a.air.step == .Server || a.air.step == .Encoder {
+        if a.now - a.air.since > 60000000000i64 { a.air.add(.Bad, "There was no answer within a minute."); a.air.step = .Done }
+        return
+    }
+    if a.air.step != .Airing { return }
+    if a.stream.link == .Live {
+        if a.air.live == 0i64 { a.air.live = a.now }
+        a.air.peak = std.num.max(a.air.peak, a.stream.kbps)
+        if a.now - a.air.live > 8000000000i64 {
+            let want = a.fixed_f.video_kbps + a.fixed_f.audio_kbps
+            let lost = a.stream.dropped
+            a.air.add(.Good, "Twitch accepted the key and received the test. Nobody could see it.")
+            a.warn_exposed()
+            if lost > 0u64 { a.air.add(.Bad, "$lost pictures were lost on the way: the connection does not carry $want kb/s. Choose ${safe_kbps(a.air.peak)} or less.") }
+            else { a.air.add(.Good, "The connection kept up, at ${a.air.peak} kb/s.") }
+            a.air.step = .Done
+            a.out.push(.StopStream)
+        }
+    } else if a.now - a.air.since > 40000000000i64 { a.end_test("Twitch did not take the test stream."); a.out.push(.StopStream) }
+}
+
+/// Ends a test stream that did not get through.
+fn App.end_test(mut a: App, why: str) {
+    if a.air.step != .Airing { return }
+    a.air.add(.Bad, why)
+    a.air.step = .Done
+}
+
+/// True while what goes out is a test that nobody can see.
+pub fn App.testing(a: App) -> bool { a.air.step == .Airing }
+
+// ---- First steps ----
+
+fn App.welcome(mut a: App, n: u8) {
+    a.popup = .Welcome(n)
+    if n == 1u8 { a.wishes.push(.Devices(.Monitors)) }
+    if n == 2u8 { a.wishes.push(.Devices(.Mics)) }
+    if n == 5u8 && !(a.clip is .Starting | .Running) { a.clip = .None }
+}
+
+/// The first display of the scene shows the chosen one.
+fn App.welcome_screen(mut a: App, i: u64) {
+    if i >= a.devices.len() { return }
+    let dev = a.devices[i].id.clone()
+    let sc = a.scene_id()
+    let at: u64 = 0
+    if a.p.scene_view(sc) is .Some(s) { for it in s.items { if at == 0 && it.kind is .Display { .. } { at = it.id } } }
+    if at == 0 { at = a.p.add_item(sc, .Display { monitor: dev.clone(), cursor: true }, "Display") }
+    a.sel = at
+    a.rekind(.Display { monitor: dev, cursor: true }, "")
+}
+
+/// The first microphone channel listens to the chosen one. The place after the list is the default of Windows, whichever
+/// that is at the time, and anything beyond is none.
+fn App.welcome_mic(mut a: App, i: u64) {
+    let at: u64 = 0
+    for c in a.p.channels { if at == 0 && c.kind == .Mic { at = c.id } }
+    if i > a.devices.len() { if at > 0 { a.p.set_channel_muted(at, true); a.changed("") }; return }
+    let dev = if i < a.devices.len() { a.devices[i].id.clone() } else { "" }
+    if at == 0 { let _ = a.p.add_channel("Microphone", .Mic, dev) } else {
+        a.p.set_channel_device(at, dev)
+        a.p.set_channel_muted(at, false)
+    }
+    a.changed("")
+}
+
+/// Stops the test clip when it is long enough.
+fn App.follow_clip(mut a: App) {
+    if a.clip == .Starting && a.io.file && a.io.file_ms > 0i64 { a.clip = .Running }
+    if a.clip == .Running && a.io.file_ms >= CLIP_MS { a.out.push(.StopFile) }
+}
+
+/// What the panel and its advice look at.
+pub fn App.vitals(a: App) -> Vitals {
+    let v = Vitals {
+        recent: recent(a.past), fps: a.st.fps, target: a.st.target_fps, render_us: a.st.render_us, software: a.software, encoding: a.st.encoding, stalled: a.io.stalled
+        streaming: a.stream.on, kbps: a.stream.kbps, want_kbps: a.fixed_f.video_kbps + a.fixed_f.audio_kbps, disk_gb: a.disk_gb
+        channels: a.p.channels.len(), clipping: a.st.master.clipped, silent: a.st.master.hold_l < -70.0 && a.st.master.hold_r < -70.0
+    }
+    if a.disk_gb > 0.0 { v.hours = hours_left(a.disk_gb, if a.file_kbps > 0u32 { a.file_kbps } else { a.set.video_kbps + a.set.audio_kbps }) }
+    for c in a.p.channels { for l in a.st.levels { if l.id == c.id && !l.live { v.dead += 1 } } }
+    v
+}
 fn App.pause(mut a: App) { if a.io.file { a.out.push(.PauseFile { on: !a.io.paused }) } }
 fn App.replay(mut a: App) { if a.set.replay_s == 0u32 { a.say("Turn on the replay buffer in Settings > Output", true) } else { a.wishes.push(.SaveReplay) } }
 
 fn App.name_of(a: App, n: Named) -> str {
     match n {
         .Project => a.p.name.clone()
+        .Profile => a.set.profiles[a.set.profile].name.clone()
         .Scene(id) => if a.p.scene_view(id) is .Some(s) { s.name.clone() } else { "" }
         .Item(id) => if a.p.item_view(a.scene_id(), id) is .Some(i) { i.name.clone() } else { "" }
     }
@@ -580,8 +946,13 @@ fn App.confirm(mut a: App) {
             let id = a.p.add_item(sc, .Text { text: text.clone(), font: "Segoe UI", size: 96u32, rgba: 0xFFFFFFFFu32 }, text)
             a.added(id)
         }
+        .Rename(.Profile) => {
+            if a.set.rename_profile(text) { a.dirty = true } else { a.say("Another profile has that name", true) }
+            a.popup = .Settings
+        }
         .Rename(n) => if !text.is_empty() {
             match n {
+                .Profile => {}
                 .Project => a.p.rename(text)
                 .Scene(id) => a.p.rename_scene(id, text)
                 .Item(id) => a.p.rename_item(sc, id, text)
@@ -699,7 +1070,7 @@ fn App.pointer(mut a: App, phase: Phase, x: f32, y: f32, px: f32, shift: bool, c
             a.drag.moved = true
             a.guide_n = 0
             let others: Vec<studio.Transform> = []
-            if a.p.scene_view(sc) is .Some(s) { for it in s.items { if it.id != d.item && it.visible { others.push(it.xf) } } }
+            if a.p.scene_view(sc) is .Some(s) { let g = if a.selected() is .Some(me) { me.group } else { 0u8 }; for it in s.items { if it.id != d.item && it.visible && (g == 0u8 || it.group != g) { others.push(it.xf) } } }
             let cw = a.p.canvas_w.to_f32()
             let ch = a.p.canvas_h.to_f32()
             let reach = px * 7.0
@@ -712,7 +1083,9 @@ fn App.pointer(mut a: App, phase: Phase, x: f32, y: f32, px: f32, shift: bool, c
                         a.guides = s.guides
                         a.guide_n = s.count
                     }
+                    let was = if a.selected() is .Some(it) { it.xf } else { to }
                     a.p.set_transform(sc, d.item, to)
+                    a.p.move_mates(sc, d.item, to.cx - was.cx, to.cy - was.cy)
                 }
                 .Rotate => a.p.set_transform(sc, d.item, studio.drag_rotate(d.xf, x, y, shift))
                 _ => if alt {

@@ -1,0 +1,5 @@
+{"schema": 1, "name": "Old processor", "canvas_w": 320, "canvas_h": 180, "program": 1, "preview": 1, "next_id": 9,
+ "scenes": [{"id": 1, "name": "Scene", "items": [
+  {"id": 2, "name": "Red", "source": {"type": "color", "color": "#C8102EFF"}, "transform": {"cx": 160, "cy": 90, "w": 320, "h": 180}},
+  {"id": 3, "name": "Text", "source": {"type": "text", "text": "Ivy Bridge ñ 日本", "font": "Segoe UI", "size": 48, "color": "#FFFFFFFF"}, "transform": {"cx": 100, "cy": 20, "w": 160, "h": 24}}]}],
+ "channels": [{"id": 4, "name": "Microphone", "kind": "mic", "filters": {"denoise": true, "gate": true, "comp": true}}]}

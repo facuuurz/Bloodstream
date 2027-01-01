@@ -23,14 +23,22 @@ size_t bobs_pick(uint32_t kind, const uint8_t *title, size_t n, uint8_t *out, si
     if (SUCCEEDED(init)) CoUninitialize();
     return got;
 }
+// By its full path: a bare "explorer.exe" could be one that lies next to the program.
+static void explorer(const WCHAR *arg) {
+    WCHAR exe[MAX_PATH + 16]; UINT k = GetWindowsDirectoryW(exe, MAX_PATH);
+    if (!k || k >= MAX_PATH) return;
+    wcscpy(exe + k, L"\\explorer.exe");
+    ShellExecuteW(NULL, L"open", exe, arg, NULL, SW_SHOWNORMAL);
+}
 void bobs_reveal(const uint8_t *path, size_t n) {
     WCHAR *w = wide(path, n);
+    if (!w) return;
     for (WCHAR *c = w; c && *c; c++) if (*c == L'/') *c = L'\\';
     DWORD a = GetFileAttributesW(w);
-    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ShellExecuteW(NULL, L"open", L"explorer.exe", w, NULL, SW_SHOWNORMAL);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) explorer(w);
     else if (a != INVALID_FILE_ATTRIBUTES) {
         size_t k = wcslen(w) + 16; WCHAR *arg = malloc(k * sizeof *arg); // file names cannot contain quotes
-        if (arg) { swprintf(arg, k, L"/select,\"%ls\"", w); ShellExecuteW(NULL, L"open", L"explorer.exe", arg, NULL, SW_SHOWNORMAL); free(arg); }
+        if (arg) { swprintf(arg, k, L"/select,\"%ls\"", w); explorer(arg); free(arg); }
     }
     free(w);
 }
@@ -47,6 +55,13 @@ int32_t bobs_only_one(void) {
     if (!w) w = FindWindowW(NULL, L"Blood OBS");
     if (w) { if (IsIconic(w)) ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); }
     return 0;
+}
+// Bloodstream only watches the keyboard, so a taken shortcut would do two things at once. Registering tells who was first.
+int32_t bobs_hotkey_free(uint32_t mods, uint32_t vk) {
+    const int id = 0xB57; UINT m = 0x4000 /* MOD_NOREPEAT */ | (mods & 1 ? MOD_CONTROL : 0) | (mods & 2 ? MOD_ALT : 0) | (mods & 4 ? MOD_SHIFT : 0);
+    if (!RegisterHotKey(NULL, id, m, vk)) return GetLastError() != ERROR_HOTKEY_ALREADY_REGISTERED;
+    UnregisterHotKey(NULL, id);
+    return 1;
 }
 static BOOL CALLBACK cloak_window(HWND w, LPARAM on) {
     DWORD pid = 0; GetWindowThreadProcessId(w, &pid);

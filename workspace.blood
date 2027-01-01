@@ -1,4 +1,4 @@
 Workspace {
-    members: ["studio", "mux", "dsp", "rtmp", "media", "engine", "app", "tools/muxcheck"]
+    members: ["studio", "mux", "dsp", "rtmp", "media", "engine", "app", "tools/muxcheck", "tools/cpubench"]
     toolchain: "0.0.26"
 }

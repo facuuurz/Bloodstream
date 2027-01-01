@@ -25,7 +25,7 @@ shareable extern service Host {
     fn src_webcam(id: [u8]) -> u32 = "bobs_src_webcam"
     fn src_media(path: [u8], looped: u32) -> u32 = "bobs_src_media"
     fn src_image(path: [u8]) -> u32 = "bobs_src_image"
-    fn src_text(text: [u8], font: [u8], px: u32, rgba: u32) -> u32 = "bobs_src_text"
+    fn src_text(text: [u8], font: [u8], px: u32, rgba: u32, line_px: u32, line_rgba: u32) -> u32 = "bobs_src_text"
     fn src_pixels(bgra: [u8], w: u32, h: u32) -> u32 = "bobs_src_pixels"
     fn src_info(id: u32, mut out: Source) -> () = "bobs_src_info"
     fn src_sound(id: u32, mut out: [f32]) -> u64 = "bobs_src_sound"
@@ -47,6 +47,7 @@ shareable extern service Host {
     fn alert(text: [u8]) -> () = "bobs_alert"
     fn only_one() -> i32 = "bobs_only_one"
     fn cloak(on: u32) -> () = "bobs_cloak"
+    fn hotkey_free(mods: u32, vk: u32) -> i32 = "bobs_hotkey_free"
     fn venc_open(encoder: i32, w: u32, h: u32, fps_num: u32, fps_den: u32, kbps: u32, gop: u32) -> i32 = "bobs_venc_open"
     fn venc_submit(pts: i64) -> i32 = "bobs_venc_submit"
     fn venc_key() -> () = "bobs_venc_key"
@@ -103,13 +104,13 @@ pub struct EncoderStats { taken: u64 = 0, fed: u64 = 0, rejected: u64 = 0, lost:
 @repr(C) @derive(Copy, Eq)
 pub struct Check { w: u32 = 0, h: u32 = 0, frames: u32 = 0, black: u32 = 0, sound: u32 = 0, error: i32 = 0, length: i64 = 0 }
 
-@derive(Copy, Eq) pub enum List { Monitors, Windows, Webcams, Mics, Speakers, Encoders, Gpu }
+@derive(Copy, Eq) pub enum List { Monitors, Windows, Webcams, Mics, Speakers, Encoders, Gpu, Cpu, Fonts }
 
 priv fn List.code(l: List) -> u32 {
-    match l { .Monitors => 0u32, .Windows => 1u32, .Webcams => 2u32, .Mics => 3u32, .Speakers => 4u32, .Encoders => 5u32, .Gpu => 6u32 }
+    match l { .Monitors => 0u32, .Windows => 1u32, .Webcams => 2u32, .Mics => 3u32, .Speakers => 4u32, .Encoders => 5u32, .Gpu => 6u32, .Cpu => 7u32, .Fonts => 8u32 }
 }
 
-/// One row of a device list. `extra` is the window's executable, or "1" for the primary monitor.
+/// One row of a device list. The processor's `id` is the instruction set this program was built for. `extra` is the window's executable, or "1" for the primary monitor.
 @derive(Eq)
 pub struct Device { id: str, name: str, x: i32 = 0, y: i32 = 0, w: u32 = 0, h: u32 = 0, extra: str = "" }
 

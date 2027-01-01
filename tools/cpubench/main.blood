@@ -1,0 +1,44 @@
+/// `cpubench` runs every audio filter over the same 60 seconds of made-up sound, in the engine's blocks. It prints the
+/// time per block and every 997th sample of the result, so that two builds can be compared: `compare.py A B`.
+namespace cpubench
+
+const BLOCK: u64 = 1024
+const BLOCKS: u64 = 2812
+
+/// Speech-like bursts, hiss and one hum: something for every filter to do. The same numbers on every machine.
+fn sound(mut pcm: [f32], b: u64, mut seed: u32) {
+    for i in 0..BLOCK {
+        let n = b * BLOCK + i
+        seed = seed.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+        let hiss = ((seed >> 16u32).to_f32() / 32768.0 - 1.0) * 0.01
+        let loud: f32 = if n / 12000 % 3 == 0 { 0.7 } else { 0.02 }
+        let k = n % 480
+        let tri = if k < 240 { k.to_f32() / 120.0 - 1.0 } else { 3.0 - k.to_f32() / 120.0 }
+        pcm[i * 2] = tri * loud + hiss
+        pcm[i * 2 + 1] = tri * loud * 0.8 - hiss
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let s = dsp.Strip.new()
+        s.configure(dsp.StripConfig { db: -3.0, denoise: true, gate: true, comp: true })
+        let limiter = dsp.Limiter.new()
+        let pcm: Vec<f32> = Vec.filled<f32>(BLOCK * 2, 0.0)
+        let out: Vec<f32> = Vec.with_capacity<f32>(BLOCKS * BLOCK * 2 / 997 + 1)
+        let seed: u32 = 7
+        let spent: u64 = 0
+        for b in 0..BLOCKS {
+            sound(mut pcm, b, mut seed)
+            let t = std.sys.Clock.now()
+            s.process(mut pcm)
+            limiter.process(mut pcm)
+            spent += std.sys.Clock.now() - t
+            for i in 0..BLOCK * 2 { if (b * BLOCK * 2 + i) % 997 == 0 { out.push(pcm[i]) } }
+        }
+        let text = "ns_per_block ${spent / BLOCKS}\n"
+        for x in out { text.push("${x.to_bits()}\n") }
+        let _ = std.sys.Stdio.write_out(text) ?? ()
+        0u8
+    }
+}

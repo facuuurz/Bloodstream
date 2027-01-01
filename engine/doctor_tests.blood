@@ -1,0 +1,10 @@
+namespace engine
+
+test "the report names the route through the program and what the processor has" {
+    let old = processor(media.Device { id: "x86-64", name: "Intel(R) Core(TM) i5-3330 CPU @ 3.00GHz", extra: "SSE2 SSE4.2 AVX" })
+    assert old[0] == "processor: Intel(R) Core(TM) i5-3330 CPU @ 3.00GHz (SSE2 SSE4.2 AVX)"
+    assert old[1].contains("every x86-64 processor")
+    let narrow = processor(media.Device { id: "x86-64-v3", name: "X" })
+    assert narrow[0].contains("features unknown")
+    assert narrow[1].contains("does not start")
+}

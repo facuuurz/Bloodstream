@@ -1,0 +1,70 @@
+namespace app
+
+const HOME: Paths = Paths { config: "/c", videos: "/v" }
+
+/// One session: opens the studio, adds a scene called `scene` unless empty, saves and closes.
+fn session(scene: str) -> App needs { std.sys.Fs } {
+    let a = load(HOME)
+    if !scene.is_empty() { let id = a.p.add_scene(scene); a.p.select_scene(id) }
+    let kept = file_name(a.p.name)
+    assert save(mut a, HOME, mut kept)
+    a
+}
+
+fn scenes_in(path: str) -> u64 needs { std.sys.Fs } {
+    let why = ""
+    if read_project(path, mut why) is .Some(p) { p.scenes.len() } else { 0u64 }
+}
+
+test "a damaged project never costs the good collection of the same name" {
+    provide { std.sys.MemFs } {
+        let _ = session("Interview")
+        assert scenes_in("/c/collections/Untitled.json") == 2
+        std.sys.Fs.write_atomic("/c/project.json", "{\"schema\": 1, \"scen")?
+        // The very first session had nothing to keep a copy of.
+        let a = session("")
+        assert a.toast.bad && a.toast.text.contains("project.damaged.json")
+        assert scenes_in("/c/collections/Untitled.json") == 2
+        assert a.p.name == "Untitled 2"
+        assert exists("/c/project.damaged.json")
+    }
+}
+
+test "the copy from the session before opens when the project is damaged" {
+    provide { std.sys.MemFs } {
+        let _ = session("One")
+        let _ = session("Two")
+        std.sys.Fs.write_atomic("/c/project.json", "\0\0\0")?
+        let a = session("")
+        assert a.p.scenes.len() == 2
+        assert a.toast.text.contains("earlier copy")
+        assert scenes_in("/c/collections/Untitled.json") == 3
+        // A second accident keeps the first file too.
+        std.sys.Fs.write_atomic("/c/project.json", "nothing")?
+        let _ = session("")
+        assert exists("/c/project.damaged.json") && exists("/c/project.damaged 2.json")
+    }
+}
+
+test "damaged settings are kept, and those of another version too" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write_atomic("/c/settings.json", "{\"schema\": 99, \"fps\": 24}")?
+        let a = session("")
+        assert a.set == studio.Settings { out_dir: "/v", ..studio.Settings.default() }
+        assert a.toast.text.contains("settings.damaged.json")
+        assert std.sys.Fs.read_text("/c/settings.damaged.json")?.contains("99")
+    }
+}
+
+test "a session from 0.1.0 opens as it was" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write_atomic("/c/settings.json", "{\"schema\": 1, \"fps\": 30, \"out_h\": 720, \"out_w\": 1280, \"video_kbps\": 6000}")?
+        std.sys.Fs.write_atomic("/c/project.json", "{\"schema\": 1, \"name\": \"Mine\", \"scenes\": [{\"id\": 1, \"name\": \"A\"}, {\"id\": 2, \"name\": \"B\"}], \"program\": 2}")?
+        let a = session("")
+        assert a.toast.text == ""
+        assert a.set.fps == 30 && a.set.out_h == 720 && a.set.video_kbps == 6000
+        assert a.p.name == "Mine" && a.p.scenes.len() == 2 && a.p.program == 2
+    }
+}

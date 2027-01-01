@@ -1,5 +1,6 @@
 // Clock, errors, enumeration, process statistics, pointer state and the credential store.
 #include "host.h"
+#include "cpu.h"
 #include <combaseapi.h>
 #include <dwmapi.h>
 #include <psapi.h>
@@ -9,6 +10,15 @@
 
 // The engine, writer and uplink each hold a worker for the whole run, so the pool needs more slots than small CPUs have.
 __attribute__((constructor)) static void pool_floor(void) { if (!getenv("BLOOD_THREADS")) _putenv_s("BLOOD_THREADS", "8"); }
+
+// Whatever else lies in the folder of the download must not become part of the program. tools/ci/harden.py does the same
+// for the DLLs that Windows loads before this runs.
+__attribute__((constructor)) static void trust_system32(void) {
+    SetDllDirectoryW(L""); // not the current folder
+    PROCESS_MITIGATION_IMAGE_LOAD_POLICY p = { 0 };
+    p.NoRemoteImages = 1; p.NoLowMandatoryLabelImages = 1; p.PreferSystem32Images = 1;
+    SetProcessMitigationPolicy(ProcessImageLoadPolicy, &p, sizeof p); // no harm done where Windows refuses
+}
 
 void com_ready(void) {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT; BOOL pending;
@@ -117,6 +127,15 @@ static BOOL CALLBACK on_window(HWND w, LPARAM lp) {
     return TRUE;
 }
 
+static int CALLBACK on_font(const LOGFONTW *f, const TEXTMETRICW *m, DWORD kind, LPARAM lp) {
+    (void)m; (void)kind; Text *t = (Text *)lp; char name[LF_FACESIZE * 4], row[LF_FACESIZE * 4 + 2];
+    if (f->lfFaceName[0] == L'@') return 1; // turned for vertical writing
+    size_t n = put_utf8(f->lfFaceName, name, sizeof name - 1); name[n] = 0;
+    snprintf(row, sizeof row, "\n%s\t", name); // families come once per script
+    if (t->p && (strstr(t->p, row) || !strncmp(t->p, row + 1, n + 1))) return 1;
+    text_add(t, "%s\t%s\n", name, name);
+    return 1;
+}
 size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
     Text t = { 0 };
     switch (what) {
@@ -129,6 +148,12 @@ size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
         text_add(&t, "%s\t%s\t0\t0\t0\t0\tdriver %s, Windows %lu.%lu.%lu\n", G.software ? "software" : "hardware", G.name, G.driver[0] ? G.driver : "unknown", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
         break;
     }
+    case BOBS_LIST_FONTS: {
+        LOGFONTW f = { .lfCharSet = DEFAULT_CHARSET }; HDC dc = CreateCompatibleDC(NULL);
+        EnumFontFamiliesExW(dc, &f, (FONTENUMPROCW)on_font, (LPARAM)&t, 0); DeleteDC(dc);
+        break;
+    }
+    case BOBS_LIST_CPU: { char row[256]; cpu_row(row, sizeof row); text_add(&t, "%s", row); break; }
     default: list_media_devices(what, &t); break;
     }
     size_t n = copy_out(t.p ? t.p : "", t.n, out, cap);
@@ -164,7 +189,15 @@ void bobs_input_read(bobs_input *out) {
     POINT p = { 0, 0 }; GetCursorPos(&p);
     memset(out, 0, sizeof *out);
     out->x = (float)p.x; out->y = (float)p.y;
-    for (int k = 1; k < 255; k++) if (GetAsyncKeyState(k) & 0x8000) out->keys[k >> 5] |= 1u << (k & 31);
+    // Ordinary typing is none of our business: without Ctrl, Alt or Windows held down, only the mouse, Shift and the
+    // function keys are asked about. Nothing of this is stored or leaves the program.
+    static const uint8_t mods[] = { VK_CONTROL, VK_MENU, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN };
+    bool held = false;
+    for (size_t i = 0; i < sizeof mods; i++) held = held || (GetAsyncKeyState(mods[i]) & 0x8000);
+    for (int k = 1; k < 255; k++) {
+        bool always = k <= VK_RBUTTON || k == VK_SHIFT || k == VK_LSHIFT || k == VK_RSHIFT || (k >= VK_F1 && k <= VK_F24);
+        if ((held || always) && (GetAsyncKeyState(k) & 0x8000)) out->keys[k >> 5] |= 1u << (k & 31);
+    }
     out->buttons = (out->keys[0] >> 1) & 3u; // VK_LBUTTON, VK_RBUTTON
 }
 

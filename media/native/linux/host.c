@@ -32,7 +32,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "bobs.h"
+#include "cpu.h"
 #include "diag.h"
+#include "outline.h"
 
 #define MAX_SRC 64
 static char g_err[512];
@@ -67,6 +69,15 @@ size_t bobs_list(uint32_t what, uint8_t *out, size_t cap) {
     else if (what == BOBS_LIST_WEBCAMS) n = (size_t)snprintf(b, sizeof b, "pattern\tTest pattern (development)\n");
     else if (what == BOBS_LIST_ENCODERS) n = (size_t)snprintf(b, sizeof b, "%ssoftware\tx264 (development)\n", fault_extra() ? "hardware\t" FAULT_NAME "\n" : "");
     else if (what == BOBS_LIST_GPU) n = (size_t)snprintf(b, sizeof b, "software\tCPU compositor (development)\n");
+    else if (what == BOBS_LIST_FONTS) {
+        FcPattern *q = FcPatternCreate(); FcObjectSet *o = FcObjectSetBuild(FC_FAMILY, NULL); FcFontSet *set = FcFontList(NULL, q, o);
+        for (int i = 0; set && i < set->nfont && n < sizeof b - 300; i++) {
+            FcChar8 *f = NULL; char row[260]; if (FcPatternGetString(set->fonts[i], FC_FAMILY, 0, &f) || strlen((char *)f) > 120) continue;
+            snprintf(row, sizeof row, "%s\t%s\n", (char *)f, (char *)f); if (!strstr(b, row)) n += (size_t)snprintf(b + n, sizeof b - n, "%s", row);
+        }
+        if (set) FcFontSetDestroy(set); FcObjectSetDestroy(o); FcPatternDestroy(q);
+    }
+    else if (what == BOBS_LIST_CPU) n = cpu_row(b, sizeof b);
     return copy_out(b, n, out, cap);
 }
 void bobs_stats_read(const uint8_t *dir, size_t n, bobs_stats *o) {
@@ -87,7 +98,7 @@ void bobs_input_read(bobs_input *o) {
     if (m & ControlMask) { o->keys[0] |= 1u << 17; o->keys[5] |= 1u << 2; }
     if (m & Mod1Mask) { o->keys[0] |= 1u << 18; o->keys[5] |= 1u << 4; }
     XQueryKeymap(d, keys);
-    for (int k = 8; k < 256; k++) if (keys[k / 8] & (1 << (k % 8))) { KeySym s = XLookupKeysym(&(XKeyEvent){ .type = KeyPress, .display = d, .keycode = (unsigned)k }, 0); if (s >= 'a' && s <= 'z') { int v = (int)s - 32; o->keys[v >> 5] |= 1u << (v & 31); } }
+    for (int k = 8; k < 256; k++) if (keys[k / 8] & (1 << (k % 8))) { KeySym s = XLookupKeysym(&(XKeyEvent){ .type = KeyPress, .display = d, .keycode = (unsigned)k }, 0); int v = s >= 'a' && s <= 'z' ? (int)s - 32 : s >= '0' && s <= '9' ? (int)s : s >= XK_F1 && s <= XK_F24 ? (int)(s - XK_F1) + 0x70 : 0; if (v) o->keys[v >> 5] |= 1u << (v & 31); }
 }
 static struct { char name[64]; uint8_t val[512]; size_t n; } g_secret[8]; // memory only
 int32_t bobs_secret_set(const uint8_t *name, size_t nn, const uint8_t *val, size_t vn) {
@@ -105,6 +116,7 @@ int32_t bobs_gpu_ok(void) { const char *f = getenv("BLOOD_OBS_LOSE_GPU"); return
 void bobs_console(void) {}
 void bobs_alert(const uint8_t *t, size_t n) { fprintf(stderr, "%.*s\n", (int)n, (const char *)t); }
 int32_t bobs_only_one(void) { return 1; }
+int32_t bobs_hotkey_free(uint32_t mods, uint32_t vk) { const char *t = getenv("BLOOD_OBS_TAKEN_KEY"); return !(t && (uint32_t)atoi(t) == vk && mods); } // tests name a key that is taken
 void bobs_cloak(uint32_t on) { (void)on; }
 void bobs_reveal(const uint8_t *p, size_t n) { (void)p; (void)n; }
 void bobs_launch(const uint8_t *p, size_t n) { (void)p; (void)n; }
@@ -149,7 +161,7 @@ uint32_t bobs_src_image(const uint8_t *path, size_t n) { // binary PPM only
     fclose(f); if (i) S[i].state = 1; return i;
 }
 uint32_t bobs_src_pixels(const uint8_t *p, size_t n, uint32_t w, uint32_t h) { if (n < (size_t)w * h * 4) return 0; uint32_t i = alloc_src(S_STILL, w, h); if (i) { memcpy(S[i].px, p, (size_t)w * h * 4); S[i].state = 1; } return i; }
-uint32_t bobs_src_text(const uint8_t *str, size_t n, const uint8_t *font, size_t fn, uint32_t px, uint32_t rgba) {
+uint32_t bobs_src_text(const uint8_t *str, size_t n, const uint8_t *font, size_t fn, uint32_t px, uint32_t rgba, uint32_t line, uint32_t line_rgba) {
     static FT_Library lib; FT_Face face = NULL; char *fam = cstr(font, fn), *t = cstr(str, n); if (!lib) FT_Init_FreeType(&lib);
     FcPattern *q = FcNameParse((FcChar8 *)(fam[0] ? fam : "Inter")); FcPatternAddInteger(q, FC_WEIGHT, FC_WEIGHT_DEMIBOLD); FcConfigSubstitute(NULL, q, FcMatchPattern); FcDefaultSubstitute(q); FcResult rs; FcPattern *m = FcFontMatch(NULL, q, &rs); FcChar8 *file = NULL;
     if (m) FcPatternGetString(m, FC_FILE, 0, &file);
@@ -158,16 +170,17 @@ uint32_t bobs_src_text(const uint8_t *str, size_t n, const uint8_t *font, size_t
     if (file && !FT_New_Face(lib, (char *)file, 0, &face)) {
         FT_Set_Pixel_Sizes(face, 0, px); int lh = (int)(face->size->metrics.height >> 6), w = 0, lw = 0, lines = 1;
         for (char *c = t; *c; c++) { if (*c == '\n') { lines++; lw = 0; continue; } if (!FT_Load_Char(face, (unsigned char)*c, FT_LOAD_DEFAULT)) lw += (int)(face->glyph->advance.x >> 6); if (lw > w) w = lw; }
-        w += (int)px / 4 + 1; int h = lh * lines; id = alloc_src(S_STILL, (uint32_t)w, (uint32_t)h); Src *s = &S[id]; int x = (int)px / 8, y = (int)(face->size->metrics.ascender >> 6);
+        if (line > OUTLINE_MAX) line = OUTLINE_MAX;
+        int pad = (int)line; w += (int)px / 4 + 1 + 2 * pad; int h = lh * lines + 2 * pad; id = alloc_src(S_STILL, (uint32_t)w, (uint32_t)h); Src *s = &S[id]; int x = (int)px / 8 + pad, y = (int)(face->size->metrics.ascender >> 6) + pad;
         for (size_t k = 0; id && k < (size_t)w * (size_t)h; k++) { s->px[k * 4] = (uint8_t)(rgba >> 8); s->px[k * 4 + 1] = (uint8_t)(rgba >> 16); s->px[k * 4 + 2] = (uint8_t)(rgba >> 24); }
         for (char *c = t; id && *c; c++) {
-            if (*c == '\n') { x = (int)px / 8; y += lh; continue; }
+            if (*c == '\n') { x = (int)px / 8 + pad; y += lh; continue; }
             if (FT_Load_Char(face, (unsigned char)*c, FT_LOAD_RENDER)) continue;
             FT_Bitmap *b = &face->glyph->bitmap;
             for (unsigned r = 0; r < b->rows; r++) for (unsigned k = 0; k < b->width; k++) { int dx = x + face->glyph->bitmap_left + (int)k, dy = y - face->glyph->bitmap_top + (int)r; if (dx >= 0 && dx < w && dy >= 0 && dy < h) s->px[(dy * w + dx) * 4 + 3] = (uint8_t)(b->buffer[r * (unsigned)b->pitch + k] * (rgba & 255) / 255); }
             x += (int)(face->glyph->advance.x >> 6);
         }
-        FT_Done_Face(face); if (id) s->state = 1;
+        FT_Done_Face(face); if (id) { text_outline(s->px, w, h, line, line_rgba); s->state = 1; }
     } else fail("no usable font");
     if (m) FcPatternDestroy(m); FcPatternDestroy(q); free(fam); free(t); return id;
 }
@@ -212,7 +225,7 @@ int32_t bobs_compose(uint32_t t, const bobs_layer *l, size_t n) {
         if ((!solid && !s) || l->w <= 0 || l->h <= 0) continue;
         float hw = l->w / 2, hh = l->h / 2, ex = fabsf(l->cos) * hw + fabsf(l->sin) * hh + 1, ey = fabsf(l->sin) * hw + fabsf(l->cos) * hh + 1, rad = fminf(l->radius, fminf(hw, hh));
         int x0 = (int)clampf(floorf(l->cx - ex), 0, g_cw), x1 = (int)clampf(ceilf(l->cx + ex), 0, g_cw), y0 = (int)clampf(floorf(l->cy - ey), 0, g_ch), y1 = (int)clampf(ceilf(l->cy + ey), 0, g_ch);
-        int key = !s ? 0 : l->flags & BOBS_KEY_GREEN ? 1 : l->flags & BOBS_KEY_BLUE ? 2 : 0; bool fast = s && !key && s->opaque && l->sin == 0 && l->cos == 1 && l->a >= 1 && rad <= 0 && !(l->flags & BOBS_RING); uint32_t tint[4] = { (uint32_t)(l->b * 256), (uint32_t)(l->g * 256), (uint32_t)(l->r * 256), 256 };
+        int key = !s ? 0 : l->flags & BOBS_KEY_GREEN ? 1 : l->flags & BOBS_KEY_BLUE ? 2 : 0; bool fast = s && !key && !(l->flags >> 8) && s->opaque && l->sin == 0 && l->cos == 1 && l->a >= 1 && rad <= 0 && !(l->flags & BOBS_RING); uint32_t tint[4] = { (uint32_t)(l->b * 256), (uint32_t)(l->g * 256), (uint32_t)(l->r * 256), 256 };
         for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
             float px = x + 0.5f - l->cx, py = y + 0.5f - l->cy, qx = px * l->cos + py * l->sin, qy = -px * l->sin + py * l->cos, cov = 1;
             if (fast) { if (fabsf(qx) > hw || fabsf(qy) > hh) continue; }
@@ -220,6 +233,8 @@ int32_t bobs_compose(uint32_t t, const bobs_layer *l, size_t n) {
             uint8_t c[4] = { 255, 255, 255, 255 };
             if (s) { float u = l->u0 + (l->u1 - l->u0) * (qx / l->w + 0.5f), v = l->v0 + (l->v1 - l->v0) * (qy / l->h + 0.5f); int sx = (int)clampf(u * s->w, 0, s->w - 1), sy = (int)clampf(v * s->h, 0, s->h - 1); memcpy(c, s->px + ((size_t)sy * s->w + (size_t)sx) * 4, 4); if (s->opaque) c[3] = 255; }
             if (key) { int kc = key == 2 ? 0 : 1, m = c[2] > c[key == 2 ? 1 : 0] ? c[2] : c[key == 2 ? 1 : 0]; float z = 0.42f - 0.40f * l->stroke, q = clampf(((c[kc] - m) / 255.0f - z) / 0.16f, 0, 1); c[3] = (uint8_t)(c[3] * (1 - q * q * (3 - 2 * q))); if (c[kc] > m) c[kc] = (uint8_t)m; }
+            if (l->flags >> 8 && !solid) { float lt = (float)(int8_t)(l->flags >> 8) / 127, ct = 1 + (float)(int8_t)(l->flags >> 16) / 127, cl = 1 + (float)(int8_t)(l->flags >> 24) / 127, lum = c[2] * 0.2126f + c[1] * 0.7152f + c[0] * 0.0722f;
+                for (int k = 0; k < 3; k++) c[k] = (uint8_t)clampf((lum + (c[k] - lum) * cl - 127.5f) * ct + 127.5f + lt * 127.5f, 0, 255); }
             uint8_t *d = cv + ((size_t)y * g_cw + (size_t)x) * 4; uint32_t a = (uint32_t)(c[3] * l->a * cov * 256 / 255);
             for (int k = 0; k < 3; k++) d[k] = (uint8_t)(((c[k] * tint[k] >> 8) * a + d[k] * (256 - a)) >> 8);
         }

@@ -1,25 +1,19 @@
-Arregla las grabaciones que tenían sonido pero no imagen, y los streams sin imagen ni sonido.
+Vuelve a arrancar en procesadores sin AVX2 y suma lo que hace falta todos los días: perfiles, atajos propios y prueba antes de transmitir.
 
-> **Confirmado en una PC con placa AMD Radeon.** Sigue pendiente de confirmar en placas NVIDIA e Intel.
+> **Procesadores anteriores a Haswell:** el cierre con 0xC000001D está corregido y comprobado en procesadores emulados. Falta confirmarlo en una PC real.
 
-**La causa:** el driver de AMD informaba una cabecera que no correspondía a su propio video, y la versión anterior le creía al driver. Sin la cabecera correcta, los reproductores no podían leer la imagen.
+**Arreglos**
 
-**Qué cambia**
+- Al cerrarse una ventana capturada, ya no aparece otra del mismo programa. Tampoco se pasa a la pantalla principal si se desconecta un monitor.
+- Un proyecto dañado ya no pisa las escenas buenas. Se abre la copia de la sesión anterior.
+- Las letras del teclado solo se consultan con Ctrl, Alt o Windows apretados.
 
-- La cabecera del video y los cuadros clave salen del video mismo, no de lo que informa el driver.
-- Cada encoder se prueba antes de usarlo. Si entrega video negro, ilegible o nada, se usa el siguiente y aparece un aviso.
-- "Live" aparece recién cuando salió el primer cuadro clave.
-- Los streams a Twitch respetan su máximo: 6000 kb/s de video y 160 de audio.
-- La barra de estado muestra el encoder que está en uso.
+**Novedades**
 
-**Cómo comprobarlo en tu PC**
+- Atajos personalizables y perfiles de grabación, transmisión y video vertical.
+- Prueba antes de transmitir, panel de rendimiento y primeros pasos con un clip de diez segundos.
+- Desfase de audio, corrección de color, texto con borde, fondo y movimiento, grupos y posición exacta.
 
-Extraé el ZIP, abrí PowerShell en esa carpeta y ejecutá:
+**Si no arranca:** abrí `Diagnose.cmd` y adjuntá `bloodstream-diagnosis.txt` en un [issue](https://github.com/facuuurz/Bloodstream/issues).
 
-```powershell
-& "./Bloodstream.exe" doctor | Out-Host
-```
-
-Prueba cada encoder y guarda `bloodstream-doctor.txt`, un informe sin claves, direcciones ni nombres de ventanas. Si algo falla, adjuntalo en un [issue](https://github.com/facuuurz/Bloodstream/issues).
-
-El programa no está firmado, así que Windows puede mostrar una advertencia. `SHA256SUMS.txt` sirve para verificar la descarga. El detalle completo está en [CHANGELOG.md](https://github.com/facuuurz/Bloodstream/blob/main/CHANGELOG.md).
+El programa no está firmado y algunos antivirus pueden dar un aviso genérico. Compará el ZIP con `SHA256SUMS.txt` antes de abrirlo. El detalle completo está en [CHANGELOG.md](https://github.com/facuuurz/Bloodstream/blob/main/CHANGELOG.md).

@@ -19,22 +19,50 @@ fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
     try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
 }
 
-/// Loads the last session. A damaged file is kept aside and replaced by a fresh project.
+/// Moves a file that cannot be read out of the way, under a name that no earlier one has. Returns that name.
+fn set_aside(dir: str, stem: str) -> str needs { std.sys.Fs } {
+    let name = "$stem.damaged"
+    let n: u64 = 2
+    while n < 1000u64 && exists("$dir/$name.json") { name = "$stem.damaged $n"; n += 1 }
+    try { std.sys.Fs.rename("$dir/$stem.json", "$dir/$name.json")? } catch { std.sys.IoError { .. } => {} }
+    "$name.json"
+}
+
+/// Reads a project file; `why` says what is wrong with one that is there and cannot be used.
+fn read_project(path: str, mut why: str) -> Option<studio.Project> needs { std.sys.Fs } {
+    if !exists(path) { return .None }
+    let .Some(t) = read_text(path) else { why = "it cannot be opened"; return .None }
+    match studio.from_json(t) { .Ok(p) => .Some(p.clone()), .Err(e) => { why = e.message(); .None } }
+}
+
+/// Loads the last session. A damaged file is kept aside; the copy from the start of the session before takes its
+/// place, or a new project. Nothing that is still good gets overwritten.
 fn load(ps: Paths) -> App needs { std.sys.Fs } {
     let note = ""
+    let why = ""
     let p = studio.Project.starter()
-    if read_text("${ps.config}/project.json") is .Some(t) {
-        match studio.from_json(t) {
-            .Ok(q) => { p = q.clone() }
+    let set = studio.Settings.default()
+    if read_project("${ps.config}/project.json", mut why) is .Some(q) {
+        p = q.clone()
+        try { std.sys.Fs.write_atomic("${ps.config}/project.backup.json", studio.to_json(p))? } catch { std.sys.IoError { .. } => {} }
+    } else if !why.is_empty() {
+        let kept = set_aside(ps.config, "project")
+        let ignored = ""
+        if read_project("${ps.config}/project.backup.json", mut ignored) is .Some(q) {
+            p = q.clone()
+            note = "The saved project could not be read ($why). An earlier copy was opened. The file was kept as $kept"
+        } else { note = "The saved project could not be read ($why). It was kept as $kept" }
+        // The collection under this name may well be good, and newer than what was opened here.
+        p.rename(free_name("${ps.config}/collections", p.name))
+    }
+    if read_text("${ps.config}/settings.json") is .Some(t) {
+        match studio.Settings.from_json(t) {
+            .Ok(s) => { set = s.clone() }
             .Err(e) => {
-                note = "The saved project could not be read (${e.message()}). It was kept as project.damaged.json"
-                try { std.sys.Fs.rename("${ps.config}/project.json", "${ps.config}/project.damaged.json")? } catch { std.sys.IoError { .. } => {} }
+                let kept = set_aside(ps.config, "settings")
+                if note.is_empty() { note = "The settings could not be read (${e.message()}) and are back to normal. They were kept as $kept" }
             }
         }
-    }
-    let set = studio.Settings.default()
-    if read_text("${ps.config}/settings.json") is .Some(t) {
-        if studio.Settings.from_json(t) is .Ok(s) { set = s.clone() }
     }
     if set.out_dir.is_empty() { set.out_dir = ps.videos.clone() }
     let a = App.new(p, move set)
@@ -130,24 +158,45 @@ fn App.swap(mut a: App, move p: studio.Project) {
     a.out.push(.Format { f: a.format() })
 }
 
+/// Starts a recording called `prefix` and the time. The disk is asked again: the last look may be a second old.
+fn App.start_file(mut a: App, prefix: str) needs { media.Host, std.sys.Fs, std.sys.Clock } {
+    let s = media.Stats {}
+    try { std.sys.Fs.make_dir_all(a.set.out_dir)? } catch { std.sys.IoError { .. } => {} }
+    media.Host.stats_read(a.set.out_dir, mut s)
+    let why = if s.disk_free > 0u64 && s.disk_free < DISK_FLOOR { "The recording disk is full" } else if !exists(a.set.out_dir) { "The folder ${a.set.out_dir} cannot be used. Choose another one in Settings > Output" } else { "" }
+    if !why.is_empty() {
+        if a.clip == .Starting { a.clip = .Failed(why.clone()) }
+        a.say(why, true)
+        return
+    }
+    if !a.stream.on { a.fixed_f = a.format() }
+    a.out.push(.Format { f: a.format() })
+    a.out.push(.StartFile { path: new_file(a, prefix, if a.set.container == .Mkv { "mkv" } else { "mp4" }), container: a.set.container })
+}
+
+fn App.start_stream(mut a: App, key: str) {
+    if !a.io.file { a.fixed_f = a.air_format() }
+    a.stream.on = true
+    a.stream.link = .Connecting
+    a.out.push(.Format { f: a.air_format() })
+    a.out.push(.StartStream { url: a.set.stream_url.clone(), key: key.clone() })
+}
+
 fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.sys.Fs, std.sys.Clock } {
     let sc = a.scene_id()
     match w {
-        .StartRecording => {
-            if a.disk_gb > 0.0 && a.disk_gb < 0.2 { a.say("The recording disk is full", true); return }
-            if a.stream.on && a.air_format() != a.format() { a.say("This recording shares the encoder with the stream, at ${a.air_format().video_kbps} kb/s", false) }
-            a.out.push(.Format { f: a.format() })
-            a.out.push(.StartFile { path: new_file(a, "Bloodstream", if a.set.container == .Mkv { "mkv" } else { "mp4" }), container: a.set.container })
-        }
+        .StartRecording => a.start_file("Bloodstream")
+        .TestClip => a.start_file("Test clip")
         .SaveReplay => a.out.push(.SaveReplay { path: new_file(a, "Replay", "mp4") })
-        .StartStream => {
+        .StartStream => a.start_stream(if a.key.is_empty() { saved_key(a) } else { a.key.clone() })
+        .Knock => {
             let key = if a.key.is_empty() { saved_key(a) } else { a.key.clone() }
-            let warning = a.sharing()
-            if !warning.is_empty() { a.say(warning, true) }
-            a.stream.on = true
-            a.stream.link = .Connecting
-            a.out.push(.Format { f: a.air_format() })
-            a.out.push(.StartStream { url: a.set.stream_url.clone(), key })
+            if hidden_key(a.set.stream_url, key) is .Some(k) {
+                a.air.add(.Wait, "Sending a test stream that nobody can see")
+                a.air.step = .Airing
+                a.air.since = a.now
+                a.start_stream(k)
+            } else { a.out.push(.Knock { url: a.set.stream_url.clone() }) }
         }
         .PickImage => if media.pick(.Image, "Choose an image") is .Some(path) {
             let id = a.p.add_item(sc, .Image { path: path.clone() }, file_title(path))
@@ -170,6 +219,11 @@ fn grant(mut a: App, w: Wish, ps: Paths, mut kept: str) needs { media.Host, std.
         .Doctor => a.out.push(.Doctor { version: VERSION, scratch: "${ps.config}/doctor.mp4" })
         // The window loop has the clipboard.
         .Copy(_) => {}
+        .Devices(.Fonts) => {
+            a.fonts.clear()
+            for f in media.list(.Fonts) { a.fonts.push(f.name.clone()) }
+            a.fonts.sort()
+        }
         .Devices(kind) => { a.devices = media.list(kind) }
         .SaveKey => {
             if media.Host.secret_set(key_name(a), a.key) == 0 { a.has_key = true; a.say("Stream key saved", false) } else { a.say(media.last_error(), true) }
@@ -228,20 +282,31 @@ fn hear(mut a: App, ev: engine.Event) {
             a.sync()
         }
         // A warning that explains why the recording ended stays up.
+        .FileDone { path, .. } if a.clip is .Starting | .Running => { a.clip = .Saved(path.clone()) }
         .FileDone { path, ms, bytes, .. } => if !a.toast.bad || a.toast.until < a.now { a.saved("Saved ${file_title(path)}  (${clock(ms)}, ${one(bytes.to_f32() / 1048576.0)} MB)", path) }
         .ReplaySaved { path, ms } => a.saved("Saved the last ${ms / 1000i64} s as ${file_title(path)}", path)
         .Checked { path, why } => if !why.is_empty() {
+            if a.clip == Clip.Saved(path.clone()) { a.clip = .Failed("Windows cannot play the clip: $why. Try another encoder in Settings > Video") }
             a.say("${file_title(path)} was saved, but Windows cannot play its video: $why. Try another encoder in Settings > Video", true)
         }
         .Doctor { text } => { a.report = text.clone() }
         .Encoder { name } => { a.using = name.clone() }
         .Warning { text } => a.say(text, true)
-        .Problem { text } => a.say(text, true)
-        .FileLost { text } => { a.out.push(.StopFile); a.say(text, true) }
+        .Problem { text } => {
+            if a.clip == .Starting { a.clip = .Failed(text.clone()) }
+            a.say(text, true)
+        }
+        .Tried { on, why } => a.tried(on, why)
+        .Knocked { why } => a.knocked(why)
+        .FileLost { text } => {
+            a.out.push(.StopFile)
+            if a.clip is .Starting | .Running { a.clip = .Failed(text.clone()) }
+            a.say(text, true)
+        }
         .Note { text } => a.say(text, false)
         .StreamEnded { why } => {
             a.out.push(.StopStream)
-            a.say("Streaming stopped: $why", true)
+            if a.testing() { a.end_test("$why.") } else { a.say("Streaming stopped: $why", true) }
         }
     }
 }
@@ -316,6 +381,7 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
     a.effects()
     a.dirty = false
     if a.set.cloak { a.wishes.push(.Cloak) }
+    if !a.set.welcomed { a.popup = .Welcome(0u8) }
     let hot = studio.Hotkeys.new()
     let last_keys: i64 = 0
     let last_ui: i64 = 0
@@ -323,6 +389,7 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
     let lite = false
     let asked = false
     let last_stats: i64 = 0
+    let last_bytes: u64 = 0
     let last_save: i64 = 0
     let cpu = media.Stats {}
     let open = true
@@ -336,17 +403,13 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
         if !open { break }
         let t1 = media.Host.now()
         while port.next_event() is .Some(e) { hear(mut a, e) }
-        if a.set.hotkeys && a.now - last_keys > 12000000i64 {
+        if (a.set.hotkeys || a.binder.on) && a.now - last_keys > 12000000i64 {
             last_keys = a.now
             let i = media.Input {}
             media.Host.input_read(mut i)
-            match hot.poll(i.keys) {
-                .Some(.Record) => a.record()
-                .Some(.Pause) => a.pause()
-                .Some(.Replay) => a.replay()
-                .Some(.Scene(d)) => a.scene_digit(d)
-                .None => {}
-            }
+            if a.binder.on {
+                if hot.record(i.keys) is .Some(c) { a.bound(c, !a.binder.global || media.Host.hotkey_free((if c.ctrl { 1u32 } else { 0u32 }) | (if c.alt { 2u32 } else { 0u32 }) | (if c.shift { 4u32 } else { 0u32 }), c.vk) != 0) }
+            } else if hot.poll(a.set.shortcuts, i.keys) is .Some(k) { a.act(k) }
         }
         while !a.wishes.is_empty() {
             let all = std.mem.take(mut a.wishes)
@@ -366,6 +429,7 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
             asked = true
             for g in media.list(.Gpu) {
                 lite = g.id == "software"
+                a.software = lite
                 a.gpu = g.name.clone()
             }
         }
@@ -392,7 +456,12 @@ fn window_loop(mut a: App, ps: Paths, port: engine.Port, trace: bool, mut kept: 
         let was = a.stream
         a.stream = port.stream()
         if was.link == .Connecting && !a.stream.on && a.st.encoding { a.stream.on = true; a.stream.link = .Connecting }
+        a.follow_test()
+        a.follow_clip()
         if a.now - last_stats > 1000000000i64 {
+            remember(mut a.past, Tally { lagged: a.st.lagged, dropped: a.st.dropped, net: a.stream.dropped, frames: a.st.frames })
+            a.file_kbps = if a.io.file && a.io.file_bytes >= last_bytes && last_stats > 0i64 { ((a.io.file_bytes - last_bytes) * 8000000u64 / (a.now - last_stats).to_u64()).to_u32() } else { 0u32 }
+            last_bytes = a.io.file_bytes
             let s = media.Stats {}
             media.Host.stats_read(a.set.out_dir, mut s)
             if last_stats > 0 { a.cpu = (s.cpu_ns - cpu.cpu_ns).to_f32() / (a.now - last_stats).to_f32() / std.num.max(s.cpus, 1u32).to_f32() * 100.0 }
