@@ -2,7 +2,7 @@
 
 A native recording and streaming studio for Windows, written in [Blood](https://github.com/anomalyco/blood). No Electron or browser runtime.
 
-**[Download Bloodstream v0.1.2 (preview) for Windows x64](https://github.com/facuuurz/Bloodstream/releases/download/v0.1.2/Bloodstream-0.1.2-windows-x64.zip)** · [Release notes and SHA-256](https://github.com/facuuurz/Bloodstream/releases/tag/v0.1.2)
+**[Download Bloodstream v0.1.3 (preview) for Windows x64](https://github.com/facuuurz/Bloodstream/releases/download/v0.1.3/Bloodstream-0.1.3-windows-x64.zip)** · [Release notes and SHA-256](https://github.com/facuuurz/Bloodstream/releases/tag/v0.1.3)
 
 Bloodstream was previously called Blood OBS. The screenshots and demos below show that earlier build.
 
@@ -33,7 +33,7 @@ Watch the [29-second launch video](launch/blood-obs-launch.mp4) or a [step-by-st
 
 ## Get it
 
-[Download Bloodstream v0.1.2 (preview) for Windows x64](https://github.com/facuuurz/Bloodstream/releases/download/v0.1.2/Bloodstream-0.1.2-windows-x64.zip). Extract the ZIP and run `Bloodstream.exe` on Windows 10 (1903+) or Windows 11. Versions 0.1.1 and 0.1.2 need a processor with AVX2 (Intel Haswell from 2013, AMD Ryzen); from 0.1.3 on any 64-bit processor will do. The app is unsigned and Windows SmartScreen may show a warning. `SHA256SUMS.txt` next to it verifies the download.
+[Download Bloodstream v0.1.3 (preview) for Windows x64](https://github.com/facuuurz/Bloodstream/releases/download/v0.1.3/Bloodstream-0.1.3-windows-x64.zip). Extract the ZIP and run `Bloodstream.exe` on Windows 10 (1903+) or Windows 11. Versions 0.1.1 and 0.1.2 need a processor with AVX2 (Intel Haswell from 2013, AMD Ryzen); from 0.1.3 on any 64-bit processor will do. The app is unsigned and Windows SmartScreen may show a warning. `SHA256SUMS.txt` next to it verifies the download.
 
 To build it yourself, see [BUILD.md](BUILD.md).
 
